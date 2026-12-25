@@ -1,0 +1,60 @@
+{
+ "version": 1,
+ "atlases": {
+  "atlas_variants_0.png": {
+   "w": 1024,
+   "h": 494
+  }
+ },
+ "units": {
+  "man_at_arms": {
+   "atlas": "atlas_variants_0.png",
+   "x": 4,
+   "y": 4,
+   "w": 204,
+   "h": 249
+  },
+  "castellan": {
+   "atlas": "atlas_variants_0.png",
+   "x": 212,
+   "y": 4,
+   "w": 204,
+   "h": 249
+  },
+  "free_captain": {
+   "atlas": "atlas_variants_0.png",
+   "x": 420,
+   "y": 4,
+   "w": 204,
+   "h": 249
+  },
+  "oath_lancer": {
+   "atlas": "atlas_variants_0.png",
+   "x": 628,
+   "y": 4,
+   "w": 241,
+   "h": 233
+  },
+  "cataphract": {
+   "atlas": "atlas_variants_0.png",
+   "x": 4,
+   "y": 257,
+   "w": 241,
+   "h": 233
+  },
+  "moon_lancer": {
+   "atlas": "atlas_variants_0.png",
+   "x": 249,
+   "y": 257,
+   "w": 241,
+   "h": 233
+  },
+  "free_lancer": {
+   "atlas": "atlas_variants_0.png",
+   "x": 494,
+   "y": 257,
+   "w": 241,
+   "h": 233
+  }
+ }
+}

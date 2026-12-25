@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>Thrones of Ash</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='8' fill='%23121110'/%3E%3Cpath d='M12 45L17 21L26.5 31L32 15L37.5 31L47 21L52 45Z' fill='%23b89558' stroke='%23e5dccb' stroke-width='2' stroke-linejoin='round'/%3E%3Crect x='14' y='47' width='36' height='5' rx='1.5' fill='%238c2623' stroke='%23b89558' stroke-width='1.5'/%3E%3C/svg%3E"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-root">
+    <!-- =================================================================== -->
+    <!-- SCREEN 1: EFFORTLESS 1-CLICK CAMPAIGN SETUP                         -->
+    <!-- =================================================================== -->
+    <section id="screen-setup" class="screen screen-setup active" aria-label="Campaign Setup">
+      <div class="setup-ambient-glow" aria-hidden="true"></div>
+      <div class="setup-grain" aria-hidden="true"></div>
+
+      <header class="setup-header">
+        <div class="setup-brand">
+          <div class="brand-seal" aria-hidden="true">
+            <svg width="32" height="36" viewBox="0 0 50 56" fill="none" stroke="currentColor">
+              <path d="M25 2 46 9v20C44 39 37 46 25 54 13 46 6 39 4 29V9Z" fill="#0f1215" stroke="#a58b5e"/>
+              <path d="M25 6 42 12v16C41 37 34 44 25 49 16 44 9 37 8 28V12Z" fill="#2a1614" stroke="#6f5838"/>
+              <path d="M13 17l7 5 5-11 5 11 7-5-3.5 13H16.5Z" fill="#cfb57f" stroke="#e2cd9f"/>
+              <path d="M17 33h16M25 36v7" stroke="#cfb57f" stroke-width="1.6"/>
+            </svg>
+          </div>
+          <div>
+            <h1 class="game-title">Thrones <em>of</em> Ash</h1>
+          </div>
+        </div>
+        <div class="setup-header-actions">
+          <button id="btn-load-campaign" class="btn btn-gold btn-continue hidden" type="button">
+            <span>Continue Campaign</span>
+          </button>
+          <button id="btn-setup-debug-battle" class="btn btn-line btn-sm" type="button" title="Launch a full-map 840 vs 840 tactical battle sandbox">
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.5 4.5l5 5-9.5 9.5H5v-5l9.5-9.5z"/><path d="M4.5 4.5l5 5"/><path d="M14.5 14.5l5 5"/>
+            </svg>
+            <span>Epic Battle</span>
+          </button>
+          <button id="btn-setup-codex" class="btn btn-ghost btn-sm" type="button">
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4.5 5.5h5.8a2.7 2.7 0 0 1 1.7.6 2.7 2.7 0 0 1 1.7-.6h5.8v13.5h-5.8a2.2 2.2 0 0 0-1.7.8 2.2 2.2 0 0 0-1.7-.8H4.5V5.5z"/>
+              <path d="M12 6.1V19.5"/>
+            </svg>
+            <span>Rules Guide</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="setup-layout">
+        <!-- Left Rail: 16-Faction Roster Column -->
+        <aside class="setup-factions-pane" aria-label="Realm Roster">
+          <div class="setup-pane-head">
+            <div id="faction-filters" class="filter-pills" role="group" aria-label="Filter factions">
+              <button class="filter-pill active" data-filter="all" type="button">All</button>
+              <button class="filter-pill" data-filter="Accessible" type="button">Beginner</button>
+              <button class="filter-pill" data-filter="Tactical" type="button">Tactical</button>
+              <button class="filter-pill" data-filter="Asymmetric" type="button">Advanced</button>
+            </div>
+          </div>
+          <div id="faction-grid" class="faction-grid" role="group" aria-label="Playable Factions"></div>
+        </aside>
+
+        <!-- Center Stage: Hero Leader / Pretender Full-Figure Showcase -->
+        <div id="faction-hero-stage" class="setup-hero-stage" aria-live="polite">
+          <!-- Populated dynamically with large full-figure commander/pretender sprite + floor shadow + caption -->
+        </div>
+
+        <!-- Right Column: Realm Details, Lore, Starting Host, Map Scale, Launch & Pretender Architect -->
+        <aside class="setup-showcase-pane">
+          <div id="faction-showcase" class="faction-showcase" aria-live="polite">
+            <!-- Populated dynamically: Cinzel title, terrain/tag, Cormorant italic lore, passive, 4-card starting host -->
+          </div>
+
+          <div class="setup-scale-block">
+            <div class="field-label etched-heading">Campaign scale</div>
+            <div id="map-preset-selector" class="scale-pill-row" role="radiogroup" aria-label="Map Scale"></div>
+          </div>
+
+          <div class="setup-launch-block">
+            <button id="btn-start-campaign" class="btn btn-gold btn-launch" type="button">
+              <span>Begin Campaign</span>
+            </button>
+            <button id="btn-toggle-customize" class="btn btn-line customize-toggle" type="button" aria-expanded="false" aria-controls="pretender-drawer-body">
+              <span class="customize-toggle-text">Pretender</span>
+            </button>
+          </div>
+
+          <!-- Collapsible Pretender & Difficulty Architect (Closed by Default!) -->
+          <div class="customize-drawer">
+            <div id="pretender-drawer-body" class="customize-drawer-body collapsed">
+              <div class="customize-top-row">
+                <span id="pretender-points" class="badge badge-bronze num">Points: 0</span>
+                <div class="customize-top-actions">
+                  <button id="seed-display" class="seed-pill mono" type="button" title="Click to generate a new world seed"></button>
+                  <button id="btn-apply-recommended" class="btn btn-ghost btn-xs" type="button">Reset build</button>
+                </div>
+              </div>
+
+              <div class="customize-section">
+                <span class="field-label">AI Difficulty</span>
+                <div id="ai-difficulty-toggle" class="seg-row" role="radiogroup" aria-label="AI Difficulty">
+                  <button class="seg-btn" data-difficulty="casual" type="button">Casual</button>
+                  <button class="seg-btn active" data-difficulty="standard" type="button">Standard</button>
+                  <button class="seg-btn" data-difficulty="ruthless" type="button">Ruthless</button>
+                </div>
+              </div>
+
+              <div class="customize-section">
+                <span class="field-label">Pretender Form</span>
+                <div id="pretender-chassis-list" class="chassis-list"></div>
+              </div>
+
+              <div class="customize-section">
+                <span class="field-label">Awakening</span>
+                <div id="pretender-awake-toggle" class="seg-row" role="radiogroup" aria-label="Pretender Awakening">
+                  <button class="seg-btn active" data-awake="awake" type="button">Turn 1 <span>Awake</span></button>
+                  <button class="seg-btn" data-awake="dormant" type="button">Turn 6 <span>+40</span></button>
+                  <button class="seg-btn" data-awake="imprisoned" type="button">Turn 12 <span>+80</span></button>
+                </div>
+              </div>
+
+              <div class="customize-section">
+                <span class="field-label">Dominion Scales</span>
+                <div id="pretender-scales" class="scales-list"></div>
+              </div>
+
+              <div class="customize-section">
+                <div class="field-label-row">
+                  <span class="field-label">Sacred Blesses</span>
+                  <span id="bless-count-label" class="field-hint">0 / 4</span>
+                </div>
+                <div id="pretender-bless-list" class="bless-grid"></div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- SCREEN 2: WAR TABLE — OBSIDIAN & ANTIQUE-GOLD CAMPAIGN INTERFACE    -->
+    <!-- =================================================================== -->
+    <section id="screen-campaign" class="screen screen-campaign hidden" aria-label="Strategic Campaign">
+      <!-- Flat 56px Obsidian Top Bar -->
+      <header id="top-bar" class="top-bar">
+        <!-- Left: Crest, Nation, Turn & Season, Diamond Throne Pips -->
+        <div class="top-left">
+          <div class="empire-id">
+            <span id="empire-crest" class="empire-crest" aria-hidden="true"></span>
+            <span id="empire-name" class="empire-name">Valen</span>
+          </div>
+          <span class="top-sep" aria-hidden="true"></span>
+          <div id="turn-badge" class="turn-readout" title="Current Turn &amp; Season">
+            <span id="season-icon" class="season-svg" aria-hidden="true"></span>
+            <span id="turn-text" class="num">Turn 1 · Spring</span>
+          </div>
+          <span class="top-sep" aria-hidden="true"></span>
+          <button id="thrones-tracker" class="thrones-chip" type="button" title="Ascension Thrones — Open Realm Standings [P]">
+            <span id="thrones-pips" class="thrones-pips" aria-hidden="true"></span>
+            <span id="thrones-score" class="chip-val num">0 / 5</span>
+            <span id="rival-throne-alert" class="rival-warning hidden" aria-live="polite"></span>
+          </button>
+        </div>
+
+        <!-- Center: Typographic Resource Readouts (Gold, Iron, Gems, Research) -->
+        <div class="top-center" aria-label="Treasury and Research">
+          <div id="res-gold" class="metric-pill metric-gold" title="Gold Treasury &amp; Net Turn Income">
+            <span class="metric-svg" aria-hidden="true"></span>
+            <span class="metric-val num">0</span>
+            <span class="metric-delta num">+0</span>
+          </div>
+
+          <div id="res-iron" class="metric-pill metric-iron" title="Iron Stockpile &amp; Turn Income">
+            <span class="metric-svg" aria-hidden="true"></span>
+            <span class="metric-val num">0</span>
+            <span class="metric-delta num">+0</span>
+          </div>
+
+          <div id="res-gems-wrap" class="gems-popover-wrap">
+            <button id="res-gems" class="metric-pill metric-gems" type="button" aria-describedby="gems-popover" aria-controls="gems-popover" title="Gem reserves · Enter toggles details · Click opens rituals">
+              <svg class="ui-icon metric-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l6.5 6.5L12 21 5.5 9.5 12 3z"/><path d="M5.5 9.5h13"/>
+              </svg>
+              <span id="gems-total-text" class="metric-val num">0</span>
+            </button>
+            <div id="gems-popover" class="gems-popover" role="tooltip"></div>
+          </div>
+
+          <button id="btn-research-progress" class="metric-pill metric-research" type="button" title="Active Arcane Research — Click to open Magic [G]">
+            <svg class="ui-icon metric-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 4.5h10.5a2.5 2.5 0 0 1 0 5H15v10a2.5 2.5 0 0 1-2.5 2.5H6a2.5 2.5 0 0 1 0-5h1.5V7a2.5 2.5 0 0 0-3-2.45"/>
+              <path d="M9.5 10.5h3.5"/><path d="M9.5 14h3.5"/>
+            </svg>
+            <span id="research-label" class="metric-val">Evocation</span>
+            <span class="research-mini-track"><span id="research-bar-fill" class="research-mini-fill" style="width: 0%"></span></span>
+          </button>
+        </div>
+
+        <!-- Right: 4 Clean Typographic Realm Actions -->
+        <nav class="top-right" aria-label="Realm Actions">
+          <button id="nav-recruit" class="nav-btn" data-modal="recruit" type="button" title="Muster Troops [R]">
+            <span>Muster</span>
+          </button>
+          <button id="nav-grimoire" class="nav-btn" data-modal="grimoire" type="button" title="Magic — Research, Rituals &amp; Forge [G]">
+            <span>Magic</span>
+          </button>
+          <button id="nav-pantheon" class="nav-btn" data-modal="pantheon" type="button" title="Realm — Standings, Thrones &amp; Chronicle [P]">
+            <span>Realm</span>
+          </button>
+          <button id="nav-menu" class="nav-btn" data-modal="menu" type="button" title="Game Menu, Saves &amp; Audio [F10 / Esc]">
+            <span>Menu</span>
+          </button>
+        </nav>
+      </header>
+
+      <!-- Full-Bleed 3D Strategic Map Stage -->
+      <main id="campaign-main" class="campaign-main">
+        <canvas id="map-canvas" class="map-canvas" aria-label="Strategic World Map"></canvas>
+
+        <!-- Top-Left: Subtle Chronicle Line & Discreet Camera Toolbar -->
+        <div class="map-topleft-stack">
+          <div id="map-camera-pill" class="map-camera-pill" role="toolbar" aria-label="Map Camera">
+            <button id="btn-zoom-in" class="cam-btn" type="button" title="Zoom In [+]" aria-label="Zoom In">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </button>
+            <button id="btn-zoom-out" class="cam-btn" type="button" title="Zoom Out [-]" aria-label="Zoom Out">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+            </button>
+            <span class="cam-sep" aria-hidden="true"></span>
+            <button id="btn-zoom-center" class="cam-btn cam-btn-text" type="button" title="Center on Capital [C]">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4l-2.3 5.3-5.3 2.3 2.3-5.3 5.3-2.3z"/></svg>
+              <span>Center</span>
+            </button>
+            <button id="btn-map-tilt" class="cam-btn cam-btn-text" type="button" aria-pressed="false" title="Toggle deep 3D horizon tilt">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l3.2-10h9.6L20 17H4z"/><path d="M7.5 12h9"/><path d="M12 7v10"/></svg>
+              <span>Deep Tilt</span>
+            </button>
+          </div>
+
+          <button id="btn-chronicle-strip" class="chronicle-strip" type="button" title="Open Battle Chronicle [B]">
+            <svg class="ui-icon chronicle-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 4.5h10.5a2.5 2.5 0 0 1 0 5H15v10a2.5 2.5 0 0 1-2.5 2.5H6a2.5 2.5 0 0 1 0-5h1.5V7a2.5 2.5 0 0 0-3-2.45"/>
+              <path d="M9.5 10.5h3.5"/><path d="M9.5 14h3.5"/>
+            </svg>
+            <span id="event-ticker-feed" class="chronicle-line"></span>
+            <span id="battle-history-count" class="battle-pill num hidden">0</span>
+          </button>
+        </div>
+
+        <!-- Bottom-Left: Docked Living Host Quick-Select Cards -->
+        <div id="host-dock" class="host-dock" role="group" aria-label="Your Armies"></div>
+
+        <!-- Right-Docked Art-First Inspector Card -->
+        <aside id="inspector-card" class="inspector-card collapsed" aria-label="Selection Inspector">
+          <div id="inspector-hero" class="inspector-hero">
+            <div id="inspector-hero-art" class="inspector-hero-art"></div>
+            <div id="inspector-mode-tabs" class="inspector-mode-tabs hidden"></div>
+            <button id="btn-close-inspector" class="btn-icon-close inspector-close-btn" type="button" aria-label="Close Inspector" title="Close [Esc]">
+              <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+            </button>
+          </div>
+          <div class="inspector-header">
+            <div class="inspector-head-text">
+              <h2 id="inspector-title" class="inspector-title">Province</h2>
+              <div id="inspector-subtitle" class="inspector-subtitle"></div>
+            </div>
+          </div>
+          <div id="inspector-body" class="inspector-body"></div>
+        </aside>
+
+        <!-- Bottom-Right: Antique-Gold Authority End Turn CTA -->
+        <button id="btn-end-turn" class="btn btn-gold btn-end-turn" type="button" title="Resolve Simultaneous Turn [Space]">
+          <span class="end-turn-title">End Turn</span>
+          <span class="end-turn-meta">
+            <span id="idle-army-count" class="idle-army-count num hidden"></span>
+            <span id="end-turn-hint" class="end-turn-hint">Space</span>
+          </span>
+        </button>
+      </main>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- SCREEN 3: FULL-BLEED 2.5D EPIC BATTLE THEATER                       -->
+    <!-- =================================================================== -->
+    <section id="screen-battle" class="screen screen-battle hidden" aria-label="Tactical Battle Theater">
+      <!-- Slim Top Bar (44px) -->
+      <header id="battle-header" class="battle-header">
+        <div class="battle-title-wrap">
+          <h2 id="battle-province-name" class="battle-title">Battle of Ashen Plains</h2>
+          <span id="battle-context-meta" class="battle-meta">Turn 1 · Plains</span>
+        </div>
+
+        <div id="battle-scoreboard" class="battle-scoreboard">
+          <span class="score-side score-attacker">
+            <span id="battle-att-swatch" class="faction-dot"></span>
+            <span id="battle-att-name" class="score-name">Attacker</span>
+            <span id="battle-att-count" class="score-count num">(0)</span>
+          </span>
+          <span class="score-vs">vs</span>
+          <span class="score-side score-defender">
+            <span id="battle-def-swatch" class="faction-dot"></span>
+            <span id="battle-def-name" class="score-name">Defender</span>
+            <span id="battle-def-count" class="score-count num">(0)</span>
+          </span>
+        </div>
+
+        <div id="battle-header-actions" class="battle-header-actions">
+          <button id="btn-battle-next-epic" class="btn btn-iron btn-sm hidden" type="button" title="Load the next full-map 840 vs 840 tactical clash">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>
+            </svg>
+            <span>Next Epic Clash</span>
+          </button>
+          <button id="btn-battle-skip" class="btn btn-iron btn-sm" type="button" title="Jump directly to the final battle outcome">
+            <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 6.5L12 12l-7 5.5V6.5z" fill="currentColor"/><path d="M12.5 6.5L19.5 12l-7 5.5V6.5z" fill="currentColor"/>
+            </svg>
+            <span>Skip to Result</span>
+          </button>
+          <button id="btn-battle-close" class="btn btn-bronze btn-sm" type="button" title="Return to Map [Esc]">
+            <span id="battle-close-label">Return to Map</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Full-Bleed Battlefield Stage -->
+      <div id="battle-stage" class="battle-stage">
+        <div class="battle-canvas-wrap">
+          <canvas id="battle-canvas" class="battle-canvas" aria-label="Tactical Battlefield"></canvas>
+          <div id="battle-outcome-overlay" class="battle-outcome-overlay hidden" aria-live="polite"></div>
+        </div>
+
+        <!-- Battle Log (collapsed by default) -->
+        <aside id="battle-sidebar" class="battle-sidebar collapsed" aria-label="Battle Log">
+          <div class="battle-sidebar-section">
+            <div class="battle-sidebar-head">
+              <span>Inspected Unit</span>
+              <span class="dim">Click any combatant</span>
+            </div>
+            <div id="battle-inspected-body" class="battle-inspected-body">
+              <div class="muted-note">Click a combatant to inspect their health, fatigue and morale.</div>
+            </div>
+          </div>
+
+          <div class="battle-sidebar-section battle-log-section">
+            <div class="battle-sidebar-head">
+              <span>Battle log</span>
+              <div id="battle-log-filters" class="mini-filter-row">
+                <button class="mini-filter active" data-cat="all" type="button">All</button>
+                <button class="mini-filter" data-cat="spell" type="button">Magic</button>
+                <button class="mini-filter" data-cat="morale" type="button">Morale</button>
+              </div>
+            </div>
+            <div id="battle-log" class="battle-log-list" role="log" aria-live="off"></div>
+          </div>
+
+          <div id="battle-summary" class="battle-summary-card hidden"></div>
+        </aside>
+      </div>
+
+      <!-- Slim Bottom Playback Bar (44px) -->
+      <footer id="battle-controls" class="battle-controls">
+        <div class="battle-transport">
+          <button id="btn-battle-prev" class="btn btn-iron btn-sm btn-icon-only" type="button" title="Previous Round [Left Arrow]" aria-label="Previous Round">
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6v12"/><path d="M18 6l-8.5 6L18 18V6z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-battle-play" class="btn btn-crimson btn-sm battle-play-btn" type="button" title="Play / Pause [Space]">
+            <span id="battle-play-icon" class="play-icon-slot" aria-hidden="true"></span>
+            <span id="battle-play-label">Pause</span>
+          </button>
+          <button id="btn-battle-next" class="btn btn-iron btn-sm btn-icon-only" type="button" title="Next Round [Right Arrow]" aria-label="Next Round">
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6v12"/><path d="M6 6l8.5 6L6 18V6z" fill="currentColor"/></svg>
+          </button>
+        </div>
+
+        <div class="speed-group" role="group" aria-label="Replay Speed">
+          <button class="speed-btn active" data-speed="1" type="button">1x</button>
+          <button class="speed-btn" data-speed="2" type="button">2x</button>
+          <button class="speed-btn" data-speed="4" type="button">4x</button>
+        </div>
+
+        <div class="scrubber-wrap">
+          <span class="scrubber-readout num">
+            <span id="battle-round-label">Round 0</span>
+            <span id="battle-round-total" class="dim">/ 0</span>
+          </span>
+          <input id="battle-scrubber" class="iron-range scrubber-range" type="range" min="0" max="1" value="0" aria-label="Battle Round Scrubber" />
+        </div>
+
+        <button id="btn-toggle-battle-sidebar" class="btn btn-iron btn-sm" type="button" aria-pressed="false" aria-controls="battle-sidebar" title="Toggle Battle Log">
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 4.5h10.5a2.5 2.5 0 0 1 0 5H15v10a2.5 2.5 0 0 1-2.5 2.5H6a2.5 2.5 0 0 1 0-5h1.5V7a2.5 2.5 0 0 0-3-2.45"/>
+            <path d="M9.5 10.5h3.5"/><path d="M9.5 14h3.5"/>
+          </svg>
+          <span>Battle Log</span>
+        </button>
+      </footer>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- UNIFIED DARK-IRON MODAL OVERLAY                                     -->
+    <!-- =================================================================== -->
+    <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div id="modal-container" class="modal-container modal-lg">
+        <header class="modal-header">
+          <div class="modal-title-group">
+            <span id="modal-icon" class="modal-icon" aria-hidden="true"></span>
+            <div>
+              <h2 id="modal-title" class="modal-title">Realm Ledger</h2>
+              <div id="modal-subtitle" class="modal-subtitle"></div>
+            </div>
+          </div>
+          <div id="modal-tabs" class="modal-tabs" role="tablist"></div>
+          <button id="btn-modal-close" class="btn-icon-close" type="button" aria-label="Close Dialog" title="Close [Esc]">
+            <svg class="ui-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+          </button>
+        </header>
+        <div id="modal-body" class="modal-body"></div>
+        <footer id="modal-footer" class="modal-footer hidden"></footer>
+      </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- TOP-CENTER TOAST NOTIFICATIONS                                      -->
+    <!-- =================================================================== -->
+    <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

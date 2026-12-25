@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Thrones of Ash v2 — Remote Preview</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1216;
+      --panel: #171c23;
+      --border: #2a323e;
+      --gold: #d4b06a;
+      --text: #e7ebf0;
+      --muted: #98a4b5;
+      --accent: #3b6ea5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding: 20px 16px 64px;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    h1 { margin: 0 0 6px; font-size: 1.65rem; color: var(--gold); letter-spacing: 0.02em; }
+    .sub { color: var(--muted); margin: 0 0 22px; font-size: 0.95rem; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      margin-bottom: 28px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .card h2 { margin: 0; font-size: 1.05rem; color: var(--text); }
+    .card p { margin: 0; font-size: 0.88rem; color: var(--muted); flex: 1; }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+    a.btn {
+      display: inline-block;
+      padding: 8px 13px;
+      border-radius: 6px;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 0.88rem;
+      background: var(--gold);
+      color: #111;
+    }
+    a.btn.secondary {
+      background: #242c38;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    section { margin-top: 32px; }
+    section h2 {
+      font-size: 1.15rem;
+      color: var(--gold);
+      margin: 0 0 10px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+    video, img {
+      width: 100%;
+      height: auto;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #000;
+      display: block;
+    }
+    .note { font-size: 0.85rem; color: var(--muted); margin: 6px 0 14px; }
+    .img-pair {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+    }
+    figure { margin: 0; }
+    figcaption { font-size: 0.85rem; color: var(--muted); margin: 6px 0 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Thrones of Ash v2 — Preview Hub</h1>
+    <p class="sub">Playable WebGL2 builds, interactive Opus 5.6 v2 vs. Astra v2 comparison, battle replay video, and multi-frame sprite animations.</p>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Design Comparison (v2)</h2>
+        <p>Interactive 3-Up Grid, Split Slider, v1/v2 toggle, and 1:1 zoom comparing Before vs. Opus 5.6 v2 vs. Astra v2.</p>
+        <div class="btns">
+          <a class="btn" href="./comparison/index.html?v=2">Open Comparison</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Live Build (Latest Engine)</h2>
+        <p>Simultaneous pan + rotate, 360° camera-relative sprite facing, and multi-frame walk/attack/shoot/cast/hit animations.</p>
+        <div class="btns">
+          <a class="btn" href="./game/?debug=battle">Epic Battle</a>
+          <a class="btn secondary" href="./game/">Full Game</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Opus 5.6 v2 — War Chronicle</h2>
+        <p>Borderless charcoal HUD, lifted twilight sea (0% crushed blacks), trodden-earth spire/unit anchors + bounce light.</p>
+        <div class="btns">
+          <a class="btn" href="./opus-v2/?debug=battle">Epic Battle</a>
+          <a class="btn secondary" href="./opus-v2/">Full Game</a>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Astra v2 — Vesper</h2>
+        <p>Terrain-graded building plots with biome soil/moss/sand/snow/ash collars, traced contact AO, unboxed map troop counts.</p>
+        <div class="btns">
+          <a class="btn" href="./astra-v2/?debug=battle">Epic Battle</a>
+          <a class="btn secondary" href="./astra-v2/">Full Game</a>
+        </div>
+      </div>
+    </div>
+
+    <section>
+      <h2>Recorded Live Battle Clip (19s)</h2>
+      <p class="note">Captured from <code>./game/?debug=battle</code> (Valen vs. Pale Shroud) zooming into the frontline clash with a 360° camera orbit. If your mobile browser doesn't play WebM inline, tap <strong>Epic Battle</strong> above to watch it live.</p>
+      <video controls playsinline preload="metadata" poster="./comparison/opus_05_battle_closeup.png">
+        <source src="./media/live_battle_clip.webm" type="video/webm" />
+      </video>
+    </section>
+
+    <section>
+      <h2>Before vs. Opus 5.6 v2 vs. Astra v2 — Grounding &amp; Battle Close-Up</h2>
+      <figure>
+        <a href="./comparison/v2_grounding_compare.png" target="_blank"><img src="./comparison/v2_grounding_compare.png" alt="War Table and Battle Grounding Comparison" /></a>
+        <figcaption>Tap any image to open full resolution.</figcaption>
+      </figure>
+    </section>
+
+    <section>
+      <h2>Full 6-Screen Overviews</h2>
+      <div class="img-pair">
+        <figure>
+          <a href="./comparison/opus_v2_overview.png" target="_blank"><img src="./comparison/opus_v2_overview.png" alt="Opus 5.6 v2 Overview" /></a>
+          <figcaption>Opus 5.6 v2 (War Chronicle) — Setup, War Table, Muster, 2x Battle, Close-Up, Sprites</figcaption>
+        </figure>
+        <figure>
+          <a href="./comparison/astra_v2_overview.png" target="_blank"><img src="./comparison/astra_v2_overview.png" alt="Astra v2 Overview" /></a>
+          <figcaption>Astra v2 (Vesper) — Setup, War Table, Muster, 2x Battle, Close-Up, Sprites</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>Battle Close-Ups (Full Resolution)</h2>
+      <div class="img-pair">
+        <figure>
+          <a href="./comparison/opus_05_battle_closeup.png" target="_blank"><img src="./comparison/opus_05_battle_closeup.png" alt="Opus 5.6 v2 Battle Close-Up" /></a>
+          <figcaption>Opus 5.6 v2 — Battle Close-Up</figcaption>
+        </figure>
+        <figure>
+          <a href="./comparison/astra_05_battle_closeup.png" target="_blank"><img src="./comparison/astra_05_battle_closeup.png" alt="Astra v2 Battle Close-Up" /></a>
+          <figcaption>Astra v2 — Battle Close-Up</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section>
+      <h2>Multi-Frame Sprite Animations &amp; 360° Facing</h2>
+      <div class="img-pair">
+        <figure>
+          <a href="./media/pose_sheet_v2.png" target="_blank"><img src="./media/pose_sheet_v2.png" alt="Sprite Pose Sheet v2" /></a>
+          <figcaption>Idle, Walk (3 frames), Attack (3 frames), Shoot (2 frames), Cast (2 frames), Hit</figcaption>
+        </figure>
+        <figure>
+          <a href="./media/battle_360_grid.png" target="_blank"><img src="./media/battle_360_grid.png" alt="360 Degree Camera Facing Grid" /></a>
+          <figcaption>360° Camera-Relative Sprite Facing Verification</figcaption>
+        </figure>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

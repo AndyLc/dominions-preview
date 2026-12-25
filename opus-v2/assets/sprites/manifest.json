@@ -1,0 +1,598 @@
+{
+  "version": 2,
+  "atlases": {
+    "atlas_units_0.png": {
+      "w": 2048,
+      "h": 1852,
+      "bytes": 4431309
+    },
+    "atlas_units_1.png": {
+      "w": 1824,
+      "h": 479,
+      "bytes": 936428
+    },
+    "atlas_spires_0.png": {
+      "w": 2020,
+      "h": 626,
+      "bytes": 1238601
+    }
+  },
+  "units": {
+    "trebuchet": {
+      "atlas": "atlas_units_0.png",
+      "x": 4,
+      "y": 4,
+      "w": 240,
+      "h": 280
+    },
+    "kraken": {
+      "atlas": "atlas_units_0.png",
+      "x": 248,
+      "y": 4,
+      "w": 280,
+      "h": 265
+    },
+    "crossbow": {
+      "atlas": "atlas_units_0.png",
+      "x": 532,
+      "y": 4,
+      "w": 254,
+      "h": 256
+    },
+    "wraith": {
+      "atlas": "atlas_units_0.png",
+      "x": 790,
+      "y": 4,
+      "w": 249,
+      "h": 256
+    },
+    "runesmith": {
+      "atlas": "atlas_units_0.png",
+      "x": 1043,
+      "y": 4,
+      "w": 248,
+      "h": 256
+    },
+    "goblin": {
+      "atlas": "atlas_units_0.png",
+      "x": 1295,
+      "y": 4,
+      "w": 247,
+      "h": 256
+    },
+    "elf_archer": {
+      "atlas": "atlas_units_0.png",
+      "x": 1546,
+      "y": 4,
+      "w": 242,
+      "h": 256
+    },
+    "elf_mage": {
+      "atlas": "atlas_units_0.png",
+      "x": 1792,
+      "y": 4,
+      "w": 242,
+      "h": 256
+    },
+    "vampire": {
+      "atlas": "atlas_units_0.png",
+      "x": 4,
+      "y": 288,
+      "w": 242,
+      "h": 256
+    },
+    "frost_giant": {
+      "atlas": "atlas_units_0.png",
+      "x": 250,
+      "y": 288,
+      "w": 241,
+      "h": 256
+    },
+    "ushabti": {
+      "atlas": "atlas_units_0.png",
+      "x": 495,
+      "y": 288,
+      "w": 240,
+      "h": 256
+    },
+    "abomination": {
+      "atlas": "atlas_units_0.png",
+      "x": 739,
+      "y": 288,
+      "w": 238,
+      "h": 256
+    },
+    "elemental_fire": {
+      "atlas": "atlas_units_0.png",
+      "x": 981,
+      "y": 288,
+      "w": 238,
+      "h": 256
+    },
+    "horror": {
+      "atlas": "atlas_units_0.png",
+      "x": 1223,
+      "y": 288,
+      "w": 238,
+      "h": 256
+    },
+    "demon": {
+      "atlas": "atlas_units_0.png",
+      "x": 1465,
+      "y": 288,
+      "w": 237,
+      "h": 256
+    },
+    "bat_swarm": {
+      "atlas": "atlas_units_0.png",
+      "x": 1706,
+      "y": 288,
+      "w": 234,
+      "h": 256
+    },
+    "mind_flayer": {
+      "atlas": "atlas_units_0.png",
+      "x": 4,
+      "y": 548,
+      "w": 233,
+      "h": 256
+    },
+    "sky_knight": {
+      "atlas": "atlas_units_0.png",
+      "x": 241,
+      "y": 548,
+      "w": 233,
+      "h": 256
+    },
+    "colossus": {
+      "atlas": "atlas_units_0.png",
+      "x": 478,
+      "y": 548,
+      "w": 232,
+      "h": 256
+    },
+    "pit_lord": {
+      "atlas": "atlas_units_0.png",
+      "x": 714,
+      "y": 548,
+      "w": 228,
+      "h": 256
+    },
+    "berserker": {
+      "atlas": "atlas_units_0.png",
+      "x": 946,
+      "y": 548,
+      "w": 227,
+      "h": 256
+    },
+    "bone_giant": {
+      "atlas": "atlas_units_0.png",
+      "x": 1177,
+      "y": 548,
+      "w": 227,
+      "h": 256
+    },
+    "spearman": {
+      "atlas": "atlas_units_0.png",
+      "x": 1408,
+      "y": 548,
+      "w": 227,
+      "h": 256
+    },
+    "deep_one": {
+      "atlas": "atlas_units_0.png",
+      "x": 1639,
+      "y": 548,
+      "w": 226,
+      "h": 256
+    },
+    "titan": {
+      "atlas": "atlas_units_0.png",
+      "x": 4,
+      "y": 808,
+      "w": 226,
+      "h": 256
+    },
+    "warboss": {
+      "atlas": "atlas_units_0.png",
+      "x": 234,
+      "y": 808,
+      "w": 225,
+      "h": 256
+    },
+    "elemental_water": {
+      "atlas": "atlas_units_0.png",
+      "x": 463,
+      "y": 808,
+      "w": 224,
+      "h": 256
+    },
+    "troll": {
+      "atlas": "atlas_units_0.png",
+      "x": 691,
+      "y": 808,
+      "w": 221,
+      "h": 256
+    },
+    "matriarch": {
+      "atlas": "atlas_units_0.png",
+      "x": 916,
+      "y": 808,
+      "w": 220,
+      "h": 256
+    },
+    "dryad": {
+      "atlas": "atlas_units_0.png",
+      "x": 1140,
+      "y": 808,
+      "w": 219,
+      "h": 256
+    },
+    "elemental_air": {
+      "atlas": "atlas_units_0.png",
+      "x": 1363,
+      "y": 808,
+      "w": 219,
+      "h": 256
+    },
+    "paladin": {
+      "atlas": "atlas_units_0.png",
+      "x": 1586,
+      "y": 808,
+      "w": 219,
+      "h": 256
+    },
+    "serpent": {
+      "atlas": "atlas_units_0.png",
+      "x": 1809,
+      "y": 808,
+      "w": 219,
+      "h": 256
+    },
+    "halberd": {
+      "atlas": "atlas_units_0.png",
+      "x": 4,
+      "y": 1068,
+      "w": 218,
+      "h": 256
+    },
+    "skeleton": {
+      "atlas": "atlas_units_0.png",
+      "x": 226,
+      "y": 1068,
+      "w": 217,
+      "h": 256
+    },
+    "treant": {
+      "atlas": "atlas_units_0.png",
+      "x": 447,
+      "y": 1068,
+      "w": 217,
+      "h": 256
+    },
+    "archer": {
+      "atlas": "atlas_units_0.png",
+      "x": 668,
+      "y": 1068,
+      "w": 216,
+      "h": 256
+    },
+    "elemental_earth": {
+      "atlas": "atlas_units_0.png",
+      "x": 888,
+      "y": 1068,
+      "w": 216,
+      "h": 256
+    },
+    "elf_blade": {
+      "atlas": "atlas_units_0.png",
+      "x": 1108,
+      "y": 1068,
+      "w": 216,
+      "h": 256
+    },
+    "hierophant": {
+      "atlas": "atlas_units_0.png",
+      "x": 1328,
+      "y": 1068,
+      "w": 216,
+      "h": 256
+    },
+    "militia": {
+      "atlas": "atlas_units_0.png",
+      "x": 1548,
+      "y": 1068,
+      "w": 215,
+      "h": 256
+    },
+    "oak": {
+      "atlas": "atlas_units_0.png",
+      "x": 1767,
+      "y": 1068,
+      "w": 214,
+      "h": 256
+    },
+    "druid": {
+      "atlas": "atlas_units_0.png",
+      "x": 4,
+      "y": 1328,
+      "w": 213,
+      "h": 256
+    },
+    "knight": {
+      "atlas": "atlas_units_0.png",
+      "x": 221,
+      "y": 1328,
+      "w": 212,
+      "h": 256
+    },
+    "harpy": {
+      "atlas": "atlas_units_0.png",
+      "x": 437,
+      "y": 1328,
+      "w": 211,
+      "h": 256
+    },
+    "skald": {
+      "atlas": "atlas_units_0.png",
+      "x": 652,
+      "y": 1328,
+      "w": 210,
+      "h": 256
+    },
+    "seraph": {
+      "atlas": "atlas_units_0.png",
+      "x": 866,
+      "y": 1328,
+      "w": 209,
+      "h": 256
+    },
+    "alchemist": {
+      "atlas": "atlas_units_0.png",
+      "x": 1079,
+      "y": 1328,
+      "w": 208,
+      "h": 256
+    },
+    "orc": {
+      "atlas": "atlas_units_0.png",
+      "x": 1291,
+      "y": 1328,
+      "w": 206,
+      "h": 256
+    },
+    "lich": {
+      "atlas": "atlas_units_0.png",
+      "x": 1501,
+      "y": 1328,
+      "w": 205,
+      "h": 256
+    },
+    "sun_guard": {
+      "atlas": "atlas_units_0.png",
+      "x": 1710,
+      "y": 1328,
+      "w": 203,
+      "h": 256
+    },
+    "automaton": {
+      "atlas": "atlas_units_0.png",
+      "x": 4,
+      "y": 1588,
+      "w": 190,
+      "h": 256
+    },
+    "mummy": {
+      "atlas": "atlas_units_0.png",
+      "x": 198,
+      "y": 1588,
+      "w": 186,
+      "h": 256
+    },
+    "priest": {
+      "atlas": "atlas_units_0.png",
+      "x": 388,
+      "y": 1588,
+      "w": 178,
+      "h": 256
+    },
+    "monolith": {
+      "atlas": "atlas_units_0.png",
+      "x": 570,
+      "y": 1588,
+      "w": 135,
+      "h": 256
+    },
+    "golem": {
+      "atlas": "atlas_units_0.png",
+      "x": 709,
+      "y": 1588,
+      "w": 256,
+      "h": 254
+    },
+    "cannon": {
+      "atlas": "atlas_units_0.png",
+      "x": 969,
+      "y": 1588,
+      "w": 280,
+      "h": 251
+    },
+    "bandit": {
+      "atlas": "atlas_units_0.png",
+      "x": 1253,
+      "y": 1588,
+      "w": 256,
+      "h": 249
+    },
+    "wyrm": {
+      "atlas": "atlas_units_0.png",
+      "x": 1513,
+      "y": 1588,
+      "w": 280,
+      "h": 246
+    },
+    "griffin": {
+      "atlas": "atlas_units_1.png",
+      "x": 4,
+      "y": 4,
+      "w": 256,
+      "h": 246
+    },
+    "ratman": {
+      "atlas": "atlas_units_1.png",
+      "x": 264,
+      "y": 4,
+      "w": 256,
+      "h": 245
+    },
+    "musketeer": {
+      "atlas": "atlas_units_1.png",
+      "x": 524,
+      "y": 4,
+      "w": 256,
+      "h": 243
+    },
+    "skink": {
+      "atlas": "atlas_units_1.png",
+      "x": 784,
+      "y": 4,
+      "w": 256,
+      "h": 243
+    },
+    "plague_monk": {
+      "atlas": "atlas_units_1.png",
+      "x": 1044,
+      "y": 4,
+      "w": 256,
+      "h": 242
+    },
+    "centaur": {
+      "atlas": "atlas_units_1.png",
+      "x": 1304,
+      "y": 4,
+      "w": 256,
+      "h": 240
+    },
+    "dwarf": {
+      "atlas": "atlas_units_1.png",
+      "x": 1564,
+      "y": 4,
+      "w": 256,
+      "h": 231
+    },
+    "imp": {
+      "atlas": "atlas_units_1.png",
+      "x": 4,
+      "y": 254,
+      "w": 256,
+      "h": 221
+    },
+    "chariot": {
+      "atlas": "atlas_units_1.png",
+      "x": 264,
+      "y": 254,
+      "w": 280,
+      "h": 205
+    },
+    "thrall": {
+      "atlas": "atlas_units_1.png",
+      "x": 548,
+      "y": 254,
+      "w": 256,
+      "h": 184
+    },
+    "hellhound": {
+      "atlas": "atlas_units_1.png",
+      "x": 808,
+      "y": 254,
+      "w": 256,
+      "h": 182
+    },
+    "jaguar": {
+      "atlas": "atlas_units_1.png",
+      "x": 1068,
+      "y": 254,
+      "w": 256,
+      "h": 168
+    },
+    "wolf": {
+      "atlas": "atlas_units_1.png",
+      "x": 1328,
+      "y": 254,
+      "w": 256,
+      "h": 159
+    }
+  },
+  "spires": {
+    "throne_frost": {
+      "atlas": "atlas_spires_0.png",
+      "x": 4,
+      "y": 4,
+      "w": 250,
+      "h": 340
+    },
+    "great_spire": {
+      "atlas": "atlas_spires_0.png",
+      "x": 258,
+      "y": 4,
+      "w": 240,
+      "h": 340
+    },
+    "throne_stars": {
+      "atlas": "atlas_spires_0.png",
+      "x": 502,
+      "y": 4,
+      "w": 237,
+      "h": 340
+    },
+    "ancient_tower": {
+      "atlas": "atlas_spires_0.png",
+      "x": 743,
+      "y": 4,
+      "w": 137,
+      "h": 340
+    },
+    "throne_fire": {
+      "atlas": "atlas_spires_0.png",
+      "x": 884,
+      "y": 4,
+      "w": 280,
+      "h": 320
+    },
+    "throne_iron": {
+      "atlas": "atlas_spires_0.png",
+      "x": 1168,
+      "y": 4,
+      "w": 280,
+      "h": 302
+    },
+    "throne_death": {
+      "atlas": "atlas_spires_0.png",
+      "x": 1452,
+      "y": 4,
+      "w": 280,
+      "h": 294
+    },
+    "citadel": {
+      "atlas": "atlas_spires_0.png",
+      "x": 1736,
+      "y": 4,
+      "w": 280,
+      "h": 288
+    },
+    "throne_verdant": {
+      "atlas": "atlas_spires_0.png",
+      "x": 4,
+      "y": 348,
+      "w": 280,
+      "h": 274
+    },
+    "throne_blood": {
+      "atlas": "atlas_spires_0.png",
+      "x": 288,
+      "y": 348,
+      "w": 280,
+      "h": 248
+    }
+  }
+}

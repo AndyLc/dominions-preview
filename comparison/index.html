@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Thrones of Ash — Before vs Opus 5.6 vs Astra</title>
+<style>
+  :root {
+    --bg: #0c0e13;
+    --panel: #141821;
+    --panel-hi: #1b212e;
+    --border: rgba(202, 168, 102, 0.24);
+    --gold: #d6b16a;
+    --gold-hi: #f0cf88;
+    --text: #ece7dc;
+    --muted: #9aa0ad;
+    --opus: #8fb4ff;
+    --astra: #e4b76e;
+    --before: #9aa0ad;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    background: linear-gradient(180deg, #171b24 0%, #10131a 100%);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 18px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+  .brand {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .brand h1 {
+    font-size: 16px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--gold-hi);
+    font-weight: 700;
+  }
+  .brand span {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .seg {
+    display: inline-flex;
+    background: #0d1017;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .seg button {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    padding: 6px 11px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: background .15s, color .15s;
+  }
+  .seg button:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .seg button.active {
+    background: rgba(214, 177, 106, 0.2);
+    color: var(--gold-hi);
+    font-weight: 600;
+  }
+  .views-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 18px;
+    background: #11151d;
+    border-bottom: 1px solid rgba(255,255,255,0.06);
+  }
+  .view-btn {
+    background: var(--panel);
+    border: 1px solid rgba(255,255,255,0.1);
+    color: var(--muted);
+    padding: 6px 12px;
+    border-radius: 5px;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .view-btn:hover { color: var(--text); border-color: var(--border); }
+  .view-btn.active {
+    background: rgba(214, 177, 106, 0.16);
+    border-color: var(--gold);
+    color: var(--gold-hi);
+    font-weight: 600;
+  }
+  main {
+    flex: 1;
+    padding: 16px 18px 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  /* 3-Up Grid */
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+  @media (max-width: 1120px) {
+    .grid-3 { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .card-head {
+    padding: 9px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: var(--panel-hi);
+    border-bottom: 1px solid rgba(255,255,255,0.07);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  .tag-before { color: var(--before); }
+  .tag-opus { color: var(--opus); }
+  .tag-astra { color: var(--astra); }
+  .card img {
+    width: 100%;
+    height: auto;
+    display: block;
+    cursor: zoom-in;
+    background: #07080b;
+  }
+  .card-foot {
+    padding: 7px 12px;
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+  }
+
+  /* Split Curtain Slider */
+  .split-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .split-controls {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .split-controls select {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+  .curtain {
+    position: relative;
+    width: min(100%, 1280px);
+    aspect-ratio: 16 / 10;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    user-select: none;
+    cursor: ew-resize;
+    background: #07080b;
+  }
+  .curtain img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+  }
+  .curtain-top {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    clip-path: inset(0 50% 0 0);
+  }
+  .curtain-line {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 50%;
+    width: 2px;
+    background: var(--gold-hi);
+    box-shadow: 0 0 12px rgba(0,0,0,0.9);
+    pointer-events: none;
+  }
+  .curtain-handle {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: #141821;
+    border: 2px solid var(--gold-hi);
+    color: var(--gold-hi);
+    display: grid;
+    place-items: center;
+    font-size: 13px;
+    font-weight: 700;
+    pointer-events: none;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.7);
+  }
+  .curtain-badge {
+    position: absolute;
+    top: 10px;
+    padding: 4px 9px;
+    background: rgba(12,14,19,0.85);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    pointer-events: none;
+  }
+  .curtain-badge.left { left: 12px; }
+  .curtain-badge.right { right: 12px; }
+
+  /* Flipbook */
+  .flip-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+  .flip-stage {
+    width: min(100%, 1280px);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: #07080b;
+    position: relative;
+  }
+  .flip-stage img {
+    width: 100%;
+    display: block;
+    cursor: zoom-in;
+  }
+  .hint {
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* Notes Panel */
+  .notes-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-top: 6px;
+  }
+  @media (max-width: 900px) {
+    .notes-grid { grid-template-columns: 1fr; }
+  }
+  .note-card {
+    background: var(--panel);
+    border: 1px solid rgba(255,255,255,0.09);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .note-card h2 {
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+  .note-card ul {
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #d6d2c8;
+  }
+
+  /* Lightbox */
+  .lightbox {
+    position: fixed;
+    inset: 0;
+    background: rgba(6, 7, 10, 0.94);
+    z-index: 100;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    gap: 10px;
+  }
+  .lightbox.open { display: flex; }
+  .lightbox img {
+    max-width: 96vw;
+    max-height: 88vh;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    cursor: zoom-out;
+  }
+  .lightbox-cap {
+    font-size: 12px;
+    color: var(--gold-hi);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>Thrones of Ash · Design Comparison</h1>
+    <span id="brand-sub">Before vs. Opus 5.6 v2 vs. Astra v2 (1440×900 · Minimalist &amp; Grounded)</span>
+  </div>
+  <div class="controls">
+    <div class="seg" id="rev-seg" title="Switch between v2 (Minimalist & Grounded) and v1 (Initial Revamp)">
+      <button data-rev="v2" class="active">v2 · Minimalist &amp; Grounded</button>
+      <button data-rev="v1">v1 · Initial</button>
+    </div>
+    <div class="seg" id="mode-seg">
+      <button data-mode="grid" class="active">3-Up Grid</button>
+      <button data-mode="split">Split Slider</button>
+      <button data-mode="flip">Flip (1 / 2 / 3)</button>
+    </div>
+  </div>
+</header>
+
+<div class="views-bar" id="views-bar"></div>
+
+<main>
+  <section id="panel-grid" class="grid-3"></section>
+
+  <section id="panel-split" class="split-wrap hidden">
+    <div class="split-controls">
+      <span>Left:</span>
+      <select id="split-left">
+        <option value="before" selected>Before (Baseline)</option>
+        <option value="opus">Opus 5.6</option>
+        <option value="astra">Astra (Vesper)</option>
+      </select>
+      <span>vs. Right:</span>
+      <select id="split-right">
+        <option value="before">Before (Baseline)</option>
+        <option value="opus">Opus 5.6</option>
+        <option value="astra" selected>Astra (Vesper)</option>
+      </select>
+      <span class="hint">Drag across the image to compare pixel-for-pixel</span>
+    </div>
+    <div class="curtain" id="curtain">
+      <img id="split-img-right" alt="Right comparison">
+      <div class="curtain-top" id="curtain-top">
+        <img id="split-img-left" alt="Left comparison">
+      </div>
+      <div class="curtain-line" id="curtain-line"></div>
+      <div class="curtain-handle" id="curtain-handle">⇄</div>
+      <div class="curtain-badge left" id="split-badge-left">Before</div>
+      <div class="curtain-badge right" id="split-badge-right">Astra</div>
+    </div>
+  </section>
+
+  <section id="panel-flip" class="flip-wrap hidden">
+    <div class="seg" id="flip-seg">
+      <button data-ver="before">1 · Before</button>
+      <button data-ver="opus">2 · Opus 5.6</button>
+      <button data-ver="astra" class="active">3 · Astra (Vesper)</button>
+    </div>
+    <div class="flip-stage">
+      <img id="flip-img" alt="Flipbook view">
+    </div>
+    <div class="hint">Keys: 1 = Before · 2 = Opus 5.6 · 3 = Astra · ← / → = Switch View · Click image to inspect full-size</div>
+  </section>
+
+  <section class="notes-grid" id="notes-grid"></section>
+</main>
+
+<div class="lightbox" id="lightbox">
+  <img id="lb-img" alt="Zoomed screenshot">
+  <div class="lightbox-cap" id="lb-cap"></div>
+</div>
+
+<script>
+const CACHE_BUST = 'v2-final';
+const VIEWS = [
+  { id: '01_setup',          label: '1 · Setup' },
+  { id: '02_wartable',       label: '2 · War Table' },
+  { id: '03_muster',         label: '3 · Muster' },
+  { id: '04_battle_2x',      label: '4 · 2x Battle (840v840)' },
+  { id: '05_battle_closeup', label: '5 · Battle Close-Up' },
+  { id: '06_sprites',        label: '6 · Sprites & Spires' },
+];
+const NOTES = {
+  v2: {
+    opus: [
+      '<strong>3-Pass Grounding:</strong> Unified anchor drives each building, altar, unit, worn-earth turf, contact shade, and sun-aligned cast shadow (&le;0.74px gap across 205 checked figures); figures sample local province ground colour for biome bounce tint.',
+      '<strong>War Table Lifted Darks:</strong> Eliminated crushed black completely (<strong>0.0%</strong> of map pixels below luma 28 vs. 6.76% Before / 14.9% v1); campaigns open framed on your capital instead of empty ocean.',
+      '<strong>Minimalist UI:</strong> Removed surface borders, gradients, pips, redundant badges, short label leaders, and competing gold buttons across Setup, War Table, Muster, and Battle; soft spell light instead of harsh rings.',
+      '<strong>Verified:</strong> 0 console/page errors, full test suite passed, 0 map label overlaps at 1280×720 / 1440×900 / 1920×1080.'
+    ],
+    astra: [
+      '<strong>3-Pass Terrain Integration:</strong> Graded flat building plots directly into the 3D WebGL2 terrain mesh before lighting/picking, with feathered slopes, broken biome soil/moss/sand/snow/ash skirts, and traced foot/masonry contact AO.',
+      '<strong>War Table Lifted Darks:</strong> Raised deepest sea and slope tones so the entire War Table (including HUD) has a minimum luminance of <strong>24/255</strong> (zero pixels below 20), framed tightly around your capital.',
+      '<strong>Minimalist UI:</strong> Stripped map troop count plates, heavy borders, and combat clutter; soft terrain-reflected bounce tint on lower sprites and muted contours so units and spires share the map\'s exact color space.',
+      '<strong>Verified:</strong> 0 console/page errors, full test suite passed, 288×128 square tiles (840 vs 840) untouched.'
+    ]
+  },
+  v1: {
+    opus: [
+      '<strong>Cohesion:</strong> Smoked-iron plates, antique-gilt borders, parchment ink, and dyed house cloth across modals and HUD.',
+      '<strong>Sprites &amp; Spires:</strong> Unified dark keyline + upper-left warm rim lighting + ground shadow; 46 units remapped including mounted Oathbound lancer.',
+      '<strong>War Table:</strong> Shelf/slope/abyss sea with engraved coastal waterlines and organic inked province borders.',
+      '<strong>Setup, Muster &amp; Battle:</strong> Astrolabe + spire stage in Setup, full Dominions 6 equipment ledger in Muster, balance-of-force bar &amp; turning-point timeline.'
+    ],
+    astra: [
+      '<strong>Cohesion:</strong> Dusk-lit brass &amp; cool steel palette over quiet obsidian surfaces with warm gold primary CTA buttons.',
+      '<strong>Sprites &amp; Spires:</strong> All 72 unit + 10 spire frames relit &amp; sharpened; distinct Valen Man-at-Arms, Oathbound Knight, and Castellan.',
+      '<strong>War Table:</strong> Deep navy sea with turquoise shelf + sounding lines, hand-bent province tracks, and commander diorama header.',
+      '<strong>Setup, Muster &amp; Battle:</strong> Painted mountain pass + eclipsed sun dais in Setup, 8-card Muster with 6 visible queue slots, clean battle HUD.'
+    ]
+  }
+};
+
+let rev = 'v2';
+let activeView = 1; // Open on War Table first to spotlight grounding & lifted darks
+let mode = 'grid';
+let flipVer = 'astra';
+let splitPct = 50;
+
+const viewsBar = document.getElementById('views-bar');
+const panelGrid = document.getElementById('panel-grid');
+const panelSplit = document.getElementById('panel-split');
+const panelFlip = document.getElementById('panel-flip');
+const notesGrid = document.getElementById('notes-grid');
+const brandSub = document.getElementById('brand-sub');
+const lb = document.getElementById('lightbox');
+const lbImg = document.getElementById('lb-img');
+const lbCap = document.getElementById('lb-cap');
+
+function getVers() {
+  const tag = rev.toUpperCase();
+  return {
+    before: { label: 'Before (Baseline)', cls: 'tag-before' },
+    opus:   { label: `Opus 5.6 ${rev} (War Chronicle)`, cls: 'tag-opus' },
+    astra:  { label: `Astra ${rev} (Vesper)`, cls: 'tag-astra' },
+  };
+}
+
+function srcOf(ver, viewId) {
+  if (ver === 'before') return `before_${viewId}.png?${CACHE_BUST}`;
+  if (rev === 'v1') return `v1/${ver}_${viewId}.png?${CACHE_BUST}`;
+  return `${ver}_${viewId}.png?${CACHE_BUST}`;
+}
+
+function openLightbox(src, title) {
+  lbImg.src = src;
+  lbCap.textContent = title + ' — Click anywhere or press Esc to close';
+  lb.classList.add('open');
+}
+lb.addEventListener('click', () => lb.classList.remove('open'));
+
+function renderViewsBar() {
+  viewsBar.innerHTML = VIEWS.map((v, i) =>
+    `<button class="view-btn ${i === activeView ? 'active' : ''}" data-idx="${i}">${v.label}</button>`
+  ).join('');
+  viewsBar.querySelectorAll('button').forEach(b => {
+    b.onclick = () => { activeView = Number(b.dataset.idx); render(); };
+  });
+}
+
+function renderNotes() {
+  const n = NOTES[rev];
+  notesGrid.innerHTML = `
+    <div class="note-card">
+      <h2 class="tag-opus">Opus 5.6 ${rev} — "War Chronicle" Notes</h2>
+      <ul>${n.opus.map(x => `<li>${x}</li>`).join('')}</ul>
+    </div>
+    <div class="note-card">
+      <h2 class="tag-astra">Astra ${rev} — "Vesper" Notes</h2>
+      <ul>${n.astra.map(x => `<li>${x}</li>`).join('')}</ul>
+    </div>
+  `;
+}
+
+function updateCurtain(pct) {
+  splitPct = Math.max(0, Math.min(100, pct));
+  document.getElementById('curtain-top').style.clipPath = `inset(0 ${100 - splitPct}% 0 0)`;
+  document.getElementById('curtain-line').style.left = `${splitPct}%`;
+  document.getElementById('curtain-handle').style.left = `${splitPct}%`;
+}
+
+function render() {
+  const VERS = getVers();
+  brandSub.textContent = rev === 'v2'
+    ? 'Before vs. Opus 5.6 v2 vs. Astra v2 (1440×900 · Minimalist & Grounded · 3 Passes)'
+    : 'Before vs. Opus 5.6 v1 vs. Astra v1 (1440×900 · Initial Revamp)';
+  renderViewsBar();
+  renderNotes();
+  const v = VIEWS[activeView];
+  panelGrid.classList.toggle('hidden', mode !== 'grid');
+  panelSplit.classList.toggle('hidden', mode !== 'split');
+  panelFlip.classList.toggle('hidden', mode !== 'flip');
+
+  // Update dropdown/flip labels to reflect active revision
+  document.querySelectorAll('#split-left option, #split-right option').forEach(opt => {
+    opt.textContent = VERS[opt.value].label;
+  });
+  document.querySelector('#flip-seg button[data-ver="opus"]').textContent = `2 · Opus 5.6 ${rev}`;
+  document.querySelector('#flip-seg button[data-ver="astra"]').textContent = `3 · Astra ${rev}`;
+
+  if (mode === 'grid') {
+    panelGrid.innerHTML = ['before', 'opus', 'astra'].map(k => `
+      <div class="card">
+        <div class="card-head">
+          <span class="${VERS[k].cls}">${VERS[k].label}</span>
+          <span style="color:var(--muted);font-weight:400">${v.label}</span>
+        </div>
+        <img src="${srcOf(k, v.id)}" alt="${VERS[k].label} - ${v.label}" data-ver="${k}">
+        <div class="card-foot"><span>1440×900 · 0 errors</span><span>Click to zoom 1:1</span></div>
+      </div>
+    `).join('');
+    panelGrid.querySelectorAll('img').forEach(img => {
+      img.onclick = () => openLightbox(img.src, `${VERS[img.dataset.ver].label} · ${v.label}`);
+    });
+  } else if (mode === 'split') {
+    const L = document.getElementById('split-left').value;
+    const R = document.getElementById('split-right').value;
+    document.getElementById('split-img-left').src = srcOf(L, v.id);
+    document.getElementById('split-img-right').src = srcOf(R, v.id);
+    const bl = document.getElementById('split-badge-left');
+    const br = document.getElementById('split-badge-right');
+    bl.textContent = VERS[L].label; bl.className = 'curtain-badge left ' + VERS[L].cls;
+    br.textContent = VERS[R].label; br.className = 'curtain-badge right ' + VERS[R].cls;
+    updateCurtain(splitPct);
+  } else {
+    const img = document.getElementById('flip-img');
+    img.src = srcOf(flipVer, v.id);
+    img.onclick = () => openLightbox(img.src, `${VERS[flipVer].label} · ${v.label}`);
+    document.querySelectorAll('#flip-seg button').forEach(b =>
+      b.classList.toggle('active', b.dataset.ver === flipVer)
+    );
+  }
+}
+
+document.querySelectorAll('#rev-seg button').forEach(b => {
+  b.onclick = () => {
+    rev = b.dataset.rev;
+    document.querySelectorAll('#rev-seg button').forEach(x => x.classList.toggle('active', x === b));
+    render();
+  };
+});
+document.querySelectorAll('#mode-seg button').forEach(b => {
+  b.onclick = () => {
+    mode = b.dataset.mode;
+    document.querySelectorAll('#mode-seg button').forEach(x => x.classList.toggle('active', x === b));
+    render();
+  };
+});
+document.querySelectorAll('#flip-seg button').forEach(b => {
+  b.onclick = () => { flipVer = b.dataset.ver; render(); };
+});
+document.getElementById('split-left').onchange = render;
+document.getElementById('split-right').onchange = render;
+
+const curtain = document.getElementById('curtain');
+let dragging = false;
+function moveCurtain(clientX) {
+  const r = curtain.getBoundingClientRect();
+  updateCurtain(((clientX - r.left) / r.width) * 100);
+}
+curtain.addEventListener('pointerdown', e => { dragging = true; curtain.setPointerCapture(e.pointerId); moveCurtain(e.clientX); });
+curtain.addEventListener('pointermove', e => { if (dragging) moveCurtain(e.clientX); });
+curtain.addEventListener('pointerup', () => { dragging = false; });
+
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') lb.classList.remove('open');
+  if (e.key === '1') { flipVer = 'before'; mode = 'flip'; syncMode(); render(); }
+  if (e.key === '2') { flipVer = 'opus';   mode = 'flip'; syncMode(); render(); }
+  if (e.key === '3') { flipVer = 'astra';  mode = 'flip'; syncMode(); render(); }
+  if (e.key === 'ArrowRight') { activeView = (activeView + 1) % VIEWS.length; render(); }
+  if (e.key === 'ArrowLeft')  { activeView = (activeView + VIEWS.length - 1) % VIEWS.length; render(); }
+});
+function syncMode() {
+  document.querySelectorAll('#mode-seg button').forEach(x => x.classList.toggle('active', x.dataset.mode === mode));
+}
+
+render();
+</script>
+</body>
+</html>
