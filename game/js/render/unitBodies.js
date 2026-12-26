@@ -87,7 +87,7 @@ export function heraldicFrame(frame, primary) {
 }
 
 // Normalized release points in the artwork, before the attack lean and mirror.
-const SHOT_FOCUS = {
+export const SHOT_FOCUS = {
   archer: [.93, .32], elf_archer: [.92, .33], crossbow: [.92, .19],
   musketeer: [.93, .08], cannon: [.89, .16], trebuchet: [.86, .09],
   chariot: [.55, .09], alchemist: [.8, .54], mind_flayer: [.81, .16],
@@ -99,8 +99,25 @@ const BEAST_FOCUS = {
   jaguar: [.86, .5], serpent: [.84, .3], kraken: [.84, .48], oak: [.72, .59],
 };
 
-const FLYERS = new Set(['wyrm', 'griffin', 'harpy', 'bat_swarm']);
+const FLYERS = new Set(['wyrm', 'griffin', 'harpy', 'bat_swarm', 'seraph', 'sky_knight', 'imp']);
+const GLIDERS = new Set([
+  'wraith', 'elemental_air', 'elemental_water', 'elemental_fire', 'monolith', 'serpent', 'kraken',
+]);
 const SIEGE_ENGINES = new Set(['cannon', 'trebuchet']);
+const QUADRUPEDS = new Set(['wolf', 'hellhound', 'jaguar', 'centaur', 'chariot']);
+const ROBED_WALKERS = new Set([
+  'lich', 'elf_mage', 'druid', 'dryad', 'priest', 'hierophant', 'matriarch',
+  'plague_monk', 'alchemist', 'mind_flayer', 'mummy', 'oak', 'treant', 'abomination', 'horror',
+]);
+
+export function getLocomotionMode(name) {
+  if (FLYERS.has(name)) return 'fly';
+  if (GLIDERS.has(name)) return 'glide';
+  if (SIEGE_ENGINES.has(name)) return 'wheel';
+  if (QUADRUPEDS.has(name)) return 'quadruped';
+  if (ROBED_WALKERS.has(name)) return 'robed';
+  return 'biped';
+}
 
 function attackBurst(ctx, name, w, h, accent, ranged, strength = 1) {
   const shot = SHOT_FOCUS[name] || (ranged && [.86, .42]);
@@ -183,12 +200,23 @@ function spellLight(ctx, frame, cx, accent, phase = 1) {
 }
 
 function poseMotion(name, pose) {
-  const flyer = FLYERS.has(name);
-  const siege = SIEGE_ENGINES.has(name);
+  const mode = getLocomotionMode(name);
+  const flyer = mode === 'fly';
+  const glider = mode === 'glide';
+  const siege = mode === 'wheel';
+  const quad = mode === 'quadruped';
+  const robed = mode === 'robed';
   const beast = WIDE.has(name) || NON_HUMANOID_ARCHETYPES.has(name);
-  const split = siege || flyer ? 0 : beast ? 0.53 : 0.59;
+  const split = siege || flyer || glider ? 0 : beast ? 0.53 : 0.59;
   const base = {
     split,
+    legMode: null,
+    legSplit: 0,
+    backLegAngle: 0,
+    frontLegAngle: 0,
+    backLegLift: 0,
+    frontLegLift: 0,
+    frontFirst: false,
     lowerDx: 0,
     lowerShear: 0,
     scaleX: 1,
@@ -200,23 +228,76 @@ function poseMotion(name, pose) {
     lift: 0,
   };
   if (pose === 'walk' || pose === 'walk_0') {
-    // Dominions-style minimal 2-frame march: frame 0 grounded forward stride
-    if (siege) return { ...base, lowerDx: -0.6, upperTilt: 0.5, lift: 0.3 };
-    if (flyer) return { ...base, upperTilt: 3.0, scaleX: 0.97, scaleY: 1.03, lift: 3.0 };
-    if (beast) return { ...base, lowerDx: 1.0, lowerShear: 0.06, upperTilt: 2.4, scaleY: 0.99, lift: 0.4 };
-    return { ...base, lowerDx: 0.8, lowerShear: 0.055, upperTilt: 2.2, scaleY: 0.992, lift: 0 };
+    if (siege) return { ...base, lowerDx: -0.7, upperTilt: 0.45, lift: 0.25 };
+    if (flyer) return { ...base, upperTilt: 3.2, scaleX: 0.96, scaleY: 1.04, lift: 3.2 };
+    if (glider) return { ...base, upperTilt: 3.4, scaleX: 0.99, scaleY: 1.01, lift: 1.2 };
+    if (quad) {
+      const chariot = name === 'chariot';
+      return {
+        ...base, legMode: 'split', legSplit: 0.64,
+        backLegAngle: chariot ? 0.03 : 0.23, frontLegAngle: -0.25,
+        backLegLift: chariot ? 0 : -1.0, frontLegLift: 0.4,
+        lowerDx: 1.0, upperTilt: 2.8, upperDx: 0.8, scaleY: 0.99, lift: 0.4,
+      };
+    }
+    if (robed) {
+      return { ...base, split: 0.62, lowerDx: 1.5, lowerShear: 0.095, upperTilt: 2.8, upperDx: 0.6, scaleY: 0.99, lift: 0 };
+    }
+    // Biped stride A: front foot reaching forward & planting, back foot trailing & pushing off
+    return {
+      ...base, legMode: 'split', legSplit: 0.72,
+      backLegAngle: 0.23, frontLegAngle: -0.24,
+      backLegLift: -1.1, frontLegLift: 0.4,
+      lowerDx: 0.9, upperTilt: 3.0, upperDx: 0.7, upperScaleX: 1.01, scaleY: 0.99, lift: 0,
+    };
   }
   if (pose === 'walk_1') {
-    // Dominions-style minimal 2-frame march: frame 1 crisp alternate step
-    if (siege) return { ...base, lowerDx: 0.6, upperTilt: -0.4, lift: 0.9 };
-    if (flyer) return { ...base, upperTilt: 1.2, scaleX: 1.04, scaleY: 0.96, lift: 0.8 };
-    if (beast) return { ...base, lowerDx: -0.8, lowerShear: -0.055, upperTilt: -0.8, scaleY: 1.01, lift: 2.2 };
-    return { ...base, lowerDx: -0.6, lowerShear: -0.05, upperTilt: 1.0, scaleY: 1.008, lift: 1.6 };
+    if (siege) return { ...base, lowerDx: 0.7, upperTilt: -0.4, lift: 0.85 };
+    if (flyer) return { ...base, upperTilt: 1.1, scaleX: 1.05, scaleY: 0.95, lift: 0.6 };
+    if (glider) return { ...base, upperTilt: 2.2, scaleX: 1.01, scaleY: 0.99, lift: 2.2 };
+    if (quad) {
+      const chariot = name === 'chariot';
+      return {
+        ...base, legMode: 'split', legSplit: 0.64,
+        backLegAngle: chariot ? -0.02 : -0.14, frontLegAngle: 0.14,
+        backLegLift: chariot ? 0 : -3.2, frontLegLift: -4.2,
+        lowerDx: 0, upperTilt: -1.0, scaleY: 1.015, lift: 3.4,
+      };
+    }
+    if (robed) {
+      return { ...base, split: 0.62, lowerDx: 0, lowerShear: -0.015, upperTilt: 1.2, scaleY: 1.015, lift: 2.8 };
+    }
+    // Biped passing mid-step: stance foot planted straight, trailing foot lifted & swinging through
+    return {
+      ...base, legMode: 'split', legSplit: 0.72,
+      backLegAngle: -0.15, frontLegAngle: 0.03,
+      backLegLift: -4.6, frontLegLift: 0,
+      lowerDx: 0, upperTilt: 1.3, scaleY: 1.012, lift: 2.8,
+    };
   }
   if (pose === 'walk_2') {
-    if (siege) return { ...base, lowerDx: 0.6, upperTilt: 0.4, lift: 0.3 };
-    if (flyer) return { ...base, upperTilt: 2.2, scaleX: 1.0, scaleY: 1.0, lift: 2.0 };
-    return { ...base, lowerDx: -0.5, lowerShear: -0.05, upperTilt: 1.2, scaleY: 0.995, lift: 0.4 };
+    if (siege) return { ...base, lowerDx: 0.6, upperTilt: 0.35, lift: 0.3 };
+    if (flyer) return { ...base, upperTilt: 2.4, scaleX: 1.0, scaleY: 1.0, lift: 2.1 };
+    if (glider) return { ...base, upperTilt: 3.0, scaleX: 1.0, scaleY: 1.0, lift: 1.6 };
+    if (quad) {
+      const chariot = name === 'chariot';
+      return {
+        ...base, legMode: 'split', legSplit: 0.64,
+        backLegAngle: chariot ? -0.03 : -0.20, frontLegAngle: 0.21,
+        backLegLift: 0.3, frontLegLift: -1.4, frontFirst: !chariot,
+        lowerDx: -0.6, upperTilt: 1.8, upperDx: 0.4, scaleY: 0.992, lift: 0.2,
+      };
+    }
+    if (robed) {
+      return { ...base, split: 0.62, lowerDx: -1.2, lowerShear: -0.09, upperTilt: 2.0, upperScaleX: 0.985, scaleY: 0.992, lift: 0 };
+    }
+    // Biped stride B: opposite foot swinging forward & planting, front foot pushing behind
+    return {
+      ...base, legMode: 'split', legSplit: 0.72,
+      backLegAngle: -0.24, frontLegAngle: 0.22,
+      backLegLift: 0.4, frontLegLift: -1.1, frontFirst: true,
+      lowerDx: -0.5, upperTilt: 2.3, upperDx: 0.4, upperScaleX: 0.985, scaleY: 0.992, lift: 0,
+    };
   }
   if (pose === 'attack_0') {
     if (siege) return { ...base, lowerDx: -2, upperTilt: -2.2, scaleX: 0.98, scaleY: 1.02 };
@@ -309,21 +390,6 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
     ctx.scale(-1, 1);
   }
 
-  if (pose === 'dead') {
-    // Project the fallen figure onto the foreshortened battlefield plane.
-    const angle = -80 * Math.PI / 180;
-    const h = Math.min(182, (width - 6) / (Math.abs(Math.sin(angle)) + ratio * Math.cos(angle)));
-    const span = h * (Math.cos(angle) + ratio * Math.abs(Math.sin(angle)));
-    ctx.translate(cx, floor);
-    ctx.scale(1, 0.46);
-    ctx.translate(0, -span * 0.42);
-    ctx.rotate(angle);
-    ctx.filter = 'brightness(55%) saturate(55%)';
-    drawFrame(ctx, art, 0, -h / 2, h);
-    ctx.restore();
-    return canvas;
-  }
-
   const m = poseMotion(frame.name, pose);
   const upperAngle = m.upperTilt * Math.PI / 180;
   const maxShift = Math.abs(m.lowerDx) + Math.abs(m.upperDx) + Math.abs(m.lowerShear) * 26;
@@ -347,7 +413,47 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
     }
   };
 
-  if (m.split <= 0 || pose === 'idle') {
+  if (m.legMode === 'split' && m.legSplit > 0) {
+    // Hip-pivoted alternating split-leg stride so feet clearly step instead of gliding.
+    const legSplit = m.legSplit;
+    const legLen = (0.97 - legSplit) * h;
+    const hipScreenX = cx + m.lowerDx;
+    const hipScreenY = floor - m.lift - legLen * m.scaleY;
+    const drawLeg = (isFront) => {
+      const ang = isFront ? m.frontLegAngle : m.backLegAngle;
+      const dy = isFront ? m.frontLegLift : m.backLegLift;
+      ctx.save();
+      ctx.translate(hipScreenX, hipScreenY + dy);
+      ctx.rotate(ang);
+      ctx.scale(m.scaleX, m.scaleY);
+      ctx.beginPath();
+      if (isFront) ctx.rect(-1, -2, width + 1, legLen + 26);
+      else ctx.rect(-width, -2, width + 1, legLen + 26);
+      ctx.clip();
+      applyHighlight();
+      drawFrame(ctx, art, 0, -legSplit * h, h);
+      ctx.restore();
+    };
+    if (m.frontFirst) {
+      drawLeg(true);
+      drawLeg(false);
+    } else {
+      drawLeg(false);
+      drawLeg(true);
+    }
+
+    // Upper body overlaps 3px below hip line so the joint stays completely seamless.
+    ctx.save();
+    ctx.translate(hipScreenX + m.upperDx, hipScreenY);
+    ctx.rotate(upperAngle);
+    ctx.scale(m.scaleX * m.upperScaleX, m.scaleY * m.upperScaleY);
+    ctx.beginPath();
+    ctx.rect(-width, -height, width * 2, height + 3);
+    ctx.clip();
+    applyHighlight();
+    drawFrame(ctx, art, 0, -legSplit * h, h);
+    ctx.restore();
+  } else if (m.split <= 0 || pose === 'idle') {
     ctx.save();
     ctx.translate(cx + m.lowerDx + m.upperDx, floor - h * 0.47 - m.lift - h * ratio * Math.abs(Math.sin(upperAngle)) * 0.16);
     ctx.rotate(upperAngle);

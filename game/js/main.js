@@ -7,12 +7,13 @@ import * as GameState from './engine/gameState.js';
 import { buildEpicDebugBattle, EPIC_DEBUG_PRESETS } from './engine/debugBattles.js';
 import { MapRenderer } from './render/mapRenderer.js';
 import { BattleRenderer } from './render/battleRenderer.js';
-import { preloadSprites } from './render/sprites.js';
+import { preloadSprites, getPortraitDataURL } from './render/sprites.js';
+import { getUnitDef } from './data/units.js';
 import { SetupView, SAVE_STORAGE_KEY } from './ui/setupView.js';
 import { CampaignHUD, getTroopMergeOptions, isSoloMageArmy } from './ui/hud.js';
 import { ModalManager, confirmAction } from './ui/modals.js';
 import { icon, realmName } from './ui/icons.js';
-import { TERRAIN_TYPES } from './data/constants.js';
+import { TERRAIN_TYPES, MAGIC_PATHS } from './data/constants.js';
 import { sound } from './audio.js';
 
 const PREFS_STORAGE_KEY = 'thrones_of_ash_prefs_v1';
@@ -43,6 +44,9 @@ class ThronesOfAshApp {
     this.battleQueue = [];
     this.currentBattle = null;
     this.battleLogFilter = 'all';
+    this.inspectedUnitId = null;
+    this.inspectedUnitName = '';
+    this.battleLogUnitOnly = true;
     this.battlePlaying = true;
     this.debugBattleMode = false;
     this.debugBattleReturnScreen = 'setup';
@@ -99,6 +103,9 @@ class ThronesOfAshApp {
     this.elMapCanvas = document.getElementById('map-canvas');
     this.elBtnZoomIn = document.getElementById('btn-zoom-in');
     this.elBtnZoomOut = document.getElementById('btn-zoom-out');
+    this.elBtnMapRotLeft = document.getElementById('btn-map-rot-left');
+    this.elBtnMapRotRight = document.getElementById('btn-map-rot-right');
+    this.elBtnMapTouchOrbit = document.getElementById('btn-map-touch-orbit');
     this.elBtnZoomCenter = document.getElementById('btn-zoom-center');
     this.elBtnMapTilt = document.getElementById('btn-map-tilt');
 
@@ -106,6 +113,12 @@ class ThronesOfAshApp {
 
     // Battle Theater elements
     this.elBattleCanvas = document.getElementById('battle-canvas');
+    this.elBtnBattleZoomIn = document.getElementById('btn-battle-zoom-in');
+    this.elBtnBattleZoomOut = document.getElementById('btn-battle-zoom-out');
+    this.elBtnBattleRotLeft = document.getElementById('btn-battle-rot-left');
+    this.elBtnBattleRotRight = document.getElementById('btn-battle-rot-right');
+    this.elBtnBattleTouchOrbit = document.getElementById('btn-battle-touch-orbit');
+    this.elBtnBattleCamReset = document.getElementById('btn-battle-cam-reset');
     this.elBattleProvName = document.getElementById('battle-province-name');
     this.elBattleMeta = document.getElementById('battle-context-meta');
     this.elBattleAttSwatch = document.getElementById('battle-att-swatch');
@@ -116,8 +129,13 @@ class ThronesOfAshApp {
     this.elBattleDefCount = document.getElementById('battle-def-count');
     this.elBattleOutcome = document.getElementById('battle-outcome-overlay');
     this.elBattleSidebar = document.getElementById('battle-sidebar');
+    this.elBattleInspectedHint = document.getElementById('battle-inspected-hint');
+    this.elBtnBattleClearUnit = document.getElementById('btn-battle-clear-unit');
     this.elBattleInspected = document.getElementById('battle-inspected-body');
     this.elBattleLogFilters = document.getElementById('battle-log-filters');
+    this.elBattleLogUnitBar = document.getElementById('battle-log-unit-bar');
+    this.elBtnBattleLogUnitOnly = document.getElementById('btn-battle-log-unit-only');
+    this.elBtnBattleLogUnitClear = document.getElementById('btn-battle-log-unit-clear');
     this.elBattleLog = document.getElementById('battle-log');
     this.elBattleSummary = document.getElementById('battle-summary');
 
@@ -152,6 +170,7 @@ class ThronesOfAshApp {
       onSelectArmy: (armyId, provId) => this.selectArmy(armyId, provId),
       onOrderArmyMove: (armyId, targetProvId) => this._orderArmyMove(armyId, targetProvId, true),
       onCancelArmyMove: (armyId) => this._cancelArmyMove(armyId),
+      onCancelOrder: index => this._cancelOrder(index),
       onBuildCitadel: (provId) => this._buildCitadel(provId),
       onClaimThrone: (provId, armyId) => this._claimThrone(provId, armyId),
       onSetArmyTactic: (armyId, tactic) => this._setArmyTactic(armyId, tactic),
@@ -164,10 +183,15 @@ class ThronesOfAshApp {
 
     this.modals = new ModalManager({
       onModalChange: (type) => this._syncNavActive(type),
+      onCancelOrder: index => this._cancelOrder(index),
       onQueueRecruit: (provId, unitId, count, repeat = false) =>
         this._queueRecruit(provId, unitId, count, repeat),
       onToggleRecruitRepeat: (provId, idx) => this._toggleRecruitRepeat(provId, idx),
       onRemoveRecruitItem: (provId, idx) => this._removeRecruitItem(provId, idx),
+      onSetRally: (from, tile, army) => {
+        const res = GameState.setRallyPoint(this.state, from, tile, army);
+        if (!res.ok) this.toast(res.reason, 'error');
+      },
       onSetResearchTarget: (schoolId) => this._setResearchTarget(schoolId),
       onCastRitual: (spellId, targetProvId, casterArmyId) =>
         this._castRitual(spellId, targetProvId, casterArmyId),
@@ -209,6 +233,7 @@ class ThronesOfAshApp {
       onFrameChange: (roundIdx, totalRounds, frame) =>
         this._onBattleFrameChange(roundIdx, totalRounds, frame),
       onSelectUnit: (unit) => this._onBattleSelectUnit(unit),
+      onSelectedUnitLive: (live) => this._onBattleSelectedUnitLive(live),
       onComplete: () => this._onBattleComplete(),
     });
   }
@@ -228,6 +253,42 @@ class ThronesOfAshApp {
       });
     });
 
+    // Helper: tap steps once, press-and-hold smoothly repeats camera rotation/zoom
+    const bindHoldButton = (el, onTap, onStep) => {
+      if (!el) return;
+      let timer = null;
+      let raf = null;
+      let held = false;
+      const stop = () => {
+        if (timer) { clearTimeout(timer); timer = null; }
+        if (raf) { cancelAnimationFrame(raf); raf = null; }
+      };
+      el.addEventListener('pointerdown', (e) => {
+        if (e.button && e.button !== 0) return;
+        held = false;
+        let lastTs = performance.now();
+        timer = setTimeout(() => {
+          held = true;
+          lastTs = performance.now();
+          const tick = (ts) => {
+            const dt = Math.min(0.05, (ts - lastTs) / 1000);
+            lastTs = ts;
+            onStep(dt);
+            raf = requestAnimationFrame(tick);
+          };
+          raf = requestAnimationFrame(tick);
+        }, 210);
+      });
+      el.addEventListener('pointerup', stop);
+      el.addEventListener('pointercancel', stop);
+      el.addEventListener('pointerleave', stop);
+      el.addEventListener('click', () => {
+        if (held) { held = false; return; }
+        sound.playClick();
+        onTap();
+      });
+    };
+
     // Map camera pill controls
     this.elBtnZoomIn?.addEventListener('click', () => {
       sound.playClick();
@@ -237,6 +298,23 @@ class ThronesOfAshApp {
       sound.playClick();
       this.mapRenderer?.zoomBy?.(1 / 1.25);
     });
+    bindHoldButton(
+      this.elBtnMapRotLeft,
+      () => this.mapRenderer?.rotateBy?.(-12),
+      (dt) => this.mapRenderer?.rotateBy?.(-52 * dt),
+    );
+    bindHoldButton(
+      this.elBtnMapRotRight,
+      () => this.mapRenderer?.rotateBy?.(12),
+      (dt) => this.mapRenderer?.rotateBy?.(52 * dt),
+    );
+    this.elBtnMapTouchOrbit?.addEventListener('click', () => {
+      sound.playClick();
+      const next = !this.mapRenderer?.getTouchOrbit?.();
+      this.mapRenderer?.setTouchOrbit?.(next);
+      this.elBtnMapTouchOrbit.classList.toggle('active', next);
+      this.elBtnMapTouchOrbit.setAttribute('aria-pressed', next ? 'true' : 'false');
+    });
     this.elBtnZoomCenter?.addEventListener('click', () => {
       sound.playClick();
       this._centerOnCapital();
@@ -244,6 +322,37 @@ class ThronesOfAshApp {
     this.elBtnMapTilt?.addEventListener('click', () => {
       sound.playClick();
       this._toggleMapTilt();
+    });
+
+    // Battle camera pill controls (mobile & desktop quick access)
+    this.elBtnBattleZoomIn?.addEventListener('click', () => {
+      sound.playClick();
+      this.battleRenderer?.zoomBy?.(1.22);
+    });
+    this.elBtnBattleZoomOut?.addEventListener('click', () => {
+      sound.playClick();
+      this.battleRenderer?.zoomBy?.(1 / 1.22);
+    });
+    bindHoldButton(
+      this.elBtnBattleRotLeft,
+      () => this.battleRenderer?.rotateBy?.(Math.PI / 10),
+      (dt) => this.battleRenderer?.rotateBy?.(1.35 * dt),
+    );
+    bindHoldButton(
+      this.elBtnBattleRotRight,
+      () => this.battleRenderer?.rotateBy?.(-Math.PI / 10),
+      (dt) => this.battleRenderer?.rotateBy?.(-1.35 * dt),
+    );
+    this.elBtnBattleTouchOrbit?.addEventListener('click', () => {
+      sound.playClick();
+      const next = !this.battleRenderer?.getTouchOrbit?.();
+      this.battleRenderer?.setTouchOrbit?.(next);
+      this.elBtnBattleTouchOrbit.classList.toggle('active', next);
+      this.elBtnBattleTouchOrbit.setAttribute('aria-pressed', next ? 'true' : 'false');
+    });
+    this.elBtnBattleCamReset?.addEventListener('click', () => {
+      sound.playClick();
+      this.battleRenderer?.resetCamera?.();
     });
 
     // Battle theater controls
@@ -275,12 +384,30 @@ class ThronesOfAshApp {
     });
 
     if (this.elBattleScrubber) {
+      let scrubberPointerActive = false;
+      this.elBattleScrubber.addEventListener('pointerdown', () => {
+        scrubberPointerActive = true;
+      });
       this.elBattleScrubber.addEventListener('input', () => {
         const r = Number(this.elBattleScrubber.value) || 0;
         this.battlePlaying = false;
         this.battleRenderer.pause();
         this.battleRenderer?.seekRound?.(r);
         this._syncBattlePlayButton();
+      });
+      const releaseScrubberFocus = () => {
+        if (!scrubberPointerActive) return;
+        scrubberPointerActive = false;
+        this.elBattleScrubber.blur();
+      };
+      this.elBattleScrubber.addEventListener('pointerup', releaseScrubberFocus);
+      this.elBattleScrubber.addEventListener('change', releaseScrubberFocus);
+      window.addEventListener('pointerup', releaseScrubberFocus);
+      this.elBattleScrubber.addEventListener('keydown', (e) => {
+        const k = e.key.toLowerCase();
+        if (['w', 'a', 's', 'd', 'q', 'e', 'r', 'f', 'z', 'x', 'c'].includes(k)) {
+          this.elBattleScrubber.blur();
+        }
       });
     }
 
@@ -298,6 +425,20 @@ class ThronesOfAshApp {
       this.elBattleLogFilters.querySelectorAll('.mini-filter').forEach((b) => {
         b.classList.toggle('active', b === btn);
       });
+      this._renderBattleLog();
+    });
+
+    const clearInspected = () => {
+      sound.playClick();
+      this.battleRenderer?.clearSelection?.();
+      this._onBattleSelectUnit(null);
+    };
+    this.elBtnBattleClearUnit?.addEventListener('click', clearInspected);
+    this.elBtnBattleLogUnitClear?.addEventListener('click', clearInspected);
+    this.elBtnBattleLogUnitOnly?.addEventListener('click', () => {
+      sound.playClick();
+      this.battleLogUnitOnly = !this.battleLogUnitOnly;
+      this._syncBattleUnitFilterBar();
       this._renderBattleLog();
     });
 
@@ -556,7 +697,7 @@ class ThronesOfAshApp {
     const army = movingArmyId && this.state.armies.find(a => a.id === movingArmyId &&
       a.nationId === this.state.playerNationId && a.alive);
     const origin = army && this.state.map.provinces[army.provinceId];
-    if (origin?.neighbors.includes(provId)) {
+    if (origin && origin.id !== provId) {
       this._orderArmyMove(army.id, provId);
       return;
     }
@@ -584,7 +725,6 @@ class ThronesOfAshApp {
       return;
     }
 
-    // Right-click ANY province auto-paths single-turn or multi-turn march immediately!
     this._orderArmyMove(activeArmy.id, provId);
   }
 
@@ -647,6 +787,10 @@ class ThronesOfAshApp {
     this.toast('March order cancelled');
   }
 
+  _cancelOrder(index) {
+    if (GameState.cancelOrder(this.state, index)) this._refreshUI();
+  }
+
   _setArmyTactic(armyId, tactic) {
     if (!this.state) return;
     let formation = 'line';
@@ -672,7 +816,6 @@ class ThronesOfAshApp {
       this.toast('Solo mages stay separate to preserve arcane research.');
       return;
     }
-    const destination = army.movePath?.at(-1) ?? army.targetProvinceId;
     const opts = getTroopMergeOptions(this.state, army);
     if (!GameState.canMergeArmiesInProvince(this.state, provId, army.nationId, opts)) {
       this.toast('No other combat troops here to merge.');
@@ -685,12 +828,9 @@ class ThronesOfAshApp {
       this.toast(res.reason || res.error || 'Could not merge armies.', 'error');
       return;
     }
-    if (destination != null && res.hostArmyId !== army.id) {
-      GameState.setArmyMove(this.state, res.hostArmyId, destination);
-    }
     sound.playIronClank();
-    this.selectArmy(res.hostArmyId);
-    this.toast('Combat troops merged', 'good');
+    this._refreshUI();
+    this.toast(res.message, 'good');
   }
 
   _splitArmy(armyId) {
@@ -701,8 +841,8 @@ class ThronesOfAshApp {
       return;
     }
     sound.playIronClank();
-    this.selectArmy(res.newArmyId);
-    this.toast(`Field Captain commissioned for ${res.costGold} gold`, 'good');
+    this._refreshUI();
+    this.toast(res.message, 'good');
   }
 
   _toggleSiteSearch(armyId) {
@@ -717,7 +857,7 @@ class ThronesOfAshApp {
     }
     sound.playClick();
     this._refreshUI();
-    this.toast(nextStance === 'search_here' ? 'Search ordered for this province' : 'Site search cancelled');
+    this.toast(nextStance === 'search_here' ? 'Search ordered for this tile' : 'Site search cancelled');
   }
 
   _buildCitadel(provId) {
@@ -729,7 +869,7 @@ class ThronesOfAshApp {
     }
     sound.playIronClank();
     this._refreshUI();
-    this.toast('Iron Citadel constructed', 'good');
+    this.toast(res.message, 'good');
   }
 
   _claimThrone(provId, armyId) {
@@ -739,9 +879,9 @@ class ThronesOfAshApp {
       this.toast(res.reason || res.error || 'Cannot claim Throne.', 'error');
       return;
     }
-    sound.playVictoryFanfare();
+    sound.playClick();
     this._refreshUI();
-    this.toast('Ascension Throne claimed!', 'good');
+    this.toast(res.message, 'good');
   }
 
   _queueRecruit(provId, unitId, count, repeat = false) {
@@ -789,13 +929,9 @@ class ThronesOfAshApp {
       this.toast(res.reason || res.error || 'Ritual failed.', 'error');
       return;
     }
-    sound.playSpellCast?.(res?.path || 'S');
-    this._syncSelectionAfterMovement();
-    if (res?.battle) {
-      this.openBattle(res.battle);
-      return;
-    }
-    this.toast(res?.message || 'Ritual cast!', 'good');
+    sound.playClick();
+    this._refreshUI();
+    this.toast(res.message, 'good');
   }
 
   _forgeArtifact(artifactId) {
@@ -807,7 +943,7 @@ class ThronesOfAshApp {
     }
     sound.playIronClank();
     this._refreshUI();
-    this.toast('Artifact forged and placed in Vault', 'good');
+    this.toast(res.message, 'good');
   }
 
   _equipArtifact(armyId, artifactId) {
@@ -819,7 +955,7 @@ class ThronesOfAshApp {
     }
     sound.playClick();
     this._refreshUI();
-    this.toast('Artifact equipped');
+    this.toast(res.message);
   }
 
   _unequipArtifact(armyId, slot) {
@@ -831,7 +967,7 @@ class ThronesOfAshApp {
     }
     sound.playClick();
     this._refreshUI();
-    this.toast('Artifact returned to Vault');
+    this.toast(res.message);
   }
 
   // ==========================================================================
@@ -872,7 +1008,7 @@ class ThronesOfAshApp {
     this.modals.open('victory', this.state, {
       winnerId,
       reason: this.state.playerEliminated
-        ? 'You have lost your last province and have no armies left.'
+        ? 'You have lost your last tile and have no armies left.'
         : this.state.victoryReason || '',
     });
     return true;
@@ -1107,37 +1243,267 @@ class ThronesOfAshApp {
   }
 
   _refreshBattleSidebar(frame = this.currentBattle?.frames?.[this.battleRound]) {
-    this._renderBattleLog();
     if (this.inspectedUnitId != null) {
-      this._onBattleSelectUnit(frame?.units?.find(u => u.id === this.inspectedUnitId));
+      const found = frame?.units?.find((u) => u.id === this.inspectedUnitId);
+      if (found) {
+        this._onBattleSelectUnit(found, { fromRoundTick: true });
+      } else {
+        this._renderBattleLog();
+      }
+    } else {
+      this._renderBattleLog();
     }
   }
 
-  _onBattleSelectUnit(unit) {
+  _syncBattleUnitFilterBar() {
+    const hasUnit = this.inspectedUnitId != null;
+    this.elBtnBattleClearUnit?.classList.toggle('hidden', !hasUnit);
+    this.elBattleInspectedHint?.classList.toggle('hidden', hasUnit);
+    if (!this.elBattleLogUnitBar || !this.elBtnBattleLogUnitOnly) return;
+    this.elBattleLogUnitBar.classList.toggle('hidden', !hasUnit);
+    if (!hasUnit) return;
+    const label = this.inspectedUnitName || 'Selected Unit';
+    this.elBtnBattleLogUnitOnly.classList.toggle('active', this.battleLogUnitOnly);
+    this.elBtnBattleLogUnitOnly.setAttribute('aria-pressed', this.battleLogUnitOnly ? 'true' : 'false');
+    this.elBtnBattleLogUnitOnly.innerHTML = this.battleLogUnitOnly
+      ? `<span>Filtered: <strong>${escapeHtml(label)}</strong></span><span class="dim">Show all</span>`
+      : `<span>Showing all logs</span><span class="dim">Filter: ${escapeHtml(label)}</span>`;
+  }
+
+  _onBattleSelectUnit(unit, { fromRoundTick = false } = {}) {
     if (!this.elBattleInspected) return;
+    const prevId = this.inspectedUnitId;
     this.inspectedUnitId = unit?.id ?? null;
     if (!unit) {
-      this.elBattleInspected.innerHTML = `<div class="muted-note">Click a combatant to inspect their health, fatigue and morale.</div>`;
+      this.inspectedUnitName = '';
+      this.battleLogUnitOnly = true;
+      this.elBattleInspected.innerHTML = `<div class="muted-note">Click a combatant to inspect their unit card, live stats, and modifiers.</div>`;
+      this._syncBattleUnitFilterBar();
+      this._renderBattleLog();
       return;
     }
-    if (this.elBattleSidebar.classList.contains('collapsed')) {
+    this.inspectedUnitName = unit.name || unit.unitId || 'Combatant';
+    if (!fromRoundTick && unit.id !== prevId) {
+      this.battleLogUnitOnly = true;
+    }
+    if (!fromRoundTick && this.elBattleSidebar.classList.contains('collapsed')) {
       this.elBattleSidebar.classList.remove('collapsed');
       this.elBtnToggleBattleSidebar.setAttribute('aria-pressed', 'true');
-      this._renderBattleLog();
     }
-    const status = unit.hp <= 0 ? 'Slain' : unit.routing || unit.routed ? 'Routed' :
+
+    const battle = this.currentBattle;
+    const sideInfo = unit.side === 'attacker' ? battle?.attacker : battle?.defender;
+    const meta = battle?.unitMeta?.[unit.id] || null;
+    const def = unit.unitId ? getUnitDef(unit.unitId) : null;
+    const base = meta?.base || {
+      maxHp: def?.hp ?? unit.maxHp ?? 10,
+      att: def?.att ?? 10,
+      def: def?.def ?? 10,
+      str: def?.str ?? 10,
+      prot: def?.prot ?? 8,
+      mr: def?.mr ?? 10,
+      morale: def?.morale ?? 10,
+      prec: def?.prec ?? 10,
+      ap: def?.ap ?? 11,
+      dmg: def?.weapon?.dmg ?? 8,
+    };
+
+    const live = this.battleRenderer?.getLiveUnitState?.(unit.id);
+    const maxHp = Math.max(1, Math.round(unit.maxHp ?? base.maxHp ?? 10));
+    const liveHp = live ? Math.max(0, Math.round(live.hp)) : Math.max(0, Math.round(unit.hp ?? 0));
+    const liveDead = live ? live.fallen : (unit.hp <= 0 || unit.alive === false);
+    const status = liveDead ? 'Slain' : unit.routing || unit.routed ? 'Routed' :
       unit.unconscious ? 'Unconscious' : unit.alive === false ? 'Fled' : 'Fighting';
+    const hpPct = Math.max(0, Math.min(100, Math.round((liveHp / maxHp) * 100)));
+    const fatVal = Math.max(0, Math.round(unit.fatigue ?? 0));
+    const fatPct = Math.max(0, Math.min(100, fatVal));
+    const fatClass = fatVal >= 100 ? 'fat-ko' : fatVal >= 75 ? 'fat-high' : fatVal >= 45 ? 'fat-mid' : '';
+
+    const sideColor = sideInfo?.color || (unit.side === 'attacker' ? '#b83c3c' : '#4c6b8a');
+    const sideAccent = sideInfo?.secondaryColor || '#d4aa58';
+    const portraitUrl = getPortraitDataURL(
+      unit.spriteArchetype || meta?.spriteArchetype || def?.spriteArchetype || 'knight',
+      sideColor,
+      sideAccent
+    );
+
+    const roleRaw = unit.isPretender ? 'Pretender' : unit.isCommander ? 'Commander' : unit.isSummon ? 'Summon' : (unit.role || def?.role || 'Troop');
+    const roleLabel = roleRaw.charAt(0).toUpperCase() + roleRaw.slice(1);
+    const headTag = (meta?.headCount || 1) > 1 ? ` ×${meta.headCount}` : '';
+    const nationLabel = sideInfo?.nationName || (unit.side === 'attacker' ? 'Attacker' : 'Defender');
+
+    const fmtStat = (label, fullLabel, currVal, baseVal) => {
+      const c = Math.round(currVal ?? baseVal ?? 0);
+      const b = Math.round(baseVal ?? c);
+      const d = c - b;
+      const cls = d > 0 ? 'pos' : d < 0 ? 'neg' : '';
+      const deltaHtml = d !== 0 ? `<em class="stat-delta ${cls}">${d > 0 ? '+' : ''}${d}</em>` : '';
+      const tip = d !== 0
+        ? `${fullLabel}: ${c} (base ${b}, ${d > 0 ? '+' : ''}${d})`
+        : `${fullLabel}: ${c} (base ${b})`;
+      return `<div class="buc-stat ${cls}" title="${escapeHtml(tip)}"><span>${label}</span><strong class="${cls}">${c}${deltaHtml}</strong></div>`;
+    };
+
+    const maxHpDelta = maxHp - Math.round(base.maxHp ?? maxHp);
+    const maxHpDeltaHtml = maxHpDelta !== 0
+      ? `<em class="stat-delta ${maxHpDelta > 0 ? 'pos' : 'neg'}">${maxHpDelta > 0 ? '+' : ''}${maxHpDelta}</em>`
+      : '';
+
+    const statCellsHtml = [
+      fmtStat('ATT', 'Attack Skill', unit.att ?? base.att, base.att),
+      fmtStat('DEF', 'Defense Skill', unit.def ?? base.def, base.def),
+      fmtStat('STR', 'Strength', unit.str ?? base.str, base.str),
+      fmtStat('PROT', 'Armor Protection', unit.prot ?? base.prot, base.prot),
+      fmtStat('MR', 'Magic Resistance', unit.mr ?? base.mr, base.mr),
+      fmtStat('MOR', 'Morale', unit.morale ?? base.morale, base.morale),
+      fmtStat('PREC', 'Precision', unit.prec ?? base.prec, base.prec),
+      fmtStat('AP', 'Action Points / Speed', unit.ap ?? base.ap, base.ap),
+      `<div class="buc-stat" title="Kills: ${Math.round(unit.kills ?? 0)}${unit.damageDealt ? ` · Damage dealt: ${Math.round(unit.damageDealt)}` : ''}"><span>KILLS</span><strong>${Math.round(unit.kills ?? 0)}</strong></div>`,
+    ].join('');
+
+    // Weapon & Shield details
+    const w = meta?.weapon || def?.weapon || null;
+    let gearHtml = '';
+    if (w) {
+      const wDmg = Math.round(unit.dmg ?? w.dmg ?? base.dmg ?? 8);
+      const wBaseDmg = Math.round(w.baseDmg ?? base.dmg ?? wDmg);
+      const wDelta = wDmg - wBaseDmg;
+      const wDeltaHtml = wDelta !== 0
+        ? ` <em class="stat-delta ${wDelta > 0 ? 'pos' : 'neg'}">${wDelta > 0 ? '+' : ''}${wDelta}</em>`
+        : '';
+      const wTags = [];
+      if (w.type) wTags.push(w.type);
+      if (w.ap) wTags.push('AP');
+      if (w.an) wTags.push('AN');
+      if (w.magic) wTags.push('Magic');
+      if (w.range > 0) wTags.push(`Rng ${w.range}`);
+      if (w.aoe > 0) wTags.push(`AoE ${w.aoe}`);
+      if ((w.attacks || 1) > 1) wTags.push(`${w.attacks}×`);
+      let ammoReloadHtml = '';
+      if (w.range > 0 && unit.ammo != null) {
+        ammoReloadHtml += `<span class="buc-tag">Ammo ${unit.ammo}/${w.maxAmmo || w.ammo}</span>`;
+      }
+      if (w.reload > 0) {
+        ammoReloadHtml += unit.reloadCd > 0
+          ? `<span class="buc-tag buc-tag-warn">Reload ${unit.reloadCd}r</span>`
+          : `<span class="buc-tag buc-tag-good">Loaded</span>`;
+      }
+      gearHtml += `
+        <div class="buc-gear-row">
+          <span class="buc-gear-name">${escapeHtml(w.name || 'Weapon')}</span>
+          <span class="buc-gear-val num"><strong>${wDmg}</strong>${wDeltaHtml} <span class="dim">${escapeHtml(wTags.join(' · '))}</span></span>
+        </div>
+        ${ammoReloadHtml ? `<div class="buc-tag-row">${ammoReloadHtml}</div>` : ''}
+      `;
+    }
+    if (meta?.shield) {
+      gearHtml += `
+        <div class="buc-gear-row">
+          <span class="buc-gear-name">${escapeHtml(meta.shield.name)}</span>
+          <span class="buc-gear-val num dim">Prot ${meta.shield.prot} · Parry ${meta.shield.parry}</span>
+        </div>
+      `;
+    }
+    if (meta?.items?.length) {
+      gearHtml += `
+        <div class="buc-gear-row">
+          <span class="buc-gear-name dim">Gear</span>
+          <span class="buc-gear-val">${escapeHtml(meta.items.join(', '))}</span>
+        </div>
+      `;
+    }
+
+    // Magic paths & Resistances
+    const extraBadges = [];
+    const pathsObj = meta?.paths || def?.paths || {};
+    const basePathsObj = meta?.basePaths || def?.paths || {};
+    const commBoost = unit.communionBoost || 0;
+    for (const [pKey, lvl] of Object.entries(pathsObj)) {
+      if (!lvl) continue;
+      const effLvl = lvl + commBoost;
+      const baseLvl = basePathsObj[pKey] || 0;
+      const pDelta = effLvl - baseLvl;
+      const pCol = MAGIC_PATHS[pKey]?.color || '#d4aa58';
+      const pDeltaStr = pDelta !== 0 ? ` <em class="stat-delta ${pDelta > 0 ? 'pos' : 'neg'}">${pDelta > 0 ? '+' : ''}${pDelta}</em>` : '';
+      extraBadges.push(`<span class="buc-path-pill" style="border-color:${pCol}55;color:${pCol}">${pKey}${effLvl}${pDeltaStr}</span>`);
+    }
+    if (unit.regenPct > 0) extraBadges.push(`<span class="buc-res-pill">Regen ${unit.regenPct}%</span>`);
+    if (unit.fireRes > 0) extraBadges.push(`<span class="buc-res-pill">Fire ${unit.fireRes}%</span>`);
+    if (unit.coldRes > 0) extraBadges.push(`<span class="buc-res-pill">Cold ${unit.coldRes}%</span>`);
+    if (unit.shockRes > 0) extraBadges.push(`<span class="buc-res-pill">Shock ${unit.shockRes}%</span>`);
+    if (unit.poisonRes > 0) extraBadges.push(`<span class="buc-res-pill">Poison ${unit.poisonRes}%</span>`);
+
+    // Active augmentations & decreases
+    const mods = Array.isArray(unit.mods) ? unit.mods : [];
+    const modsHtml = mods.length
+      ? `<div class="buc-mods">${mods.map((m) => {
+          const isNeg = String(m).startsWith('-');
+          const clean = String(m).replace(/^[+-]/, '');
+          return `<span class="buc-mod ${isNeg ? 'buc-mod-neg' : 'buc-mod-pos'}">${isNeg ? '▼' : '▲'} ${escapeHtml(clean)}</span>`;
+        }).join('')}</div>`
+      : '';
+
     this.elBattleInspected.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-        <strong>${escapeHtml(unit.name || unit.unitId)}</strong>
-        <span class="badge ${status === 'Fighting' ? 'badge-good' : 'badge-danger'}">${status}</span>
-      </div>
-      <div class="stats-grid num">
-        <div class="stat-cell"><span>HP</span><strong>${Math.max(0, Math.round(unit.hp ?? 0))}/${Math.round(unit.maxHp ?? 10)}</strong></div>
-        <div class="stat-cell"><span>Fatigue</span><strong>${Math.round(unit.fatigue ?? 0)}</strong></div>
-        <div class="stat-cell"><span>Morale</span><strong>${Math.round(unit.morale ?? 10)}</strong></div>
+      <div class="buc-card">
+        <div class="buc-head">
+          <img class="buc-portrait" src="${portraitUrl}" alt="" style="border-color:${sideColor}" />
+          <div class="buc-title-col">
+            <div class="buc-name-row">
+              <strong class="buc-name">${escapeHtml(this.inspectedUnitName)}${headTag}</strong>
+              <span data-live-status class="badge ${status === 'Fighting' ? 'badge-good' : status === 'Unconscious' ? 'badge-warn' : 'badge-danger'}">${status}</span>
+            </div>
+            <div class="buc-sub">
+              <span class="buc-side-dot" style="background:${sideColor}"></span>
+              <span>${escapeHtml(nationLabel)}</span>
+              <span class="dim">· ${escapeHtml(roleLabel)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="buc-bars num">
+          <div class="buc-bar-row">
+            <span class="buc-bar-label">HP</span>
+            <div class="buc-bar-track"><div data-live-hp-fill class="buc-bar-fill hp-fill" style="width:${hpPct}%"></div></div>
+            <strong class="buc-bar-val"><span data-live-hp>${liveHp}/${maxHp}</span>${maxHpDeltaHtml}</strong>
+          </div>
+          <div class="buc-bar-row">
+            <span class="buc-bar-label">FAT</span>
+            <div class="buc-bar-track"><div class="buc-bar-fill fat-fill ${fatClass}" style="width:${fatPct}%"></div></div>
+            <strong class="buc-bar-val ${fatClass}">${fatVal}${fatVal >= 100 ? ' KO' : ''}</strong>
+          </div>
+        </div>
+
+        <div class="buc-stats-grid num">${statCellsHtml}</div>
+        ${gearHtml ? `<div class="buc-gear">${gearHtml}</div>` : ''}
+        ${extraBadges.length ? `<div class="buc-extra-row num">${extraBadges.join('')}</div>` : ''}
+        ${modsHtml}
       </div>
     `;
+    this._syncBattleUnitFilterBar();
+    this._renderBattleLog();
+  }
+
+  _onBattleSelectedUnitLive(live) {
+    if (!live || live.id !== this.inspectedUnitId || !this.elBattleInspected) return;
+    const maxHp = Math.max(1, Math.round(live.maxHp));
+    const curHp = Math.max(0, Math.round(live.hp));
+    const hpEl = this.elBattleInspected.querySelector('[data-live-hp]');
+    if (hpEl) {
+      const nextText = `${curHp}/${maxHp}`;
+      if (hpEl.textContent !== nextText) hpEl.textContent = nextText;
+    }
+    const fillEl = this.elBattleInspected.querySelector('[data-live-hp-fill]');
+    if (fillEl) {
+      const nextW = `${Math.max(0, Math.min(100, Math.round((curHp / maxHp) * 100)))}%`;
+      if (fillEl.style.width !== nextW) fillEl.style.width = nextW;
+    }
+    if (live.fallen) {
+      const stEl = this.elBattleInspected.querySelector('[data-live-status]');
+      if (stEl && stEl.textContent !== 'Slain') {
+        stEl.textContent = 'Slain';
+        stEl.className = 'badge badge-danger';
+      }
+    }
   }
 
   _onBattleComplete() {
@@ -1224,7 +1590,26 @@ class ThronesOfAshApp {
 
   _renderBattleLog() {
     if (!this.elBattleLog || !this.currentBattle) return;
-    const entries = this.currentBattle.allLogs || this.currentBattle.log || [];
+    const filterByUnit = this.inspectedUnitId != null && this.battleLogUnitOnly;
+    let entries;
+    if (filterByUnit) {
+      const unitMap = this.currentBattle.unitLogs;
+      if (unitMap && Array.isArray(unitMap[this.inspectedUnitId])) {
+        entries = unitMap[this.inspectedUnitId];
+      } else if (unitMap) {
+        entries = [];
+      } else {
+        // Fallback for older compact logs without unitLogs map
+        const all = this.currentBattle.allLogs || this.currentBattle.log || [];
+        entries = all.filter((entry) =>
+          (Array.isArray(entry.unitIds) && entry.unitIds.includes(this.inspectedUnitId)) ||
+          (this.inspectedUnitName && typeof entry.text === 'string' && entry.text.includes(this.inspectedUnitName)),
+        );
+      }
+    } else {
+      entries = this.currentBattle.allLogs || this.currentBattle.log || [];
+    }
+
     const filtered = entries.filter((entry) => {
       if (entry.round > this.battleRound) return false;
       if (this.battleLogFilter === 'all') return true;
@@ -1233,6 +1618,10 @@ class ThronesOfAshApp {
       if (this.battleLogFilter === 'morale') return cat === 'morale' || cat === 'rout';
       return true;
     });
+
+    const emptyMsg = filterByUnit
+      ? `No logged events yet for ${escapeHtml(this.inspectedUnitName || 'this unit')} through Round ${this.battleRound}.`
+      : 'No log entries for this filter.';
 
     this.elBattleLog.innerHTML =
       filtered.length > 0
@@ -1245,7 +1634,7 @@ class ThronesOfAshApp {
               return `<div class="battle-log-entry cat-${escapeHtml(cat)}" title="${escapeHtml(entry.detail || '')}">${rnd}${escapeHtml(text)}</div>`;
             })
             .join('')
-        : `<div class="muted-note">No log entries for this filter.</div>`;
+        : `<div class="muted-note">${emptyMsg}</div>`;
     this.elBattleLog.scrollTop = this.elBattleLog.scrollHeight;
   }
 
@@ -1298,7 +1687,12 @@ class ThronesOfAshApp {
         this.toast('Save slot is empty.', 'error');
         return;
       }
-      const loaded = GameState.deserializeState(raw);
+      const saved = JSON.parse(raw);
+      if (!saved?.map?.isGrid) {
+        this.toast('This save predates the tile map. Start a new campaign.', 'error');
+        return;
+      }
+      const loaded = GameState.deserializeState(saved);
       if (!loaded) {
         this.toast('Saved campaign could not be loaded.', 'error');
         return;

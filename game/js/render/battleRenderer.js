@@ -2,10 +2,12 @@
 import { TERRAIN_TYPES, SPIRE_TYPES, MAGIC_PATHS } from '../data/constants.js';
 import { getUnitDef } from '../data/units.js';
 import { FIELD_W, FIELD_H, TILE_SIZE } from '../engine/combat.js';
+import { sound } from '../audio.js';
 import { getUnitSprite, getSpireSprite, SPRITE_BASELINE } from './sprites.js';
-import { CAST_FOCUS } from './unitBodies.js';
+import { CAST_FOCUS, SHOT_FOCUS, getLocomotionMode } from './unitBodies.js';
+import { createRemains, drawRemains, drawDeathBurst } from './deathEffects.js';
 import { hexToRgb, rgba } from './paintKit.js';
-import { Battle3D, RAD, clamp, random } from './battle3d.js';
+import { Battle3D, RAD, clamp, random, SHADOW_SUN_DX, SHADOW_SUN_DZ } from './battle3d.js';
 
 const DEFAULT_BOUNDS = { minX: 0, maxX: FIELD_W, minY: 0, maxY: FIELD_H };
 const BASE_ROUND_MS = 1550;
@@ -13,10 +15,46 @@ const CAMERA_KEYS = new Set(['w', 's', 'a', 'd', 'arrowup', 'arrowdown', 'arrowl
   'q', 'e', 'r', 'f', '+', '=', '-', '_', 'c']);
 const PRESETS = ['Low 3D', 'Flank', 'Top', 'Reset'];
 const UNIT_HEIGHTS = [0, .64, 1, 1.24, 1.51, 1.85, 2.24];
+const SHADOW_SUN_LEN = Math.hypot(SHADOW_SUN_DX, SHADOW_SUN_DZ);
+const SHADOW_PERP_X = SHADOW_SUN_DZ / SHADOW_SUN_LEN;
+const SHADOW_PERP_Z = -SHADOW_SUN_DX / SHADOW_SUN_LEN;
+const SHADOW_CACHE = new WeakMap();
+
+function getShadowSprite(sprite) {
+  let cached = SHADOW_CACHE.get(sprite);
+  if (cached) return cached;
+  const maxDim = 96;
+  const scale = Math.min(1, maxDim / Math.max(sprite.width, sprite.height));
+  const w = Math.max(12, Math.round(sprite.width * scale));
+  const h = Math.max(12, Math.round(sprite.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.filter = 'blur(1.5px)';
+  ctx.drawImage(sprite, 0, 0, w, h);
+  ctx.filter = 'none';
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.fillStyle = '#0b0e15';
+  ctx.fillRect(0, 0, w, h);
+  // Natural penumbra falloff: darker right at boot contact, softer toward the far head tip.
+  ctx.globalCompositeOperation = 'destination-in';
+  const fade = ctx.createLinearGradient(0, 0, 0, h * SPRITE_BASELINE);
+  fade.addColorStop(0, 'rgba(0,0,0,0.36)');
+  fade.addColorStop(0.55, 'rgba(0,0,0,0.72)');
+  fade.addColorStop(1, 'rgba(0,0,0,1)');
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, w, h);
+  SHADOW_CACHE.set(sprite, canvas);
+  return canvas;
+}
+
 const mix = (a, b, t) => a + (b - a) * t;
 const easeOut = t => 1 - (1 - clamp(t, 0, 1)) ** 3;
 const angle = a => Math.atan2(Math.sin(a), Math.cos(a));
 const now = () => globalThis.performance?.now() ?? Date.now();
+// Simulation coordinates and saved replay snapshots differ in precision.
+const positionKey = (x, z) => `${Math.round(x * 100) / 100},${Math.round(z * 100) / 100}`;
 
 function hashString(str) {
   let h = 2166136261;
@@ -40,13 +78,126 @@ function isDead(unit) {
   return unit.dead || unit.hp <= 0 || (unit.alive === false && !hasFled(unit));
 }
 
+function conditionOf(u, rout) {
+  if (u.unconscious) return 'Unconscious';
+  if (u.stunTurns > 0 || u.stunned) return 'Stunned';
+  if (u.webTurns > 0 || u.webbed) return 'Webbed';
+  // Current frames encode control effects as modifiers and set AP to zero.
+  if (!u.ap && u.mods) {
+    if (u.mods.some(m => m.startsWith('-Stunned'))) return 'Stunned';
+    if (u.mods.some(m => m.startsWith('-Webbed'))) return 'Webbed';
+  }
+  if (u.routing || u.routed || u.status === 'routing' || hasFled(u) || rout) return 'Fleeing';
+  if (u.fatigue >= 50) return 'Fatigued';
+  return u.blessed ? 'Blessed' : 'Fighting';
+}
+
+function drawPennant(ctx, item, top) {
+  const { unit: u, footX: x, drawH: h, facing, visibility } = item;
+  if (h < 12) {
+    ctx.strokeStyle = '#e4d5b4';
+    ctx.lineWidth = 1;
+    ctx.globalAlpha = visibility * .72;
+    ctx.beginPath();
+    ctx.moveTo(x - facing * 1.4, top - 3);
+    ctx.lineTo(x + facing * 1.2, top - 1);
+    ctx.lineTo(x - facing * 1.4, top + 1);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    return;
+  }
+  const s = clamp(h / 65, .52, 1.08);
+  ctx.save();
+  ctx.globalAlpha = visibility * .94;
+  ctx.translate(x - facing * Math.min(h * .17, 21), top - 3 * s);
+  ctx.scale(-facing * s, s);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#241b14';
+  ctx.beginPath();
+  ctx.moveTo(-3, 11);
+  ctx.lineTo(1, -8);
+  ctx.lineWidth = 3.3;
+  ctx.stroke();
+  ctx.strokeStyle = '#c3a475';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+  const flutter = Math.sin((u.animSeed || 0) + item.stepLiftNorm * 3);
+  ctx.beginPath();
+  ctx.moveTo(1, -7);
+  ctx.quadraticCurveTo(6, -8, 15, -5 + flutter);
+  ctx.lineTo(9, -2);
+  ctx.lineTo(14, 2 + flutter);
+  ctx.lineTo(6, 1);
+  ctx.lineTo(4, -3);
+  ctx.lineTo(4, 1);
+  ctx.lineTo(-1, 2);
+  ctx.closePath();
+  ctx.strokeStyle = '#2a2018';
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.fillStyle = '#e6d9b9';
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawIncapacity(ctx, x, y, condition, scale) {
+  ctx.save();
+  ctx.translate(Math.round(x), Math.round(y));
+  ctx.scale(scale, scale);
+  ctx.fillStyle = '#17191dec';
+  ctx.strokeStyle = condition === 'Stunned' ? '#d5b475' : '#b4c4ca';
+  ctx.beginPath();
+  ctx.arc(0, 0, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  if (condition === 'Webbed') {
+    for (let i = 0; i < 3; i++) {
+      ctx.moveTo(-5, 0);
+      ctx.lineTo(5, 0);
+      ctx.rotate(Math.PI / 3);
+    }
+    ctx.moveTo(2.7, 0);
+    ctx.arc(0, 0, 2.7, 0, Math.PI * 2);
+  } else if (condition === 'Stunned') {
+    ctx.moveTo(-4, 0);
+    ctx.lineTo(4, 0);
+    ctx.moveTo(0, -4);
+    ctx.lineTo(0, 4);
+    ctx.moveTo(-2.6, -2.6);
+    ctx.lineTo(2.6, 2.6);
+    ctx.moveTo(2.6, -2.6);
+    ctx.lineTo(-2.6, 2.6);
+  } else {
+    ctx.moveTo(-4, -2);
+    ctx.quadraticCurveTo(0, 3, 4, -2);
+    for (const i of [-1, 0, 1]) {
+      ctx.moveTo(i * 2, 0);
+      ctx.lineTo(i * 3, 2.6 - Math.abs(i));
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
 function normEffect(e) {
   const x1 = e.x1 ?? e.x ?? 0, y1 = e.y1 ?? e.y ?? 0;
+  const type = e.type || 'hit';
+  const text = e.text != null ? String(e.text) : '';
+  const dmg = e.dmg ?? e.damage ?? (type === 'hit' ? Number(/-(\d+)/.exec(text)?.[1] || 0) : null);
+  const heal = type === 'heal' ? e.amount ?? e.heal ?? Number(/^\+(\d+)$/.exec(text)?.[1] || 0) : null;
   return {
     x1, y1, x2: e.x2 ?? e.tx ?? x1, y2: e.y2 ?? e.ty ?? y1,
-    type: e.type || 'hit', path: e.path, aoe: e.aoe || 0,
+    type, text, dmg, heal,
+    proj: e.proj || null,
+    shooterId: e.shooterId ?? null,
+    unitId: e.unitId ?? null,
+    impact: e.impact ?? null,
+    heavy: Boolean(e.heavy || type === 'hit' && (e.crit || dmg >= 14 || /CRIT|DECAP|SOUL/i.test(text))),
+    path: e.path, aoe: e.aoe || 0,
     color: e.color || MAGIC_PATHS[e.path]?.color || '#e8c97a',
-    text: e.text != null ? String(e.text) : e.damage != null ? `-${Math.round(e.damage)}` : '',
   };
 }
 
@@ -61,53 +212,145 @@ function glow(ctx, x, y, radius, color, strength) {
 }
 
 // Stagger volleys within one simulation round, keeping impacts and ground waves in sync.
+const effectDelay = idx => (idx * .618034 % 1) * .26;
+const flightTime = spell => spell ? .48 : .72;
+
+function isBeamSpell(e) {
+  return e.type === 'spell' && !e.proj && ['A', 'D', 'S', 'B'].includes(e.path);
+}
+
+function isHeavyProjectile(e) {
+  return Boolean(
+    e.proj === 'cannonball' || e.proj === 'mortar' || e.proj === 'boulder' || e.proj === 'aether_cannon' ||
+    e.type === 'stone' ||
+    ((e.type === 'arrow' || e.type === 'bolt' || e.type === 'spell') && (e.heavy || (e.aoe || 0) >= 2))
+  );
+}
+
+function flightTimeFor(e) {
+  if (e.type === 'spell') return e.proj === 'aether_cannon' ? .44 : .48;
+  if (e.proj === 'bullet') return .40;
+  if (e.proj === 'cannonball') return .66;
+  if (e.proj === 'mortar' || e.proj === 'boulder') return .74;
+  if (e.proj === 'bolt') return .58;
+  return flightTime(false);
+}
+
+function effectImpactTime(effects, idx) {
+  const e = effects[idx];
+  if (!e) return .36;
+  const delay = e.type === 'summon' ? 0 : effectDelay(idx);
+  if (e.type === 'slash') return delay + (1 - delay) * .32;
+  if (e.type === 'spell') return delay + (1 - delay) * (isBeamSpell(e) ? .26 : flightTimeFor(e));
+  if (e.type === 'arrow' || e.type === 'bolt' || e.type === 'stone') {
+    return delay + (1 - delay) * flightTimeFor(e);
+  }
+  return delay + (1 - delay) * .34;
+}
+
 function effectTime(e, idx, progress) {
-  const delay = e.type === 'summon' ? 0 : (idx * .618034 % 1) * .26;
+  const delay = e.type === 'summon' ? 0 : effectDelay(idx);
   return clamp((progress - delay) / (1 - delay), 0, 1);
 }
 
-// Sequential legal steps can cross when replayed simultaneously (e.g. two
-// files trading places). Bend just the interpolated paths, never the snapshots.
-function spaceMarchers(p, unit, from, bins, spacing, stride) {
-  const x = p.x, z = p.z;
-  const clearance = spacing * .27;
-  for (let attempt = 0; ; attempt++) {
-    const key = Math.floor(p.z / spacing) * stride + Math.floor(p.x / spacing);
-    let blocker;
-    for (let row = -1; row <= 1 && !blocker; row++) {
-      for (let col = -1; col <= 1 && !blocker; col++) {
-        const nearby = bins.get(key + row * stride + col);
-        if (!nearby) continue;
-        for (const q of nearby) {
-          if ((q.x - p.x) ** 2 + (q.z - p.z) ** 2 < clearance * clearance) {
-            blocker = q;
-            break;
+// Smooth, size-aware path steering for simultaneously moving units so crossing
+// files bow cleanly around blockers without shoving stationary engaged soldiers
+// or teleporting in discontinuous spiral jumps.
+function unitBodyRadius(size) {
+  if (size <= 1) return 0.42;
+  if (size === 2) return 0.54;
+  if (size === 3) return 0.78;
+  if (size === 4) return 0.90;
+  return 1.12;
+}
+
+function relaxScenePositions(entries, tileSize, t) {
+  if (!entries.length || t <= 0.001 || t >= 0.999) return;
+  const envelope = Math.sin(Math.PI * clamp(t, 0, 1));
+  if (envelope <= 0.002) return;
+  const cellSize = Math.max(2.6, (tileSize || TILE_SIZE) * 0.75);
+  const maxShift = (tileSize || TILE_SIZE) * 0.62 * envelope;
+  const maxShiftSq = maxShift * maxShift;
+
+  // Give moving units smooth C1 boundary weighting; stationary fighters stay anchored.
+  let anyMover = false;
+  for (const e of entries) {
+    e.rawX = e.x;
+    e.rawZ = e.z;
+    e.weight = e.moved ? envelope : 0;
+    if (e.moved) anyMover = true;
+  }
+  if (!anyMover) return;
+
+  const bins = new Map();
+  const cellKey = (cx, cz) => ((cz + 4096) << 14) ^ (cx + 4096);
+
+  for (let pass = 0; pass < 3; pass++) {
+    bins.clear();
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const key = cellKey(Math.floor(e.x / cellSize), Math.floor(e.z / cellSize));
+      const bucket = bins.get(key);
+      if (bucket) bucket.push(i);
+      else bins.set(key, [i]);
+    }
+    for (let i = 0; i < entries.length; i++) {
+      const a = entries[i];
+      const cx = Math.floor(a.x / cellSize);
+      const cz = Math.floor(a.z / cellSize);
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const bucket = bins.get(cellKey(cx + dx, cz + dz));
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k++) {
+            const j = bucket[k];
+            if (j <= i) continue;
+            const b = entries[j];
+            if (a.airborne !== b.airborne) continue;
+            const totalW = a.weight + b.weight;
+            if (totalW <= 0.0001) continue;
+            const minDist = a.radius + b.radius;
+            const rx = b.x - a.x;
+            const rz = b.z - a.z;
+            const d2 = rx * rx + rz * rz;
+            if (d2 >= minDist * minDist) continue;
+            const d = Math.sqrt(d2);
+            let nx, nz;
+            if (d > 0.025) {
+              nx = rx / d;
+              nz = rz / d;
+            } else {
+              // Deterministic right-hand passing normal when two paths coincide head-on.
+              const ref = a.weight >= b.weight ? a : b;
+              const hlen = Math.hypot(ref.hx, ref.hz) || 1;
+              nx = -ref.hz / hlen;
+              nz = ref.hx / hlen;
+            }
+            const push = (minDist - d) * 0.72;
+            const wa = a.weight / totalW;
+            const wb = b.weight / totalW;
+            if (wa > 0) {
+              a.x -= nx * push * wa;
+              a.z -= nz * push * wa;
+            }
+            if (wb > 0) {
+              b.x += nx * push * wb;
+              b.z += nz * push * wb;
+            }
           }
         }
       }
     }
-    if (!blocker) {
-      const bin = bins.get(key);
-      if (bin) bin.push(p);
-      else bins.set(key, [p]);
-      return;
-    }
-    if (!attempt) {
-      const dx = unit.x - from.x, dz = unit.y - from.y;
-      const len = Math.hypot(dx, dz);
-      const nx = len ? -dz / len : 1, nz = len ? dx / len : 0;
-      const lateral = (x - blocker.x) * nx + (z - blocker.z) * nz;
-      const along = (x - blocker.x) * nz - (z - blocker.z) * nx;
-      const shift = (Math.sqrt(Math.max(0, clearance ** 2 - along ** 2)) + .001) *
-        (lateral < -.001 ? -1 : 1) - lateral;
-      p.x += nx * shift;
-      p.z += nz * shift;
-    } else {
-      // Congested crossing: search a widening spiral around the intended path.
-      const angle = attempt * 2.399963 + (unit.animSeed || 0);
-      const radius = clearance * Math.sqrt(attempt);
-      p.x = x + radius * Math.cos(angle);
-      p.z = z + radius * Math.sin(angle);
+    for (const e of entries) {
+      if (e.weight <= 0) continue;
+      const sx = e.x - e.rawX;
+      const sz = e.z - e.rawZ;
+      const s2 = sx * sx + sz * sz;
+      if (s2 > maxShiftSq) {
+        const s = maxShift / Math.sqrt(s2);
+        e.x = e.rawX + sx * s;
+        e.z = e.rawZ + sz * s;
+      }
     }
   }
 }
@@ -221,15 +464,23 @@ export class BattleRenderer {
     this.height = 540;
     this.dpr = 1;
     this._keys = new Set();
+    this._pointers = new Map();
+    this._pinch = null;
+    this._touchOrbit = false;
     this._buttons = [];
     this._hoverScreen = null;
     this.selectedUnitId = null;
     this._lastDrawList = [];
+    this._lastFallenList = [];
+    this._liveUnitsById = new Map();
+    this._lastSelectedLiveKey = '';
     this._facingById = new Map();
     this._headingById = new Map();
     this._rafId = null;
     this._lastTs = 0;
     this._animTime = 0;
+    this._shakeAmp = 0;
+    this._shakePhase = 0;
     this._destroyed = false;
     this._boundEvents = [];
     this.resetView(false);
@@ -245,12 +496,18 @@ export class BattleRenderer {
     this._ended = false;
     this.selectedUnitId = null;
     this._lastDrawList = [];
+    this._lastFallenList = [];
+    this._liveUnitsById = new Map();
+    this._lastSelectedLiveKey = '';
     this._props = [];
     this._frames = [];
+    this._deaths = new Map();
+    this._remains = new Map();
     this._previousFrame = null;
     this._previousById = new Map();
     this._facingById.clear();
     this._headingById.clear();
+    this._shakeAmp = 0;
     this._weather = [];
     this._hoverScreen = null;
     if (!replay?.frames?.length) {
@@ -309,6 +566,7 @@ export class BattleRenderer {
   pause() {
     const wasPlaying = this.isPlaying;
     this.isPlaying = false;
+    this._shakeAmp = 0;
     if (wasPlaying) this._emitPlaybackChange();
     this.render();
   }
@@ -329,6 +587,7 @@ export class BattleRenderer {
     const maxIdx = this.replay.frames.length - 1;
     this.roundIdx = clamp(Math.round(Number(roundIdx) || 0), 0, maxIdx);
     this.subProgress = 1;
+    this._shakeAmp = 0;
     if (this.roundIdx < maxIdx) this._ended = false;
     this._emitRoundChange();
     this.render();
@@ -412,7 +671,9 @@ export class BattleRenderer {
     this._boundEvents.length = 0;
     this._resizeObserver?.disconnect();
     this.battle3d.destroy();
-    this._props = this._lastDrawList = this._frames = [];
+    this._props = this._lastDrawList = this._lastFallenList = this._frames = [];
+    this._deaths?.clear();
+    this._remains?.clear();
     this.replay = null;
   }
 
@@ -433,6 +694,43 @@ export class BattleRenderer {
     this.callbacks.onComplete?.(this.replay);
   }
 
+  _triggerAudioRange(roundIdx, fromT, toT) {
+    const events = this._frames[roundIdx]?.audioEvents;
+    if (!events?.length || toT <= fromT) return;
+    const cam = this._camera;
+    const landscape = this.battle3d.scale || 1;
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      if (ev.at <= fromT) continue;
+      if (ev.at > toT) break;
+      const dist = Math.hypot((ev.x - cam.targetX), (ev.z - cam.targetZ), cam.distance * 0.45);
+      const p = this.battle3d.ground(ev.x, ev.z);
+      const inView = p.visible && p.sx >= -120 && p.sx <= this.width + 120 && p.sy >= -120 && p.sy <= this.height + 120;
+      const gain = clamp((210 * landscape) / Math.max(70 * landscape, dist), 0.14, 1.15) * (inView ? 1 : 0.48);
+      if (ev.kind === 'cannon_fire') {
+        sound.playCannonFire(gain, ev.proj);
+      } else if (ev.kind === 'musket_fire') {
+        sound.playMusketShot(gain);
+      } else if (ev.kind === 'arrow_loose') {
+        sound.playArrowLoose(gain * 0.85);
+      } else if (ev.kind === 'spell_cast') {
+        sound.playSpellCast(ev.path || 'F', gain * 0.9);
+        if (ev.cataclysm && inView) {
+          this._shakeAmp = Math.min(1.4 * landscape, this._shakeAmp + 0.72 * gain * landscape);
+        }
+      } else if (ev.kind === 'explosion') {
+        sound.playExplosion(gain, ev.heavy);
+        if (ev.cataclysm && inView) {
+          this._shakeAmp = Math.min(1.5 * landscape, this._shakeAmp + 0.85 * gain * landscape);
+        }
+      } else if (ev.kind === 'hit') {
+        sound.playImpactHit(gain, ev.heavy);
+      } else if (ev.kind === 'shield') {
+        sound.playShieldBlock(gain);
+      }
+    }
+  }
+
   _ensureLoop() {
     if (this._destroyed || this._rafId != null || typeof requestAnimationFrame !== 'function') return;
     this._lastTs = now();
@@ -444,15 +742,28 @@ export class BattleRenderer {
       const dt = clamp(ts - this._lastTs, 0, 80);
       this._lastTs = ts;
       this._animTime += dt / 1000;
+      if (this._shakeAmp > 0) {
+        this._shakeAmp *= Math.exp(-dt / 125);
+        if (this._shakeAmp < 0.01) this._shakeAmp = 0;
+        this._shakePhase += dt * 0.062;
+      }
       this._stepCamera(dt);
       if (this.isPlaying) {
         const max = this.replay.frames.length - 1;
+        const prevRound = this.roundIdx;
+        const prevSub = this.subProgress;
         this.subProgress += dt * this.speed / clamp(30000 / Math.max(1, max), BASE_ROUND_MS, 2100);
+        if (this.subProgress < 1) {
+          this._triggerAudioRange(prevRound, prevSub, this.subProgress);
+        } else {
+          this._triggerAudioRange(prevRound, prevSub, 1);
+        }
         while (this.isPlaying && this.subProgress >= 1) {
           if (this.roundIdx < max) {
             this.subProgress -= 1;
             this.roundIdx++;
             this._emitRoundChange();
+            this._triggerAudioRange(this.roundIdx, -0.001, Math.min(1, this.subProgress));
           } else {
             this.subProgress = 1;
             this.isPlaying = false;
@@ -568,7 +879,7 @@ export class BattleRenderer {
   _stepCamera(dt) {
     if (this._keys.size) this._driveKeys(dt);
     const cam = this._camera, goal = this._goal;
-    const t = 1 - Math.exp(-dt / (this._drag ? 52 : 108));
+    const t = 1 - Math.exp(-dt / (this._drag || this._pinch ? 48 : 108));
     this._moving = false;
     for (const key of Object.keys(cam)) {
       let d = goal[key] - cam[key];
@@ -581,6 +892,33 @@ export class BattleRenderer {
       }
     }
     cam.yaw = angle(cam.yaw);
+  }
+
+  zoomBy(factor) {
+    if (!this.replay || !Number.isFinite(factor) || factor <= 0) return;
+    this.setCamera3D({ distance: this._goal.distance / factor });
+  }
+
+  rotateBy(deltaYawDeg = 0, deltaPitchDeg = 0) {
+    if (!this.replay) return;
+    this.setCamera3D({
+      yaw: this._goal.yaw + deltaYawDeg * RAD,
+      pitch: this._goal.pitch + deltaPitchDeg * RAD,
+    });
+  }
+
+  setTouchOrbit(enabled) {
+    this._touchOrbit = Boolean(enabled);
+  }
+
+  getTouchOrbit() {
+    return this._touchOrbit;
+  }
+
+  clearSelection() {
+    if (this.selectedUnitId == null) return;
+    this.selectedUnitId = null;
+    this.render();
   }
 
   _on(el, type, fn, opts) {
@@ -602,6 +940,9 @@ export class BattleRenderer {
       return { x: (e.clientX - rect.left) * this.width / rect.width, y: (e.clientY - rect.top) * this.height / rect.height };
     };
     this._on(canvas, 'contextmenu', e => e.preventDefault());
+    for (const gEvt of ['gesturestart', 'gesturechange']) {
+      this._on(canvas, gEvt, e => e.preventDefault(), { passive: false });
+    }
     this._on(canvas, 'wheel', e => {
       if (!this.replay) return;
       e.preventDefault();
@@ -609,20 +950,92 @@ export class BattleRenderer {
       const dolly = mix(.0015, .002, clamp(this._fieldRatio(), 0, 1));
       this.setCamera3D({ distance: this._goal.distance * Math.exp(clamp(delta, -220, 220) * dolly) });
     }, { passive: false });
+
+    const pinchMetrics = () => {
+      const pts = [...this._pointers.values()];
+      if (pts.length < 2) return null;
+      const [a, b] = pts;
+      return {
+        dist: Math.max(12, Math.hypot(b.x - a.x, b.y - a.y)),
+        ang: Math.atan2(b.y - a.y, b.x - a.x),
+        midX: (a.x + b.x) * 0.5,
+        midY: (a.y + b.y) * 0.5,
+      };
+    };
+
     this._on(canvas, 'pointerdown', e => {
-      if (!this.replay || this._drag || e.button > 2) return;
+      if (!this.replay || e.button > 2) return;
       e.preventDefault();
       const p = local(e);
-      this._drag = { x: p.x, y: p.y, lastX: p.x, lastY: p.y, id: e.pointerId, orbit: e.button !== 0 || e.shiftKey };
-      if (canvas.hasPointerCapture && e.isTrusted) canvas.setPointerCapture(e.pointerId);
+      if (canvas.hasPointerCapture && e.isTrusted) {
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      this._pointers.set(e.pointerId, { x: p.x, y: p.y, type: e.pointerType || 'mouse' });
+      if (this._pointers.size >= 2) {
+        this._drag = null;
+        const m = pinchMetrics();
+        this._pinch = m ? { ...m, twistUnlocked: false, twistAccum: 0 } : null;
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
+      const isTouch = e.pointerType === 'touch';
+      const orbit = isTouch ? this._touchOrbit : (e.button !== 0 || e.shiftKey);
+      this._drag = {
+        x: p.x, y: p.y, lastX: p.x, lastY: p.y,
+        id: e.pointerId, orbit, isTouch, moved: false,
+      };
     });
+
     this._on(canvas, 'pointermove', e => {
       if (!this.replay) return;
-      const p = this._hoverScreen = local(e), drag = this._drag;
+      const p = local(e);
+      if (e.pointerType !== 'touch') this._hoverScreen = p;
+      if (this._pointers.has(e.pointerId)) {
+        this._pointers.set(e.pointerId, { x: p.x, y: p.y, type: e.pointerType || 'mouse' });
+      }
+      if (this._pinch && this._pointers.size >= 2) {
+        const cur = pinchMetrics();
+        if (!cur) return;
+        const prev = this._pinch;
+        const cam = this._goal;
+        const scale = clamp(cur.dist / Math.max(12, prev.dist), 0.72, 1.38);
+        const nextDistance = cam.distance / scale;
+
+        const dAng = angle(cur.ang - prev.ang);
+        prev.twistAccum += dAng;
+        let nextYaw = cam.yaw;
+        if (!prev.twistUnlocked && Math.abs(prev.twistAccum) > 0.045) {
+          prev.twistUnlocked = true;
+          nextYaw = cam.yaw - prev.twistAccum;
+        } else if (prev.twistUnlocked) {
+          nextYaw = cam.yaw - dAng;
+        }
+
+        const dmx = cur.midX - prev.midX;
+        const dmy = cur.midY - prev.midY;
+        const zoomStrength = Math.abs(Math.log(scale));
+        const nextPitch = zoomStrength < 0.045 ? cam.pitch + dmy * 0.0052 : cam.pitch;
+        const panStep = cam.distance / Math.max(1, this.battle3d.focalLen);
+        const panDelta = this._pan({ ...cam, yaw: nextYaw }, -dmx * panStep * 0.85, 0);
+
+        prev.dist = cur.dist;
+        prev.ang = cur.ang;
+        prev.midX = cur.midX;
+        prev.midY = cur.midY;
+        this.setCamera3D({
+          ...panDelta,
+          distance: nextDistance,
+          yaw: nextYaw,
+          pitch: nextPitch,
+        });
+        return;
+      }
+
+      const drag = this._drag;
       if (drag) {
         if (drag.id !== e.pointerId) return;
         if (!drag.moved) {
-          if (Math.hypot(p.x - drag.x, p.y - drag.y) <= 4) return;
+          if (Math.hypot(p.x - drag.x, p.y - drag.y) <= (drag.isTouch ? 6 : 4)) return;
           drag.moved = true;
           canvas.style.cursor = 'grabbing';
         }
@@ -632,27 +1045,54 @@ export class BattleRenderer {
         const cam = this._goal;
         const step = cam.distance / this.battle3d.focalLen;
         this.setCamera3D(drag.orbit
-          ? { yaw: cam.yaw + dx * .006, pitch: cam.pitch + dy * .0045 }
+          ? { yaw: cam.yaw + dx * .0065, pitch: cam.pitch + dy * .005 }
           : this._pan(cam, -dx * step, dy * step / Math.sin(cam.pitch)));
-      } else {
+      } else if (e.pointerType !== 'touch') {
         const button = this._buttonAt(p);
         this.hoveredUnitId = button ? null : this._pickUnitAtScreen(p.x, p.y)?.unit.id ?? null;
         canvas.style.cursor = button || this.hoveredUnitId != null ? 'pointer' : 'grab';
       }
     });
+
     const endDrag = e => {
+      const hadPointer = this._pointers.delete(e.pointerId);
+      if (canvas.hasPointerCapture?.(e.pointerId)) {
+        try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+      }
+      if (this._pinch) {
+        if (this._pointers.size >= 2) {
+          const m = pinchMetrics();
+          this._pinch = m ? { ...m, twistUnlocked: this._pinch.twistUnlocked, twistAccum: 0 } : null;
+          return;
+        }
+        this._pinch = null;
+        if (this._pointers.size === 1) {
+          // Seamless 2→1 finger handoff with moved=true so lifting a finger never snaps or taps.
+          const [remId, rem] = this._pointers.entries().next().value;
+          this._drag = {
+            x: rem.x, y: rem.y, lastX: rem.x, lastY: rem.y,
+            id: remId, orbit: rem.type === 'touch' ? this._touchOrbit : false,
+            isTouch: rem.type === 'touch', moved: true,
+          };
+          return;
+        }
+        canvas.style.cursor = 'grab';
+        return;
+      }
       const drag = this._drag;
-      if (!drag || drag.id !== e.pointerId) return;
+      if (!drag || drag.id !== e.pointerId) {
+        if (hadPointer && this._pointers.size === 0) canvas.style.cursor = 'grab';
+        return;
+      }
       this._drag = null;
-      if (canvas.hasPointerCapture?.(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
       canvas.style.cursor = 'grab';
-      if (drag.moved || drag.orbit || e.type !== 'pointerup' || !this.replay) return;
+      if (drag.moved || (drag.orbit && !drag.isTouch) || e.type !== 'pointerup' || !this.replay) return;
       const pos = local(e), button = this._buttonAt(pos);
       if (button) {
         this._preset(button.name);
         return;
       }
-      const u = this._pickUnitAtScreen(pos.x, pos.y)?.unit;
+      const u = this._pickUnitAtScreen(pos.x, pos.y, drag.isTouch)?.unit;
       this.selectedUnitId = u?.id ?? null;
       this.callbacks.onSelectUnit?.(u ? { ...u, routed: Boolean(u.routing || u.routed) } : null);
       this.render();
@@ -668,9 +1108,12 @@ export class BattleRenderer {
     if (typeof window !== 'undefined') {
       this._on(window, 'keydown', e => {
         if (!this.replay || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey ||
-            e.target?.closest?.('input,textarea,select,[contenteditable]')) return;
+            e.target?.closest?.('input:not([type="range"]),textarea,select,[contenteditable]')) return;
         const key = e.key.toLowerCase();
         if (!CAMERA_KEYS.has(key)) return;
+        const onRange = Boolean(e.target?.closest?.('input[type="range"]'));
+        if (onRange && (key === 'arrowleft' || key === 'arrowright' || key === 'arrowup' || key === 'arrowdown')) return;
+        if (onRange) e.target.blur?.();
         // Off the stage, preserve main.js's left/right replay-step shortcuts.
         if (!this._hoverScreen && (key === 'arrowleft' || key === 'arrowright')) return;
         e.preventDefault();
@@ -683,6 +1126,8 @@ export class BattleRenderer {
       this._on(window, 'keyup', e => this._keys.delete(e.key.toLowerCase()));
       this._on(window, 'blur', () => {
         this._keys.clear();
+        this._pointers.clear();
+        this._pinch = null;
         this._drag = null;
       });
     }
@@ -692,14 +1137,26 @@ export class BattleRenderer {
     } else if (typeof window !== 'undefined') this._on(window, 'resize', () => this.resize());
   }
 
-  _pickUnitAtScreen(x, y) {
-    for (let i = this._lastDrawList.length - 1; i >= 0; i--) {
-      const item = this._lastDrawList[i];
-      const bodyW = item.bodyW || item.drawW;
-      if (Math.abs(x - item.footX) <= Math.max(7, bodyW * .29) &&
-          y >= item.footY - item.drawH * SPRITE_BASELINE && y <= item.footY + 4) return item;
-    }
-    return null;
+  _pickUnitAtScreen(x, y, isTouch = false) {
+    const padX = isTouch ? 13 : 7;
+    const padY = isTouch ? 8 : 4;
+    const hit = list => {
+      for (let i = list.length - 1; i >= 0; i--) {
+        const item = list[i];
+        if (item.fallen) {
+          const halfW = Math.hypot(65 * item.ux, 32 * item.vx);
+          const halfH = Math.hypot(65 * item.uy, 32 * item.vy);
+          if (Math.abs(x - item.footX) <= Math.max(padX, halfW) &&
+              Math.abs(y - item.footY) <= Math.max(padY, halfH)) return item;
+          continue;
+        }
+        const bodyW = item.bodyW || item.drawW;
+        if (Math.abs(x - item.footX) <= Math.max(padX, bodyW * (isTouch ? .36 : .29)) &&
+            y >= item.footY - item.drawH * SPRITE_BASELINE - padY * .5 && y <= item.footY + padY) return item;
+      }
+      return null;
+    };
+    return hit(this._lastDrawList) || hit(this._lastFallenList);
   }
 
   _prepareScenery() {
@@ -746,36 +1203,140 @@ export class BattleRenderer {
   }
 
   _prepareEffects() {
-    const rand = random(this.battleSeed ^ 719);
     const fs = this._fxScale || 1;
-    let previous = new Set();
     for (const frame of this.replay.frames) {
       const effects = (frame.effects || []).map(normEffect);
+      const fatalHits = new Set();
+      const routs = new Set();
+      const shooterShots = new Map();
+      const unitHits = new Map();
+      const impacts = [];
+      const audioEvents = [];
+
+      for (const e of frame.effects || []) {
+        if (e.type === 'rout') routs.add(e.unitId ?? positionKey(e.x2 ?? e.x1, e.y2 ?? e.y1));
+        if (e.type !== 'death') continue;
+        fatalHits.add(e.unitId ?? `${e.x2 ?? e.x1},${e.y2 ?? e.y1}`);
+        if (e.unitId == null) continue;
+        const at = (e.impact != null && effects[e.impact]) ? effectImpactTime(effects, e.impact) : .26;
+        this._deaths.set(e.unitId, { kind: e.kind, at, round: this._frames.length });
+      }
+
       const scars = [];
-      for (const e of effects) {
-        if (e.type === 'spell') {
-          const color = ({ W: '#8dd8f8', N: '#344927', D: '#191427', B: '#460f1a' })[e.path] || '#160e0a';
-          scars.push({ x: e.x2, z: e.y2, color, radius: clamp(2.6 + e.aoe, 3, 9) * fs });
+      for (let idx = 0; idx < effects.length; idx++) {
+        const e = effects[idx];
+        const delay = e.type === 'summon' ? 0 : effectDelay(idx);
+        const isMissile = e.type === 'arrow' || e.type === 'bolt' || e.type === 'stone';
+        const heavyProj = isHeavyProjectile(e);
+
+        if (isMissile || e.type === 'spell') {
+          const at = effectImpactTime(effects, idx);
+          e.launchT = delay;
+          e.at = at;
+          if (e.shooterId != null && !shooterShots.has(e.shooterId)) {
+            shooterShots.set(e.shooterId, { launchT: delay, heavy: heavyProj, proj: e.proj, color: e.color, type: e.type });
+          }
+          const dx = e.x2 - e.x1, dz = e.y2 - e.y1;
+          const len = Math.hypot(dx, dz) || 1;
+          impacts.push({
+            x: e.x2, z: e.y2,
+            radius: Math.max(5, (e.aoe || 0) * 6.5 * fs),
+            at, dx: dx / len, dz: dz / len, heavy: heavyProj,
+          });
+
+          const isCataclysm = e.type === 'spell' && !e.proj &&
+            /Earthquake|Meteor Storm|Tempest of Wrath|Blood Rain|Heat from Hell/i.test(e.text || '');
+          if (e.proj === 'cannonball' || e.proj === 'mortar' || e.proj === 'boulder' || e.proj === 'aether_cannon') {
+            audioEvents.push({ at: delay, kind: 'cannon_fire', proj: e.proj, x: e.x1, z: e.y1, heavy: true });
+          } else if (e.proj === 'bullet') {
+            audioEvents.push({ at: delay, kind: 'musket_fire', x: e.x1, z: e.y1 });
+          } else if (isMissile) {
+            audioEvents.push({ at: delay, kind: 'arrow_loose', x: e.x1, z: e.y1 });
+          } else if (e.type === 'spell') {
+            audioEvents.push({ at: delay, kind: 'spell_cast', path: e.path, x: e.x1, z: e.y1, cataclysm: isCataclysm && !heavyProj });
+          }
+
+          if (heavyProj) {
+            audioEvents.push({
+              at, kind: 'explosion', x: e.x2, z: e.y2,
+              heavy: Boolean(e.proj || (e.aoe || 0) >= 2),
+              cataclysm: isCataclysm,
+            });
+            const isAether = e.proj === 'aether_cannon';
+            const craterColor = isAether ? '#1a2634'
+              : e.type === 'spell'
+                ? (({ W: '#8dd8f8', N: '#344927', D: '#191427', B: '#460f1a' })[e.path] || '#1a110b')
+                : '#19120c';
+            scars.push({
+              x: e.x2, z: e.y2, color: craterColor,
+              rimColor: isAether ? '#5a809c' : '#5f4c38',
+              radius: clamp(3.3 + Math.max(1, e.aoe || 1) * 1.65, 4.2, 9.6) * fs,
+              at, crater: true,
+            });
+          } else if (e.type === 'spell') {
+            const color = ({ W: '#8dd8f8', N: '#344927', D: '#191427', B: '#460f1a' })[e.path] || '#160e0a';
+            scars.push({ x: e.x2, z: e.y2, color, radius: clamp(2.6 + e.aoe, 3, 9) * fs, at });
+          }
         } else if (e.type === 'summon') {
-          scars.push({ x: e.x2, z: e.y2, color: e.color, radius: 4 * fs, sigil: true });
-        } else if (e.type === 'death') {
-          scars.push({ x: e.x1, z: e.y1, color: '#37080c', radius: (1.5 + rand()) * fs });
+          e.at = .22;
+          scars.push({ x: e.x2, z: e.y2, color: e.color, radius: 4 * fs, sigil: true, at: .22 });
+        } else if (e.type === 'hit' || e.type === 'shield' || e.type === 'repel') {
+          const shot = e.impact != null ? effects[e.impact] : null;
+          const at = shot ? effectImpactTime(effects, e.impact) : clamp(delay + (1 - delay) * .34, .12, .85);
+          e.at = at;
+          if (e.type === 'repel') continue;
+          if (shot?.type === 'slash') shot.contact = true;
+          if (e.type === 'hit' && fatalHits.has(e.unitId ?? `${e.x2},${e.y2}`)) {
+            // A fatal blow already has a material-specific burst.
+            e.lethal = true;
+          }
+          const srcX = shot ? shot.x1 : e.x1;
+          const srcZ = shot ? shot.y1 : e.y1;
+          const ddx = e.x2 - srcX, ddz = e.y2 - srcZ;
+          const dlen = Math.hypot(ddx, ddz);
+          const dx = dlen > 0.05 ? ddx / dlen : 0;
+          const dz = dlen > 0.05 ? ddz / dlen : 0;
+          if (e.unitId != null && (e.type === 'shield' || (e.dmg || 0) > 0)) {
+            let list = unitHits.get(e.unitId);
+            if (!list) { list = []; unitHits.set(e.unitId, list); }
+            list.push({ at, dmg: Math.max(0, e.dmg || 0), heavy: e.heavy, dx, dz, shield: e.type === 'shield' });
+          }
+          if (e.type === 'shield') {
+            audioEvents.push({ at, kind: 'shield', x: e.x2, z: e.y2 });
+          } else if (e.dmg > 0) {
+            audioEvents.push({ at, kind: 'hit', x: e.x2, z: e.y2, heavy: e.heavy });
+          }
+        } else {
+          e.at = clamp(delay + (1 - delay) * .28, .08, .75);
         }
       }
-      const alive = new Set();
-      for (const u of frame.units || []) {
-        if (isDead(u) && previous.has(u.id)) {
-          scars.push({ x: u.x, z: u.y, color: '#360709', radius: (1.4 + rand()) * fs });
-        } else if (!isDead(u) && !hasFled(u)) alive.add(u.id);
-      }
-      previous = alive;
-      this._frames.push({ effects, scars });
+
+      for (const list of unitHits.values()) list.sort((a, b) => a.at - b.at);
+      audioEvents.sort((a, b) => a.at - b.at);
+      this._frames.push({ effects, scars, shooterShots, unitHits, impacts, audioEvents, routs });
     }
   }
 
   _inView(p, width, height) {
     return p.visible && p.sx > -width * .55 && p.sx < this.width + width * .55 &&
       p.sy > -height * .1 && p.sy < this.height + height;
+  }
+
+  getLiveUnitState(unitId) {
+    return this._liveUnitsById?.get(unitId) || null;
+  }
+
+  _notifySelectedLive(unit, displayHp, fallen) {
+    const rounded = fallen ? 0 : Math.max(0, Math.round(displayHp ?? unit.hp ?? 0));
+    const key = `${unit.id}:${rounded}:${fallen ? 1 : 0}`;
+    if (key === this._lastSelectedLiveKey) return;
+    this._lastSelectedLiveKey = key;
+    this.callbacks.onSelectedUnitLive?.({
+      id: unit.id,
+      hp: rounded,
+      maxHp: Math.round(unit.maxHp ?? 10),
+      fallen,
+    });
   }
 
   _buildScene() {
@@ -808,9 +1369,12 @@ export class BattleRenderer {
         visibility: near * (1 - haze * (prop.kind === 'fort' ? .46 : .79)) });
     }
     this._sources = new Map();
-    const marching = this.tileSize && t < 1 ? new Map() : null;
-    const stride = (this.replay.tilesW || Math.ceil((this.bounds.maxX - this.bounds.minX) / (this.tileSize || TILE_SIZE))) + 2;
-    const WALK_CYCLE = ['walk_0', 'walk_1'];
+    this._sourcesById = new Map();
+    this._liveUnitsById.clear();
+    const frameMeta = this._frames[this.roundIdx];
+    const WALK_CYCLE = ['walk_0', 'walk_1', 'walk_2', 'walk_1'];
+    const pendingUnits = [];
+    const activeSteer = [];
     for (const u of frames[this.roundIdx].units || []) {
       const pu = prev.get(u.id), escaping = hasFled(u);
       if (escaping && (!pu || hasFled(pu) || t >= 1)) continue;
@@ -818,20 +1382,72 @@ export class BattleRenderer {
       const size = Math.max(u.isPretender ? 4 : 1, u.size ?? def?.size ?? (u.isPretender ? 5 : u.role === 'cavalry' ? 3 : 2));
       const height = this._unitHeight * (UNIT_HEIGHTS[size] || 2.24) *
         (u.isCommander && !u.isPretender ? 1.1 : 1);
-      const died = pu && !isDead(pu) && isDead(u);
-      const fallen = isDead(u) && (!died || t >= .52);
+      const phase = u.animSeed || 0;
+      const isFlying = Boolean(u.flying || u.role === 'flyer' || def?.traits?.includes('flying'));
+      const dead = isDead(u);
+      const death = dead && this._deaths.get(u.id);
+      const died = dead && (pu ? !isDead(pu) : death?.round === this.roundIdx);
+      const deathT = death?.at ?? .26;
+      if (dead && (!died || t >= deathT)) {
+        this._liveUnitsById.set(u.id, { hp: 0, maxHp: u.maxHp || 1, fallen: true });
+        if (this.selectedUnitId === u.id) this._notifySelectedLive(u, 0, true);
+        const x = u.x, z = u.y, y = this.getTerrainHeight(x, z);
+        const deathLift = died && isFlying && !u.unconscious ? 3.6 + .65 * Math.sin(phase) : 0;
+        if (died) {
+          const deadSrc = { unit: u, x, y: y + deathLift, z, height, facing: u.facing, role: u.role, archetype: u.spriteArchetype };
+          this._sources.set(positionKey(x, z), deadSrc);
+          this._sourcesById.set(u.id, deadSrc);
+        }
+        const p = this.project(x, y, z), drawH = height * p.scale;
+        if (!p.visible || p.sx < -drawH || p.sx > this.width + drawH ||
+            p.sy < -drawH || p.sy > this.height + drawH * 2 + deathLift * p.scale) continue;
+        let remains = this._remains.get(u.id);
+        if (!remains) {
+          const faction = this.replay[u.side];
+          const primary = faction?.color || (u.side === 'attacker' ? '#4c6b8a' : '#8c2d2d');
+          remains = createRemains(u, def, primary, faction?.secondaryColor || '#d4aa58',
+            u.deathKind ?? death?.kind, hashString(String(u.id)));
+          this._remains.set(u.id, remains);
+        }
+        const haze = clamp((p.depth - distance * .83) / (210 * landscape), 0, 1);
+        scene.push({
+          unit: u, x, y, z, height, drawH, deathLift, fallen: true, remains,
+          progress: died ? Math.min(1, (t - deathT) / Math.min(.56, 1 - deathT)) : 1,
+          footX: p.sx, footY: p.sy, depth: p.depth,
+          visibility: (1 - haze * .34) * clamp((p.depth - 2) / 7, 0, 1),
+        });
+        continue;
+      }
       const nu = nxt?.get(u.id);
-      const movedThisRound = Boolean(pu && Math.hypot(u.x - pu.x, u.y - pu.y) > .12);
+      const movedDist = pu ? Math.hypot(u.x - pu.x, u.y - pu.y) : 0;
+      const movedThisRound = Boolean(pu && movedDist > .12);
       const prevWalking = Boolean(pu && (pu.action === 'walk' || pu.routing));
       const nextWalking = Boolean(nu && (nu.action === 'walk' || nu.routing || hasFled(nu)));
+      const loco = isFlying ? 'fly' : getLocomotionMode(u.spriteArchetype);
+      const canWalk = loco === 'biped' || loco === 'robed' || loco === 'quadruped';
+      const unitStepOffset = (Math.abs(phase) * 0.6180339) % 1;
+      const strideLen = height * (loco === 'quadruped' ? .78 : size >= 4 ? .66 : .56);
+      const stepCount = Math.max(2, Math.round(movedDist / Math.max(1.5, strideLen)));
+
       let interp = move;
       if (movedThisRound) {
         if (prevWalking && nextWalking) interp = t;
         else if (!prevWalking && nextWalking) interp = 0.5 * t * t + 0.5 * t;
         else if (prevWalking && !nextWalking) interp = t * (2 - t);
       }
-      let x = pu ? mix(pu.x, u.x, interp) : u.x;
-      let z = pu ? mix(pu.y, u.y, interp) : u.y;
+      // Subtle monotonic forward step-surge for walkers (exact 0→0, 1→1 boundary continuity).
+      let posInterp = died ? t / deathT : interp;
+      if (movedThisRound && canWalk && !died) {
+        const surgeAmp = loco === 'quadruped' ? 0.28 : size >= 4 ? 0.24 : 0.20;
+        const twoPi = Math.PI * 2;
+        posInterp = clamp(
+          interp - (surgeAmp / (stepCount * twoPi)) *
+            (Math.sin((interp * stepCount + unitStepOffset) * twoPi) - Math.sin(unitStepOffset * twoPi)),
+          0, 1,
+        );
+      }
+      let x = pu ? mix(pu.x, u.x, posInterp) : u.x;
+      let z = pu ? mix(pu.y, u.y, posInterp) : u.y;
 
       // True 2D world heading (hx, hz) + exact perspective camera-relative screen facing
       let hx = 0, hz = 0;
@@ -868,27 +1484,112 @@ export class BattleRenderer {
         facing = this._facingById.get(u.id) || (Math.sign(rightDot) || 1);
       }
 
-      const phase = u.animSeed || 0;
-      const isFlying = Boolean(u.flying || u.role === 'flyer' || def?.traits?.includes('flying'));
-      const strideSpeed = u.role === 'cavalry' ? 4.4 : isFlying ? 3.8 : u.role === 'siege' ? 2.2 : 3.4;
-      const stagger = ((Math.abs(phase) * 0.6180339) % 1) * 0.14;
+      const strideSpeed = loco === 'quadruped' ? 4.4 : isFlying ? 3.8 : loco === 'wheel' ? 2.2 : 3.4;
+      const stagger = unitStepOffset * 0.14;
       let pose = 'idle', lift = 0, visibility = 1, breathe = 1;
-      if (fallen) {
-        pose = 'dead';
-        visibility = .72;
-      } else if (escaping) {
-        const sp = phase * 3.1 + this._animTime * (strideSpeed * 1.25);
-        pose = WALK_CYCLE[Math.floor(sp) & 1];
-        lift = .08 * Math.abs(Math.sin(sp * Math.PI));
+      let stepRoll = 0, stepLiftNorm = 0, stepDust = 0;
+      const applyWalkStep = (stepProgress, urgent = false) => {
+        const stepFrac = stepProgress - Math.floor(stepProgress);
+        if (canWalk) {
+          pose = WALK_CYCLE[Math.floor((stepProgress + 0.25) * 2) & 3];
+          const stepArc = Math.pow(Math.sin(stepFrac * Math.PI), 0.85);
+          const arcScale = loco === 'quadruped' ? 0.092 : loco === 'robed' ? 0.056 : size >= 4 ? 0.062 : 0.074;
+          lift = height * arcScale * stepArc * (urgent ? 1.15 : 1);
+          const rollAmp = loco === 'quadruped' ? 0.045 : loco === 'robed' ? 0.030 : size >= 4 ? 0.048 : 0.040;
+          stepRoll = Math.sin(stepProgress * Math.PI) * rollAmp * facing;
+          stepLiftNorm = stepArc;
+          if (movedThisRound || urgent) {
+            stepDust = stepFrac < 0.36 ? (1 - stepFrac / 0.36) : 0;
+          }
+        } else if (loco === 'glide') {
+          pose = WALK_CYCLE[Math.floor(stepProgress * 1.4) & 3];
+          lift = height * (0.042 + 0.024 * Math.sin(this._animTime * 3.1 + phase));
+        } else if (loco === 'wheel') {
+          pose = (Math.floor(stepProgress * 2) & 1) ? 'walk_1' : 'walk_0';
+          lift = height * 0.011 * Math.abs(Math.sin(stepProgress * Math.PI * 2));
+        } else {
+          pose = WALK_CYCLE[Math.floor(stepProgress * 2) & 3];
+        }
+      };
+
+      // Impact-synced HP bar, trailing damage ghost bar, hit flash, and directional knockback.
+      const preHp = pu ? pu.hp : u.hp;
+      const postHp = u.hp;
+      let displayHp = postHp;
+      let trailHp = postHp;
+      let hitFlash = 0;
+      let activeHit = null;
+      const rawUnitHits = frameMeta?.unitHits?.get(u.id);
+      if (pu && postHp < preHp) {
+        let dmgHits = rawUnitHits ? rawUnitHits.filter(h => h.dmg > 0) : null;
+        if (!dmgHits?.length) {
+          // Fallback for compacted hits or legacy replays: bind HP drop to nearest landing shot.
+          let bestAt = died ? deathT : .42;
+          let bestDx = -hx, bestDz = -hz, bestHeavy = (preHp - postHp) >= 14;
+          let bestDist = Infinity;
+          for (const imp of frameMeta?.impacts || []) {
+            const d = Math.hypot(u.x - imp.x, u.y - imp.z);
+            if (d <= imp.radius && d < bestDist) {
+              bestDist = d;
+              bestAt = imp.at;
+              bestDx = imp.dx;
+              bestDz = imp.dz;
+              bestHeavy = imp.heavy || bestHeavy;
+            }
+          }
+          dmgHits = [{ at: bestAt, dmg: preHp - postHp, heavy: bestHeavy, dx: bestDx, dz: bestDz }];
+        }
+        const totalLoss = preHp - postHp;
+        let sumDmg = 0;
+        for (const h of dmgHits) sumDmg += h.dmg;
+        const scale = sumDmg > 0 ? totalLoss / sumDmg : 1;
+        let landedLoss = 0;
+        let trailLoss = 0;
+        for (const h of dmgHits) {
+          const loss = h.dmg * scale;
+          if (t >= h.at) {
+            landedLoss += loss;
+            const age = t - h.at;
+            const rem = clamp(1 - age / .26, 0, 1);
+            trailLoss += loss * (1 - rem * rem);
+            if (age < .24) {
+              const f = clamp(1 - age / .18, 0, 1);
+              if (f >= hitFlash) {
+                hitFlash = f;
+                activeHit = h;
+              }
+            }
+          }
+        }
+        displayHp = Math.max(postHp, preHp - landedLoss);
+        trailHp = Math.max(displayHp, preHp - trailLoss);
+      } else if (pu && postHp > preHp) {
+        displayHp = mix(preHp, postHp, clamp((t - .22) / .35, 0, 1));
+        trailHp = displayHp;
+      }
+      if (!activeHit && rawUnitHits?.length) {
+        for (const h of rawUnitHits) {
+          if (h.shield && t >= h.at && t - h.at < .18) {
+            activeHit = h;
+            break;
+          }
+        }
+      }
+
+      const shotMeta = frameMeta?.shooterShots?.get(u.id);
+      const shootLaunchT = shotMeta ? shotMeta.launchT : stagger * .6;
+
+      if (escaping) {
         const exit = clamp((t - .45) / .55, 0, 1);
+        const escapeProgress = (exit * 3.6 + unitStepOffset * 2) + this._animTime * (strideSpeed * 0.55);
+        applyWalkStep(escapeProgress, true);
         x += hx * exit * 14;
         z += hz * exit * 14;
         visibility = 1 - exit * exit;
       } else if (died) {
-        pose = 'hit';
-        const kb = Math.sin(Math.PI * clamp(t / .52, 0, 1)) * Math.min(1.14, height * .11);
-        x -= hx * kb;
-        z -= hz * kb;
+        pose = 'idle';
+      } else if (u.unconscious) {
+        pose = 'idle';
       } else if (u.action === 'attack' && t >= stagger && t < stagger + .72) {
         const at = clamp((t - stagger) / .72, 0, 1);
         if (at < .12) {
@@ -902,63 +1603,104 @@ export class BattleRenderer {
         } else {
           pose = 'idle';
         }
-      } else if (u.action === 'cast' && t >= stagger * .5 && t < stagger * .5 + .80) {
-        const ct = clamp((t - stagger * .5) / .80, 0, 1);
-        if (ct < .24) {
+      } else if (u.action === 'cast' && t >= shootLaunchT * .6 && t < shootLaunchT * .6 + .80) {
+        const ct = clamp((t - shootLaunchT * .6) / .80, 0, 1);
+        if (ct < .22) {
           pose = 'cast_0';
-          lift = .20 * (ct / .24);
+          lift = .20 * (ct / .22);
         } else {
           pose = 'cast';
-          lift = .30 * Math.sin(((ct - .24) / .76) * Math.PI);
+          lift = .30 * Math.sin(((ct - .22) / .78) * Math.PI);
         }
-      } else if ((u.action === 'ranged' || u.action === 'shoot') && t >= stagger * .6 && t < stagger * .6 + .68) {
-        const st = clamp((t - stagger * .6) / .68, 0, 1);
-        if (st < .14) {
-          pose = 'idle';
-        } else if (st < .86) {
-          pose = 'shoot';
-          const recoil = .32 * Math.sin(((st - .14) / .72) * Math.PI);
+      } else if ((u.action === 'ranged' || u.action === 'shoot') && t >= Math.max(0, shootLaunchT - .14) && t < shootLaunchT) {
+        pose = 'shoot_0';
+      } else if ((u.action === 'ranged' || u.action === 'shoot') && t >= shootLaunchT && t < shootLaunchT + .60) {
+        const k = clamp((t - shootLaunchT) / .60, 0, 1);
+        pose = 'shoot';
+        const isCannon = u.spriteArchetype === 'cannon' || shotMeta?.proj === 'cannonball' || shotMeta?.proj === 'mortar';
+        const isTreb = u.spriteArchetype === 'trebuchet' || shotMeta?.proj === 'boulder';
+        if (isCannon) {
+          // Sharp artillery kickback & carriage rock synced to exact barrel discharge.
+          const kick = k < .15 ? (k / .15) : Math.pow(1 - (k - .15) / .85, 1.55);
+          const recoil = height * .25 * kick;
           x -= hx * recoil;
           z -= hz * recoil;
+          stepRoll = -0.095 * kick * facing;
+          lift += height * .028 * Math.sin(clamp(k * 2.6, 0, 1) * Math.PI);
+        } else if (isTreb) {
+          const snap = Math.sin(clamp(k * 2.1, 0, 1) * Math.PI);
+          x += hx * height * .11 * snap;
+          z += hz * height * .11 * snap;
+          stepRoll = 0.075 * snap * facing;
+          lift += height * .04 * snap;
         } else {
-          pose = 'idle';
+          const kick = k < .18 ? (k / .18) : (1 - (k - .18) / .82);
+          const amp = (shotMeta?.proj === 'bullet' || shotMeta?.proj === 'aether_cannon') ? .12 : .065;
+          x -= hx * height * amp * kick;
+          z -= hz * height * amp * kick;
         }
-      } else if (pu && u.hp < pu.hp && (
-        (u.action === 'attack' || u.action === 'ranged' || u.action === 'shoot' || u.action === 'cast')
-          ? (t >= .76 && t < .92)
-          : (t > .38 && t < .62)
-      )) {
-        pose = 'hit';
-        const isAtk = (u.action === 'attack' || u.action === 'ranged' || u.action === 'shoot' || u.action === 'cast');
-        const ht = isAtk ? (t - .76) / .16 : (t - .38) / .24;
-        const kb = Math.sin(Math.PI * clamp(ht, 0, 1)) * Math.min(0.95, height * .09);
-        x -= hx * kb;
-        z -= hz * kb;
       } else if ((nextWalking || t < .92) && (u.action === 'walk' || movedThisRound)) {
-        const sp = phase * 3.1 + this._animTime * strideSpeed;
-        pose = WALK_CYCLE[Math.floor(sp) & 1];
-        lift = (u.role === 'siege' ? .04 : .08) * Math.abs(Math.sin(sp * Math.PI));
+        const stepProgress = movedThisRound
+          ? (interp * stepCount + unitStepOffset * 2 + (this.roundIdx % 2))
+          : (phase * 3.1 + this._animTime * strideSpeed * 0.55);
+        applyWalkStep(stepProgress, u.routing || u.routed);
       } else {
         breathe = 1 + .013 * Math.sin(this._animTime * 2.2 + phase);
+        if (loco === 'glide') lift = height * (0.035 + 0.02 * Math.sin(this._animTime * 2.6 + phase));
       }
-      if (!fallen && !pu && u.isSummon && this.roundIdx > 0) {
+
+      // Apply impact-synced flinch & directional knockback right when a projectile or strike lands.
+      if (activeHit && !escaping && !died) {
+        const dur = activeHit.shield ? .16 : .22;
+        const ht = clamp((t - activeHit.at) / dur, 0, 1);
+        const pulse = Math.sin(Math.PI * ht);
+        const kdx = (activeHit.dx || activeHit.dz) ? activeHit.dx : -hx;
+        const kdz = (activeHit.dx || activeHit.dz) ? activeHit.dz : -hz;
+        const kbAmp = activeHit.shield ? .05 : activeHit.heavy ? .17 : .095;
+        const kb = pulse * Math.min(activeHit.heavy ? 1.85 : 1.05, height * kbAmp);
+        x += kdx * kb;
+        z += kdz * kb;
+        if (!activeHit.shield) {
+          stepRoll += (activeHit.heavy ? .09 : .05) * pulse * -facing;
+          if (pose === 'idle' || pose.startsWith('walk')) pose = 'hit';
+        }
+      }
+      if (!pu && u.isSummon && this.roundIdx > 0) {
         visibility = easeOut(t * 1.6);
         lift += (1 - visibility) * 5;
       }
-      if (!fallen && !u.unconscious && isFlying) {
-        lift += (pose.startsWith('attack') ? 1.1 : 3.6) + .65 * Math.sin(this._animTime * 2.7 + phase);
+      if (!u.unconscious && isFlying) {
+        lift += (pose.startsWith('attack') ? 1.1 : 3.6) + .65 * Math.sin((died ? 0 : this._animTime * 2.7) + phase);
       }
-      const source = { x, y: 0, z, height, facing, role: u.role };
-      if (marching && !fallen && !escaping) {
-        spaceMarchers(source, u, pu || u, marching, this.tileSize, stride);
-        x = source.x;
-        z = source.z;
-      }
-      const y = source.y = this.getTerrainHeight(x, z) + lift;
+      this._liveUnitsById.set(u.id, { hp: displayHp, maxHp: u.maxHp || 1, fallen: false });
+      if (this.selectedUnitId === u.id) this._notifySelectedLive(u, displayHp, false);
+      const entry = {
+        unit: u, x, z, hx, hz, height, lift, facing, pose, size, escaping,
+        breathe, stepRoll, stepLiftNorm, stepDust, visibility,
+        displayHp, trailHp, hitFlash, heavyHit: activeHit?.heavy,
+        moved: movedThisRound && !died && !escaping,
+        airborne: Boolean(isFlying && !u.unconscious),
+        radius: unitBodyRadius(size),
+      };
+      pendingUnits.push(entry);
+      if (!escaping) activeSteer.push(entry);
+    }
+
+    // Smoothly bow crossing marchers around blockers while keeping stationary fighters planted.
+    if (this.tileSize && activeSteer.length > 1) {
+      relaxScenePositions(activeSteer, this.tileSize, t);
+    }
+
+    for (const entry of pendingUnits) {
+      const { unit: u, x, z, hx, hz, height, lift, facing, pose, size } = entry;
+      const y = this.getTerrainHeight(x, z) + lift;
+      const source = { unit: u, x, y, z, height, facing, role: u.role, archetype: u.spriteArchetype };
+      const key = positionKey(u.x, u.y);
+      this._sources.set(key, source);
+      this._sourcesById.set(u.id, source);
       const p = this.project(x, y, z);
-      this._sources.set(`${u.x},${u.y}`, source);
       const drawH = height * p.scale;
-      if (!this._inView(p, drawH * 1.2, drawH)) continue;
+      if (!this._inView(p, drawH * 1.4, drawH)) continue;
       const faction = this.replay[u.side];
       const primary = faction?.color || (u.side === 'attacker' ? '#4c6b8a' : '#8c2d2d');
       const secondary = faction?.secondaryColor || '#d4aa58';
@@ -967,25 +1709,37 @@ export class BattleRenderer {
       const bodyW = sprite.baseWidth ? drawH * sprite.baseWidth / sprite.height : drawW;
       const haze = clamp((p.depth - distance * .83) / (210 * landscape), 0, 1);
       scene.push({
-        unit: u, x, y, z, height, facing, pose, sprite, primary, secondary, size, fallen, drawW, bodyW, drawH, breathe,
+        unit: u, x, y, z, hx, hz, height, lift, facing, pose, sprite, primary, secondary, size, fallen: false,
+        drawW, bodyW, drawH, breathe: entry.breathe,
+        stepRoll: entry.stepRoll, stepLiftNorm: entry.stepLiftNorm, stepDust: entry.stepDust,
+        condition: conditionOf(u, frameMeta.routs.size && (frameMeta.routs.has(u.id) || frameMeta.routs.has(key))),
+        heavyHit: entry.heavyHit,
+        displayHp: entry.displayHp, trailHp: entry.trailHp, hitFlash: entry.hitFlash,
         scale: p.scale, footX: p.sx, footY: p.sy, depth: p.depth,
-        visibility: visibility * (1 - haze * .34) * clamp((p.depth - 2) / 7, 0, 1),
+        visibility: entry.visibility * (1 - haze * .34) * clamp((p.depth - 2) / 7, 0, 1),
       });
     }
     scene.sort((a, b) => b.depth - a.depth);
     this._lastDrawList = scene.filter(item => item.unit && !item.fallen);
+    this._lastFallenList = scene.filter(item => item.unit && item.fallen);
     return scene;
   }
 
   _drawScars(ctx) {
+    const ryScale = Math.max(0.18, -this.battle3d.forward[1]);
     for (let i = 0; i <= this.roundIdx; i++) {
-      const fade = i === this.roundIdx ? clamp((this.subProgress - .45) / .25, 0, 1) : 1;
-      if (!fade) continue;
-      for (const { x, z, color, radius, sigil } of this._frames[i].scars) {
+      const f = this._frames?.[i];
+      if (!f?.scars?.length) continue;
+      for (const scar of f.scars) {
+        const { x, z, color, rimColor, radius, sigil, crater } = scar;
+        const fade = i === this.roundIdx
+          ? clamp((this.subProgress - (scar.at ?? .45)) / .12, 0, 1)
+          : 1;
+        if (fade <= 0.01) continue;
         const p = this.battle3d.ground(x, z);
         const r = p.scale * radius;
-        if (!this._inView(p, r * 2, r * 2)) continue;
-        if (!sigil && r < 12) {
+        if (!this._inView(p, r * 2.2, r * 2.2)) continue;
+        if (!sigil && !crater && r < 12) {
           this._ellipse(ctx, p.sx, p.sy, r);
           ctx.globalAlpha = fade * .24;
           ctx.fillStyle = color;
@@ -993,17 +1747,52 @@ export class BattleRenderer {
           ctx.globalAlpha = 1;
           continue;
         }
-        this.battle3d.groundPath(ctx, x, z, radius, sigil ? 24 : 12);
         if (sigil) {
+          this.battle3d.groundPath(ctx, x, z, radius, 24);
           ctx.strokeStyle = rgba(color, fade * .22);
           ctx.lineWidth = 1.1;
           ctx.stroke();
-        } else {
-          const g = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, r);
-          g.addColorStop(0, rgba(color, fade * .52));
+        } else if (crater) {
+          // Layered blasted-earth crater: disturbed soil ejecta rim -> charred scorch -> sunken pit.
+          ctx.save();
+          ctx.translate(p.sx, p.sy);
+          ctx.scale(1, ryScale);
+          const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r * 1.18);
+          g.addColorStop(0, rgba('#0b0806', fade * .72));
+          g.addColorStop(0.36, rgba(color, fade * .58));
+          g.addColorStop(0.62, rgba(rimColor || '#5f4c38', fade * .42));
+          g.addColorStop(0.84, rgba(rimColor || '#5f4c38', fade * .16));
           g.addColorStop(1, rgba(color, 0));
           ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 1.18, 0, Math.PI * 2);
           ctx.fill();
+          if (r >= 9) {
+            ctx.strokeStyle = rgba('#7b664d', fade * .32);
+            ctx.lineWidth = Math.max(1, r * 0.08);
+            ctx.beginPath();
+            ctx.arc(0, 0, r * 0.62, 0.25, Math.PI * 0.95);
+            ctx.stroke();
+            ctx.strokeStyle = rgba('#090705', fade * .42);
+            ctx.beginPath();
+            ctx.arc(0, 0, r * 0.56, Math.PI * 1.1, Math.PI * 1.9);
+            ctx.stroke();
+          }
+          ctx.restore();
+        } else {
+          // Foreshortened radial gradient so spell craters feather cleanly to 0 with no hard oval edge.
+          ctx.save();
+          ctx.translate(p.sx, p.sy);
+          ctx.scale(1, ryScale);
+          const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
+          g.addColorStop(0, rgba(color, fade * .44));
+          g.addColorStop(0.55, rgba(color, fade * .20));
+          g.addColorStop(1, rgba(color, 0));
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(0, 0, r, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
       }
     }
@@ -1014,64 +1803,144 @@ export class BattleRenderer {
     ctx.ellipse(x, y, radius, radius * -this.battle3d.forward[1], 0, 0, Math.PI * 2);
   }
 
+  _drawCastShadow(ctx, sprite, wx, wz, worldH, lift, drawH, alpha) {
+    const world = this.battle3d;
+    const sx0 = wx + SHADOW_SUN_DX * lift;
+    const sz0 = wz + SHADOW_SUN_DZ * lift;
+    const p0 = world.ground(sx0, sz0);
+    const p1 = world.ground(sx0 + SHADOW_SUN_DX * worldH, sz0 + SHADOW_SUN_DZ * worldH);
+    if (!p0.visible || !p1.visible || p0.depth < 1.5 || p1.depth < 1.5) return false;
+    const lenPx = Math.hypot(p1.sx - p0.sx, p1.sy - p0.sy);
+    if (lenPx < 1 || lenPx > Math.max(drawH * 3.8, 360)) return false;
+
+    // Far LOD: crisp directional ground shadow capsule aligned with the world sun.
+    if (drawH < 17) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = 'rgba(10, 13, 20, 0.56)';
+      ctx.lineWidth = Math.max(1.2, drawH * 0.24);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(p0.sx, p0.sy);
+      ctx.lineTo(p1.sx, p1.sy);
+      ctx.stroke();
+      ctx.restore();
+      return true;
+    }
+
+    const perpSign = (SHADOW_PERP_X * world.right[0] + SHADOW_PERP_Z * world.right[2]) >= 0 ? 1 : -1;
+    const worldHalfW = 0.5 * worldH * (sprite.width / sprite.height);
+    const pR = world.ground(
+      sx0 + SHADOW_PERP_X * perpSign * worldHalfW,
+      sz0 + SHADOW_PERP_Z * perpSign * worldHalfW,
+    );
+    if (!pR.visible || pR.depth < 1.5) return false;
+
+    const shadow = getShadowSprite(sprite);
+    const sw = shadow.width;
+    const sh = shadow.height;
+    const hPx = sh * SPRITE_BASELINE;
+    const ux = (pR.sx - p0.sx) / (sw * 0.5);
+    const uy = (pR.sy - p0.sy) / (sw * 0.5);
+    const vx = -(p1.sx - p0.sx) / hPx;
+    const vy = -(p1.sy - p0.sy) / hPx;
+    if (!Number.isFinite(ux + uy + vx + vy)) return false;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.transform(ux, uy, vx, vy, p0.sx, p0.sy);
+    ctx.drawImage(shadow, -sw * 0.5, -hPx, sw, sh);
+    ctx.restore();
+    return true;
+  }
+
   _drawContact(ctx, item) {
-    const { unit: u, prop, x, z, height, visibility, fallen } = item;
+    const { unit: u, prop, x, z, height, visibility } = item;
     const world = this.battle3d;
     if (prop) {
       if (prop.kind === 'grass' || item.drawH < 5) return;
-      const r = item.drawH * .32;
-      if (item.drawH < 40) {
-        this._ellipse(ctx, item.footX, item.footY, r);
-        ctx.fillStyle = 'rgba(9,9,10,.24)';
+      const castAlpha = visibility * .24;
+      this._drawCastShadow(ctx, prop.sprite, prop.x, prop.z, prop.height * 0.92, 0, item.drawH, castAlpha);
+      // Soft ambient occlusion right around trunk/foundation base
+      if (item.drawH >= 16) {
+        const r = item.drawH * .24;
+        const g = ctx.createRadialGradient(item.footX, item.footY, 0, item.footX, item.footY, r);
+        g.addColorStop(0, 'rgba(9,10,14,.34)');
+        g.addColorStop(1, 'rgba(9,10,14,0)');
+        ctx.fillStyle = g;
         ctx.globalAlpha = visibility;
+        this._ellipse(ctx, item.footX, item.footY, r);
         ctx.fill();
         ctx.globalAlpha = 1;
-        return;
       }
-      world.groundPath(ctx, prop.x - prop.height * .06, prop.z + prop.height * .08, prop.height * .28, 14);
-      const g = ctx.createRadialGradient(item.footX, item.footY, 0, item.footX, item.footY, r);
-      g.addColorStop(0, 'rgba(9,9,10,.46)');
-      g.addColorStop(1, 'rgba(9,9,10,0)');
-      ctx.fillStyle = g;
-      ctx.globalAlpha = visibility;
-      ctx.fill();
-      ctx.globalAlpha = 1;
       return;
     }
     const leader = u.isCommander || u.isPretender;
     const radius = height * (leader ? .31 : .258);
+    const lift = item.lift || 0;
     const selected = u.id === this.selectedUnitId, hover = u.id === this.hoveredUnitId;
     ctx.globalAlpha = visibility;
+
+    const fleeing = item.condition === 'Fleeing';
+    if (item.stepDust > 0.02 && item.drawH >= 14 && !u.ethereal) {
+      const offset = height * (fleeing ? .24 + (1 - item.stepDust) * .16 : .16);
+      const dustX = x - (item.hx || 0) * offset;
+      const dustZ = z - (item.hz || 0) * offset;
+      const dp = world.ground(dustX, dustZ);
+      const dr = Math.max(2.4, radius * item.scale * (.55 + (1 - item.stepDust) * .52));
+      const soil = fleeing ? '#d3bc91' : world.biome?.soil || '#8b7d66';
+      const dg = ctx.createRadialGradient(dp.sx, dp.sy, 0, dp.sx, dp.sy, dr);
+      dg.addColorStop(0, rgba(soil, (fleeing ? .5 : .24) * item.stepDust));
+      dg.addColorStop(1, rgba(soil, 0));
+      ctx.fillStyle = dg;
+      this._ellipse(ctx, dp.sx, dp.sy, dr);
+      ctx.fill();
+    }
+
+    const shadowH = height * (item.breathe || 1);
+    const altFade = clamp(1 - lift / (height * 3.2), .58, 1);
+    const baseAlpha = u.ethereal ? .16 : .29;
+    this._drawCastShadow(ctx, item.sprite, x, z, shadowH, lift, item.drawH, visibility * baseAlpha * altFade);
+
+    // 2) Subtle soft boot contact AO (never a hard flat circle!)
+    const bootFade = clamp(1 - lift / (height * 0.45), 0, 1);
+    if (bootFade > 0.05 && item.drawH >= 14) {
+      const gp = world.ground(x, z);
+      if (gp.visible) {
+        const br = radius * item.scale * 0.72 * (1 - 0.12 * (item.stepLiftNorm || 0));
+        const bg = ctx.createRadialGradient(gp.sx, gp.sy, 0, gp.sx, gp.sy, br);
+        bg.addColorStop(0, u.ethereal ? 'rgba(17,27,38,.13)' : 'rgba(6,7,11,.25)');
+        bg.addColorStop(1, 'rgba(6,7,11,0)');
+        ctx.fillStyle = bg;
+        ctx.globalAlpha = visibility * bootFade;
+        this._ellipse(ctx, gp.sx, gp.sy, br);
+        ctx.fill();
+        ctx.globalAlpha = visibility;
+      }
+    }
+
+    // 3) Crisp faction base ring + selection/leader halo
     if (item.drawH < 24 && !selected && !hover) {
       const p = world.ground(x, z);
-      this._ellipse(ctx, p.sx, p.sy, radius * item.scale);
-      ctx.fillStyle = 'rgba(5,5,8,.56)';
-      ctx.fill();
-      if (!fallen) {
-        ctx.strokeStyle = leader ? '#f6cf78' : this._ringColors[u.side] || item.primary;
-        ctx.lineWidth = leader ? 1.3 : .88;
-        ctx.stroke();
-      }
+      this._ellipse(ctx, p.sx, p.sy, radius * item.scale * 0.92);
+      ctx.strokeStyle = fleeing ? '#b1a690' : leader ? '#dcbc7a' : this._ringColors[u.side] || item.primary;
+      ctx.lineWidth = leader ? 1.3 : .88;
+      ctx.stroke();
       ctx.globalAlpha = 1;
       return;
     }
-    world.groundPath(ctx, x - .34, z + .39, radius * 1.08, 12);
-    ctx.fillStyle = u.ethereal ? 'rgba(17,27,38,.24)' : 'rgba(6,5,8,.49)';
-    ctx.fill();
-    if (!fallen) {
-      world.groundPath(ctx, x, z, radius);
-      ctx.strokeStyle = 'rgba(9,8,10,.72)';
-      ctx.lineWidth = leader ? 2.65 : 1.85;
+    world.groundPath(ctx, x, z, radius);
+    ctx.strokeStyle = 'rgba(9,8,10,.62)';
+    ctx.lineWidth = leader ? 2.5 : 1.75;
+    ctx.stroke();
+    ctx.strokeStyle = fleeing ? '#afa48cd9' : u.unconscious ? '#777779' : this._ringColors[u.side] || item.primary;
+    ctx.lineWidth = leader ? 1.55 : .91;
+    ctx.stroke();
+    if (selected || hover || (!fleeing && !u.unconscious && (leader || u.blessed))) {
+      world.groundPath(ctx, x, z, radius + (selected || hover ? 1.16 : .48), 28);
+      ctx.strokeStyle = selected ? '#ffe082' : hover ? '#fff2ce' : 'rgba(250,204,115,.76)';
+      ctx.lineWidth = selected ? 2.4 : hover ? 1.55 : .9;
       ctx.stroke();
-      ctx.strokeStyle = this._ringColors[u.side] || item.primary;
-      ctx.lineWidth = leader ? 1.55 : .91;
-      ctx.stroke();
-      if (leader || u.blessed || selected || hover) {
-        world.groundPath(ctx, x, z, radius + (selected || hover ? 1.16 : .48), 28);
-        ctx.strokeStyle = selected ? '#ffe082' : hover ? '#fff2ce' : 'rgba(250,204,115,.76)';
-        ctx.lineWidth = selected ? 2.4 : hover ? 1.55 : .9;
-        ctx.stroke();
-      }
     }
     ctx.globalAlpha = 1;
   }
@@ -1081,22 +1950,47 @@ export class BattleRenderer {
     const h = baseH * (item.breathe || 1);
     const top = y - h * SPRITE_BASELINE;
     ctx.globalAlpha = item.visibility;
-    if (u?.ethereal && !item.fallen) ctx.globalAlpha *= .76 + Math.sin(this._animTime * 4 + (u.animSeed || 0)) * .08;
-    if (u?.unconscious) ctx.globalAlpha *= .65;
-    ctx.drawImage(sprite, x - w / 2, top, w, h);
+    if (u?.ethereal) ctx.globalAlpha *= .76 + Math.sin(this._animTime * 4 + (u.animSeed || 0)) * .08;
+    if (item.stepRoll) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(item.stepRoll);
+      ctx.drawImage(sprite, -w / 2, -h * SPRITE_BASELINE, w, h);
+      ctx.restore();
+    } else {
+      ctx.drawImage(sprite, x - w / 2, top, w, h);
+    }
+    const flash = item.hitFlash || 0;
+    if (flash > 0.04) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      glow(ctx, x, top + h * .5, h * (item.heavyHit ? .36 : .22),
+        item.heavyHit ? '#b82024' : '#e5ad73', flash * (item.heavyHit ? .52 : .26) * item.visibility);
+      ctx.restore();
+    }
     ctx.globalAlpha = 1;
-    if (!u || item.fallen || hasFled(u)) return;
+    if (!u || item.fallen) return;
     const leader = u.isCommander || u.isPretender;
-    if (h < (leader ? 12 : 26) && u.id !== this.hoveredUnitId && u.id !== this.selectedUnitId) return;
-    const hp = Math.max(1, u.maxHp || 1), health = clamp((u.hp ?? hp) / hp, 0, 1);
-    if (health >= .995 && !leader && !u.routing && !u.routed &&
-        u.id !== this.hoveredUnitId && u.id !== this.selectedUnitId) return;
+    const focused = u.id === this.hoveredUnitId || u.id === this.selectedUnitId;
+    const routing = item.condition === 'Fleeing';
+    if (routing && (h >= 5 || focused || leader)) drawPennant(ctx, item, top);
+    if (hasFled(u)) return;
+    const incapacitated = u.unconscious || item.condition === 'Stunned' || item.condition === 'Webbed';
+    if (incapacitated && (focused || h >= 28)) {
+      drawIncapacity(ctx, x, top - (focused || leader ? 15 : 5), item.condition, clamp(h / 60, .75, 1.15));
+    }
+    if (!focused && h < (leader ? 14 : 36)) return;
+    const maxHp = Math.max(1, u.maxHp || 1);
+    const liveHp = item.displayHp ?? u.hp ?? maxHp;
+    const trailHp = item.trailHp ?? liveHp;
+    const health = clamp(liveHp / maxHp, 0, 1);
+    const trailHealth = clamp(trailHp / maxHp, health, 1);
+    if (!focused && !leader && (routing || incapacitated || trailHealth - health < .01)) return;
     const bodyW = item.bodyW || w;
     const barW = Math.round(clamp(bodyW * (u.isPretender ? .56 : .46), leader ? 15 : 9, 48));
-    const barH = leader ? 3 : 2, bx = Math.round(x - barW / 2), by = Math.round(top - 4);
-    const routing = u.routing || u.routed;
-    if (leader || routing) {
-      const s = clamp(h / 42, .58, 1.5), pole = x - item.facing * Math.max(bodyW * .28, barW * .5 + 3);
+    const barH = leader ? 3 : 2, bx = Math.round(x - barW / 2), by = Math.round(top - 4 - flash * 1.8);
+    if (leader && !routing) {
+      const s = clamp(h / 64, .58, 1.24), pole = x - item.facing * Math.max(bodyW * .28, barW * .5 + 3);
       const tip = top - s * (u.isPretender ? 18 : 12);
       ctx.strokeStyle = '#c8b482';
       ctx.lineWidth = 1.25;
@@ -1104,8 +1998,8 @@ export class BattleRenderer {
       ctx.moveTo(pole, top + 12 * s);
       ctx.lineTo(pole, tip);
       ctx.stroke();
-      ctx.fillStyle = routing ? '#fbf6eb' : primary;
-      ctx.strokeStyle = routing ? '#33251d' : secondary;
+      ctx.fillStyle = primary;
+      ctx.strokeStyle = secondary;
       ctx.lineWidth = .9;
       ctx.beginPath();
       ctx.moveTo(pole, tip);
@@ -1115,11 +2009,21 @@ export class BattleRenderer {
       ctx.fill();
       ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(8,7,10,.85)';
+    ctx.fillStyle = 'rgba(8,7,10,.88)';
     ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-    ctx.fillStyle = health > .55 ? (u.side === 'attacker' ? '#64b86a' : '#d4624c') : health > .28 ? '#e2a83c' : '#e04038';
-    ctx.fillRect(bx, by, Math.max(1, Math.round(barW * health)), barH);
-    if (leader) {
+    if (trailHealth > health + 0.004) {
+      ctx.fillStyle = flash > .2 ? '#fff4d4' : '#f2c16b';
+      ctx.fillRect(bx, by, Math.max(1, Math.round(barW * trailHealth)), barH);
+    }
+    if (health > 0) {
+      ctx.fillStyle = health > .55 ? (u.side === 'attacker' ? '#89ae78' : '#c97159') : health > .28 ? '#d8a752' : '#c94d3e';
+      ctx.fillRect(bx, by, Math.max(1, Math.round(barW * health)), barH);
+    }
+    if (flash > .12) {
+      ctx.strokeStyle = rgba('#fff2cc', flash * .9);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
+    } else if (leader) {
       ctx.strokeStyle = 'rgba(232,194,96,.72)';
       ctx.lineWidth = .8;
       ctx.strokeRect(bx - 1, by - 1, barW + 2, barH + 2);
@@ -1132,6 +2036,7 @@ export class BattleRenderer {
     ctx.globalCompositeOperation = 'lighter';
     for (const [idx, e] of effects.entries()) {
       const t = effectTime(e, idx, progress);
+      if (t <= 0) continue;
       const { x2: x, y2: z, color } = e;
       if (e.type === 'summon') {
         const pulse = Math.sin(t * Math.PI), r = (3.9 + 1.25 * pulse) * fs;
@@ -1146,7 +2051,27 @@ export class BattleRenderer {
         this.battle3d.groundPath(ctx, x, z, r * .76, 32);
         ctx.lineWidth = .85;
         ctx.stroke();
-      } else if (e.type === 'spell' && t > .36 && !['A', 'D', 'S', 'B'].includes(e.path)) {
+      } else if (isHeavyProjectile(e)) {
+        const ft = isBeamSpell(e) ? .26 : flightTimeFor(e);
+        if (t >= ft) {
+          const k = clamp((t - ft) / Math.max(.2, 1 - ft), 0, 1);
+          const blast = clamp(4.6 + Math.max(1, e.aoe || 1) * 3.1, 5.5, 16) * fs;
+          const r = (1.6 + easeOut(k) * blast);
+          const isAether = e.proj === 'aether_cannon';
+          const waveColor = isAether ? '#7ce0ff' : e.type === 'spell' ? color : '#ffb15a';
+          // Primary glowing blast shockwave
+          this.battle3d.groundPath(ctx, x, z, r, 36);
+          ctx.strokeStyle = rgba(waveColor, .9 * (1 - k));
+          ctx.lineWidth = 3.2 - k * 1.8;
+          ctx.stroke();
+          // Secondary ground concussion dust ring
+          const r2 = 1.1 + easeOut(clamp(k * 1.18, 0, 1)) * blast * 1.26;
+          this.battle3d.groundPath(ctx, x, z, r2, 32);
+          ctx.strokeStyle = rgba(isAether ? '#b8f0ff' : '#d6b68a', .48 * (1 - k));
+          ctx.lineWidth = 1.8 - k * 0.9;
+          ctx.stroke();
+        }
+      } else if (e.type === 'spell' && t > .36 && !isBeamSpell(e)) {
         const k = clamp((t - .36) / .62, 0, 1);
         const r = (1.8 + easeOut(k) * clamp(3.7 + e.aoe * 2.8, 4, 15)) * fs;
         this.battle3d.groundPath(ctx, x, z, r, 36);
@@ -1158,118 +2083,500 @@ export class BattleRenderer {
     ctx.restore();
   }
 
+  _targetOf(e) {
+    return this._sourcesById.get(e.unitId) || this._sources.get(positionKey(e.x2, e.y2));
+  }
+
   _trajectory(e) {
     const world = this.battle3d;
-    // Replay unit coordinates are rounded to 2 decimals; effect coordinates are not.
-    const lookup = (x, z) => this._sources.get(`${Math.round(x * 100) / 100},${Math.round(z * 100) / 100}`);
-    const source = lookup(e.x1, e.y1), target = lookup(e.x2, e.y2);
+    const source = this._sourcesById.get(e.shooterId) || this._sources.get(positionKey(e.x1, e.y1));
+    const target = this._targetOf(e);
     const x = source?.x ?? e.x1, z = source?.z ?? e.y1;
     const x2 = target?.x ?? e.x2, z2 = target?.z ?? e.y2;
     let y = (source?.y ?? this.getTerrainHeight(x, z)) + (source?.height ?? this._unitHeight) * .58;
     const y2 = (target?.y ?? this.getTerrainHeight(x2, z2)) + (target?.height ?? this._unitHeight) * .43;
     const d = Math.hypot(x2 - x, z2 - z);
-    const stone = e.type === 'stone' || (e.type === 'arrow' && (source?.role === 'siege' || e.aoe > 0));
-    const bolt = e.type === 'bolt';
-    const lightning = e.type === 'spell' && e.path === 'A';
-    const beam = e.type === 'spell' && ['D', 'S', 'B'].includes(e.path);
-    const peak = beam ? 0 : clamp(d * (lightning || bolt ? .08 : stone ? .34 : .22), 1.2, 30);
+    const proj = e.proj || (e.type === 'stone' || (e.type === 'arrow' && (source?.role === 'siege' || e.aoe > 0)) ? 'boulder' : e.type);
+    const stone = e.type === 'stone' || proj === 'cannonball' || proj === 'mortar' || proj === 'boulder';
+    const bolt = e.type === 'bolt' || proj === 'bolt' || proj === 'bullet';
+    const beam = isBeamSpell(e);
+    const lightning = beam && e.path === 'A';
+    const arcMult = proj === 'bullet' ? .035
+      : proj === 'aether_cannon' ? .085
+      : proj === 'mortar' ? .44
+      : proj === 'boulder' ? .38
+      : proj === 'cannonball' ? .21
+      : (lightning || bolt) ? .10
+      : stone ? .34 : .22;
+    const peak = beam ? 0 : clamp(d * arcMult, proj === 'bullet' ? .4 : 1.2, proj === 'mortar' || proj === 'boulder' ? 38 : 28);
     let ox = 0, oz = 0;
-    if (lightning && d < 1) y += 29;
-    else if (source && e.type === 'spell') {
-      // A camera-facing sprite's casting hand lies in its right/up billboard plane.
-      const dx = source.facing * source.height * CAST_FOCUS.x, dy = source.height * CAST_FOCUS.y;
-      ox = world.right[0] * dx + world.up[0] * dy;
-      oz = world.right[2] * dx + world.up[2] * dy;
-      y = source.y + world.up[1] * dy;
+    if (lightning && d < 1) {
+      y += 29;
+    } else if (source && (e.type === 'spell' || e.type === 'arrow' || e.type === 'bolt' || e.type === 'stone')) {
+      const focus = e.type === 'spell' && !e.proj ? null : SHOT_FOCUS[source.archetype];
+      if (focus) {
+        const dx = source.facing * source.height * (focus[0] - .5) * .95;
+        const dy = source.height * (1 - focus[1]) * .88;
+        ox = world.right[0] * dx + world.up[0] * dy;
+        oz = world.right[2] * dx + world.up[2] * dy;
+        y = source.y + Math.max(source.height * .26, world.up[1] * dy);
+      } else if (e.type === 'spell') {
+        // A camera-facing sprite's casting hand lies in its right/up billboard plane.
+        const dx = source.facing * source.height * CAST_FOCUS.x, dy = source.height * CAST_FOCUS.y;
+        ox = world.right[0] * dx + world.up[0] * dy;
+        oz = world.right[2] * dx + world.up[2] * dy;
+        y = source.y + world.up[1] * dy;
+      }
     }
     const at = (u, side = 0, rise = 0) => this.project(
       mix(x + ox, x2, u) + side * (z2 - z) / Math.max(1, d),
       mix(y, y2, u) + peak * 4 * u * (1 - u) + rise,
       mix(z + oz, z2, u) - side * (x2 - x) / Math.max(1, d));
-    return { at, beam, stone, lightning, d };
+    return { at, beam, stone, lightning, d, proj, x1: x + ox, y1: y, z1: z + oz, x2, y2, z2 };
+  }
+
+  _drawMuzzleFlash(ctx, e, idx, path, t) {
+    const proj = path.proj;
+    const isCannon = proj === 'cannonball' || proj === 'mortar';
+    const isMusket = proj === 'bullet';
+    const isAether = proj === 'aether_cannon';
+    const isTreb = proj === 'boulder';
+    if (!isCannon && !isMusket && !isAether && !isTreb) return;
+    const dur = isCannon ? .44 : isAether ? .30 : isMusket ? .26 : .24;
+    if (t <= 0 || t >= dur) return;
+    const p0 = path.at(0);
+    if (!p0.visible || p0.depth < 2 || !this._inView(p0, 36 * p0.scale, 36 * p0.scale)) return;
+    const p1 = path.at(.08);
+    const s = p0.scale;
+    const k = clamp(t / dur, 0, 1);
+    const rand = random(this.battleSeed + this.roundIdx * 73 + idx * 29 + 7);
+    const dirAngle = p1.visible ? Math.atan2(p1.sy - p0.sy, p1.sx - p0.sx) : 0;
+
+    if (isCannon || isMusket || isAether) {
+      // Bright directional barrel flash early in discharge.
+      const flashK = clamp(1 - k / (isCannon ? .36 : .48), 0, 1);
+      if (flashK > 0.02) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const flashR = (isCannon ? 4.4 : isAether ? 3.2 : 2.1) * s * (.5 + .7 * flashK);
+        glow(ctx, p0.sx, p0.sy, flashR, isAether ? '#7ce0ff' : '#ff9838', flashK * .95);
+        ctx.translate(p0.sx, p0.sy);
+        ctx.rotate(dirAngle);
+        const coneLen = (isCannon ? 5.6 : isAether ? 4.2 : 2.9) * s * flashK;
+        const coneW = (isCannon ? 2.1 : 1.1) * s * flashK;
+        const cg = ctx.createLinearGradient(0, 0, coneLen, 0);
+        cg.addColorStop(0, rgba('#fffdf0', flashK * .95));
+        cg.addColorStop(.45, rgba(isAether ? '#6ed8ff' : '#ff8e2b', flashK * .72));
+        cg.addColorStop(1, rgba(isAether ? '#3588ff' : '#ff4d1a', 0));
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.moveTo(0, -coneW * .35);
+        ctx.lineTo(coneLen, 0);
+        ctx.lineTo(0, coneW * .35);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Billowing black-powder / launch smoke puffs drifting upward from the muzzle.
+    const puffCount = isCannon ? 6 : isMusket ? 3 : 2;
+    ctx.save();
+    for (let i = 0; i < puffCount; i++) {
+      const spread = (i / Math.max(1, puffCount - 1) - .5) * (isCannon ? 1.05 : .7) + (rand() - .5) * .35;
+      const reach = (.6 + rand() * (isCannon ? 4.2 : 2.0)) * easeOut(k) * s;
+      const rise = (0.4 + rand() * (isCannon ? 2.8 : 1.4)) * k * s;
+      const px = p0.sx + Math.cos(dirAngle + spread) * reach;
+      const py = p0.sy + Math.sin(dirAngle + spread) * reach - rise;
+      const pr = ((isCannon ? 1.2 : .65) + k * (isCannon ? 2.6 : 1.15) * (.7 + rand() * .6)) * s;
+      const alpha = (1 - k) * (isCannon ? .46 : isTreb ? .28 : .32);
+      const col = isAether ? '#9adfff' : (k < .22 && isCannon ? '#d9b589' : '#c6beb3');
+      const sg = ctx.createRadialGradient(px, py, 0, px, py, pr);
+      sg.addColorStop(0, rgba(col, alpha));
+      sg.addColorStop(.55, rgba(isAether ? '#569ec2' : '#78726a', alpha * .55));
+      sg.addColorStop(1, rgba('#504c47', 0));
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.arc(px, py, pr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   _drawMissile(ctx, e, path, t, spell) {
-    const { at, stone, d } = path;
-    const flight = clamp(t / (spell ? .48 : .72), 0, 1);
+    const { at, stone, d, proj } = path;
+    const ft = flightTimeFor(e);
+    const flight = clamp(t / ft, 0, 1);
     if (flight >= 1) return;
     const head = at(flight);
     if (!head.visible || head.depth < 2) return;
-    const s = head.scale, trail = Math.min(flight, spell ? .2 : .28);
+    const s = head.scale;
+    const isCannon = proj === 'cannonball';
+    const isMortar = proj === 'mortar';
+    const isBoulder = proj === 'boulder';
+    const isBullet = proj === 'bullet';
+    const isAether = proj === 'aether_cannon';
+    const isJavelin = proj === 'javelin';
+    const isDart = proj === 'dart';
+    const isCrossbow = proj === 'bolt';
+
+    const trail = Math.min(flight, isCannon || isMortar || isBoulder ? .34 : isBullet ? .22 : spell ? .24 : .28);
     const start = at(flight - trail);
     if (start.visible) {
-      const g = ctx.createLinearGradient(start.sx, start.sy, head.sx, head.sy);
-      g.addColorStop(0, rgba(e.color, 0));
-      g.addColorStop(1, rgba(e.color, spell ? .84 : .55));
-      ctx.strokeStyle = g;
-      ctx.lineWidth = Math.max(.8, (spell ? 1.1 : .19) * s);
-      ctx.beginPath();
-      for (let i = 0; i <= 8; i++) {
-        const p = at(flight - trail * (1 - i / 8));
-        if (p.visible) ctx.lineTo(p.sx, p.sy);
+      if (isCannon || isMortar || isBoulder) {
+        // Thick powder smoke ribbon + fiery inner streak for artillery rounds.
+        ctx.save();
+        const sg = ctx.createLinearGradient(start.sx, start.sy, head.sx, head.sy);
+        sg.addColorStop(0, 'rgba(90,82,74,0)');
+        sg.addColorStop(.55, 'rgba(130,118,104,.46)');
+        sg.addColorStop(1, rgba(isMortar ? '#ff8b38' : '#d8c5a8', .74));
+        ctx.strokeStyle = sg;
+        ctx.lineWidth = Math.max(1.8, (isBoulder ? 1.05 : .82) * s);
+        ctx.beginPath();
+        for (let i = 0; i <= 10; i++) {
+          const p = at(flight - trail * (1 - i / 10));
+          if (p.visible) ctx.lineTo(p.sx, p.sy);
+        }
+        ctx.stroke();
+
+        const fg = ctx.createLinearGradient(start.sx, start.sy, head.sx, head.sy);
+        fg.addColorStop(0, rgba(e.color, 0));
+        fg.addColorStop(1, rgba(isMortar ? '#ffae42' : '#ff8a34', .88));
+        ctx.strokeStyle = fg;
+        ctx.lineWidth = Math.max(1.0, .36 * s);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        const g = ctx.createLinearGradient(start.sx, start.sy, head.sx, head.sy);
+        g.addColorStop(0, rgba(e.color, 0));
+        g.addColorStop(1, rgba(e.color, isBullet || isAether ? .92 : spell ? .84 : .58));
+        ctx.strokeStyle = g;
+        ctx.lineWidth = Math.max(.85, (isAether ? 1.15 : spell ? 1.0 : isBullet ? .36 : isJavelin ? .26 : .19) * s);
+        ctx.beginPath();
+        for (let i = 0; i <= 8; i++) {
+          const p = at(flight - trail * (1 - i / 8));
+          if (p.visible) ctx.lineTo(p.sx, p.sy);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
     }
-    if (spell) {
+
+    if (isAether) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      glow(ctx, head.sx, head.sy, 3.8 * s, '#6ad8ff', .98);
+      ctx.fillStyle = '#f2fcff';
+      ctx.beginPath();
+      ctx.arc(head.sx, head.sy, Math.max(1.4, .58 * s), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    } else if (spell) {
       glow(ctx, head.sx, head.sy, 3.4 * s, e.color, .99);
-    } else if (stone) {
-      const r = .73 * s;
+    } else if (isCannon) {
+      const r = Math.max(2.1, .86 * s);
+      // Warm glow behind heated iron cannonball
+      glow(ctx, head.sx, head.sy, r * 2.5, '#ff8e30', .58);
+      const g = ctx.createRadialGradient(head.sx - r * .28, head.sy - r * .32, 0, head.sx, head.sy, r);
+      g.addColorStop(0, '#a8b0bc');
+      g.addColorStop(.32, '#4a4e57');
+      g.addColorStop(.78, '#1d1e23');
+      g.addColorStop(1, '#0d0e11');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(head.sx, head.sy, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,196,120,.45)';
+      ctx.lineWidth = Math.max(.7, .12 * s);
+      ctx.stroke();
+    } else if (isMortar) {
+      const r = Math.max(2.2, .94 * s);
+      glow(ctx, head.sx, head.sy, r * 3.1, '#ff6e24', .78);
+      const g = ctx.createRadialGradient(head.sx - r * .22, head.sy - r * .28, 0, head.sx, head.sy, r);
+      g.addColorStop(0, '#ffe394');
+      g.addColorStop(.38, '#b56e2c');
+      g.addColorStop(.78, '#382a24');
+      g.addColorStop(1, '#1a1412');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(head.sx, head.sy, r, 0, Math.PI * 2);
+      ctx.fill();
+      // Blazing mortar fuse spark
+      const sparkX = head.sx + Math.cos(t * 24) * r * .75;
+      const sparkY = head.sy + Math.sin(t * 24) * r * .75;
+      glow(ctx, sparkX, sparkY, r * 1.6, '#ffcf5c', .92);
+    } else if (isBoulder || stone) {
+      const r = Math.max(2.3, 1.05 * s);
+      glow(ctx, head.sx, head.sy, r * 2.8, '#ff7e28', .72);
       const g = ctx.createRadialGradient(head.sx + r * .31, head.sy - r * .5, 0, head.sx, head.sy, r);
-      g.addColorStop(0, '#bda47b');
-      g.addColorStop(.36, '#74614d');
-      g.addColorStop(.8, '#373333');
-      g.addColorStop(1, '#201f23');
+      g.addColorStop(0, '#d8b482');
+      g.addColorStop(.38, '#7a634b');
+      g.addColorStop(.82, '#362e29');
+      g.addColorStop(1, '#1d1918');
       ctx.fillStyle = g;
       ctx.beginPath();
       for (let i = 0; i < 9; i++) {
-        const a = i * Math.PI * 2 / 9 + t * 6, d = r * (i % 3 ? 1 : .85);
-        ctx.lineTo(head.sx + Math.cos(a) * d, head.sy + Math.sin(a) * d);
+        const a = i * Math.PI * 2 / 9 + t * 7.5, rad = r * (i % 3 ? 1 : .82);
+        ctx.lineTo(head.sx + Math.cos(a) * rad, head.sy + Math.sin(a) * rad);
       }
+      ctx.closePath();
       ctx.fill();
+    } else if (isBullet) {
+      const tail = at(flight - Math.min(.18, 3.6 / Math.max(1, d)));
+      if (!tail.visible) return;
+      const a = Math.atan2(head.sy - tail.sy, head.sx - tail.sx);
+      const len = Math.max(4.5, Math.hypot(head.sx - tail.sx, head.sy - tail.sy));
+      ctx.save();
+      ctx.translate(head.sx, head.sy);
+      ctx.rotate(a);
+      const bg = ctx.createLinearGradient(-len, 0, 0, 0);
+      bg.addColorStop(0, 'rgba(255,212,130,0)');
+      bg.addColorStop(.65, 'rgba(255,218,136,.86)');
+      bg.addColorStop(1, '#fffdf2');
+      ctx.strokeStyle = bg;
+      ctx.lineWidth = Math.max(1.3, .28 * s);
+      ctx.beginPath();
+      ctx.moveTo(-len, 0);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#fff9df';
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(1.1, .28 * s), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
     } else {
-      const tail = at(flight - Math.min(.25, 2.85 / Math.max(1, d)));
+      const shaftWorld = isJavelin ? 4.4 : isCrossbow ? 2.1 : isDart ? 1.8 : 2.85;
+      const tail = at(flight - Math.min(.28, shaftWorld / Math.max(1, d)));
       if (!tail.visible) return;
       const a = Math.atan2(head.sy - tail.sy, head.sx - tail.sx);
       ctx.save();
       ctx.translate(head.sx, head.sy);
       ctx.rotate(a);
-      const len = Math.hypot(head.sx - tail.sx, head.sy - tail.sy);
-      ctx.strokeStyle = '#dabb87';
-      ctx.lineWidth = Math.max(.85, .16 * s);
+      const len = Math.max(3.5, Math.hypot(head.sx - tail.sx, head.sy - tail.sy));
+      ctx.strokeStyle = isDart ? e.color : isJavelin ? '#b69564' : '#dabb87';
+      ctx.lineWidth = Math.max(.9, (isJavelin ? .26 : isCrossbow ? .22 : .16) * s);
       ctx.beginPath();
       ctx.moveTo(-len, 0);
       ctx.lineTo(0, 0);
       ctx.stroke();
-      ctx.fillStyle = '#f1f4f5';
+      ctx.fillStyle = isDart ? e.color : '#f1f4f5';
+      const tipL = (isJavelin ? .82 : isCrossbow ? .58 : .48) * s;
+      const tipW = (isJavelin ? .36 : .25) * s;
       ctx.beginPath();
-      ctx.moveTo(.48 * s, 0);
-      ctx.lineTo(-.37 * s, -.25 * s);
-      ctx.lineTo(-.37 * s, .25 * s);
+      ctx.moveTo(tipL, 0);
+      ctx.lineTo(-tipL * .75, -tipW);
+      ctx.lineTo(-tipL * .75, tipW);
+      ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = '#f2eade';
-      ctx.beginPath();
-      ctx.moveTo(-len - .42 * s, -.26 * s);
-      ctx.lineTo(-len, 0);
-      ctx.lineTo(-len - .42 * s, .26 * s);
-      ctx.stroke();
+      if (!isJavelin) {
+        ctx.strokeStyle = isCrossbow ? '#c7b89c' : '#f2eade';
+        ctx.beginPath();
+        ctx.moveTo(-len - .42 * s, -.26 * s);
+        ctx.lineTo(-len, 0);
+        ctx.lineTo(-len - .42 * s, .26 * s);
+        ctx.stroke();
+      }
       ctx.restore();
     }
+  }
+
+  _drawHeavyImpact(ctx, e, idx, path, t, ft) {
+    if (t < ft) return;
+    const k = clamp((t - ft) / Math.max(.2, 1 - ft), 0, 1);
+    const ground = this.battle3d.ground(path.x2, path.z2);
+    if (!ground.visible || ground.depth < 2) return;
+    const s = ground.scale;
+    const blast = clamp(3.6 + Math.max(1, e.aoe || 1) * 2.2, 4.2, 11.5);
+    if (!this._inView(ground, blast * 6 * s, blast * 6 * s)) return;
+    const rand = random(this.battleSeed + this.roundIdx * 97 + idx * 43 + 19);
+    const isAether = e.proj === 'aether_cannon';
+    const isMortar = e.proj === 'mortar';
+    const fireColor = isAether ? '#74dcff' : isMortar ? '#ff7c24' : e.type === 'spell' ? e.color : '#ff9838';
+
+    // 1) Blinding core flash right on impact.
+    if (k < .38) {
+      const fk = clamp(1 - k / .38, 0, 1);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      glow(ctx, ground.sx, ground.sy - 1.2 * s, blast * (1.1 + easeOut(k) * 1.4) * s, fireColor, fk * .98);
+      glow(ctx, ground.sx, ground.sy - 1.2 * s, blast * .55 * s, '#fffbe6', fk * .95);
+      ctx.restore();
+    }
+
+    // 2) Rising dark smoke & fireball plume clouds in 3D world space.
+    const clouds = 6;
+    ctx.save();
+    for (let i = 0; i < clouds; i++) {
+      const ang = (i / clouds) * Math.PI * 2 + rand() * .9;
+      const spread = (.35 + rand() * .75) * blast * .52 * easeOut(k);
+      const lift = (1.1 + rand() * 1.3) * blast * (.22 + easeOut(k) * 1.15);
+      const cp = this.project(
+        path.x2 + Math.cos(ang) * spread,
+        this.getTerrainHeight(path.x2, path.z2) + lift,
+        path.z2 + Math.sin(ang) * spread,
+      );
+      if (!cp.visible || cp.depth < 2) continue;
+      const cr = ((.9 + rand() * .9) + easeOut(k) * (1.5 + rand() * 1.1)) * cp.scale * (blast * .28);
+      const smokeA = (1 - k * k) * (k < .25 ? k / .25 : 1) * .54;
+      const sg = ctx.createRadialGradient(cp.sx, cp.sy, 0, cp.sx, cp.sy, cr);
+      if (k < .42) {
+        const heat = 1 - k / .42;
+        sg.addColorStop(0, rgba(isAether ? '#c8f6ff' : '#ffd27a', smokeA * heat * 1.3));
+        sg.addColorStop(.42, rgba(fireColor, smokeA * (.5 + .5 * heat)));
+        sg.addColorStop(.78, rgba(isAether ? '#355c78' : '#3a3029', smokeA * .75));
+        sg.addColorStop(1, rgba('#1f1a17', 0));
+      } else {
+        sg.addColorStop(0, rgba(isAether ? '#66a9cc' : '#4a423b', smokeA * .82));
+        sg.addColorStop(.55, rgba(isAether ? '#2e4e66' : '#2d2824', smokeA * .52));
+        sg.addColorStop(1, rgba('#1c1917', 0));
+      }
+      ctx.fillStyle = sg;
+      ctx.beginPath();
+      ctx.arc(cp.sx, cp.sy, cr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 3) Ballistic dirt clods, stone chunks & glowing embers arcing outward in 3D.
+    const shards = 12;
+    const baseY = this.getTerrainHeight(path.x2, path.z2);
+    ctx.save();
+    for (let i = 0; i < shards; i++) {
+      const ang = (i / shards) * Math.PI * 2 + (rand() - .5) * .5;
+      const dist = (.55 + rand() * 1.15) * blast * 1.15;
+      const peakH = (.85 + rand() * 1.25) * blast * .95;
+      const pk = clamp(k * (1.1 + rand() * .35), 0, 1);
+      const wx = path.x2 + Math.cos(ang) * dist * pk;
+      const wz = path.z2 + Math.sin(ang) * dist * pk;
+      const wy = baseY + Math.max(0, 4 * peakH * pk * (1 - pk));
+      const dp = this.project(wx, wy, wz);
+      if (!dp.visible || dp.depth < 2) continue;
+      const isEmber = i % 2 === 0;
+      const fade = (1 - pk) * (isEmber ? .95 : .82);
+      const pr = Math.max(1.1, (isEmber ? .28 : .42) * dp.scale * (1 - pk * .35));
+      if (isEmber) {
+        ctx.fillStyle = rgba(isAether ? '#a6eeff' : '#ffba52', fade);
+        ctx.beginPath();
+        ctx.arc(dp.sx, dp.sy, pr * 1.25, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = rgba(isAether ? '#4e738c' : '#4a3a2a', fade);
+        ctx.fillRect(dp.sx - pr, dp.sy - pr, pr * 2, pr * 1.7);
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawImpact(ctx, e, shot, progress) {
+    const deflect = e.type === 'shield' || e.type === 'repel', heal = e.type === 'heal';
+    const k = (progress - e.at) / (deflect ? .17 : heal ? .51 : e.heavy ? .23 : .16);
+    if (k < 0 || k >= 1 || e.type === 'hit' && !e.dmg) return;
+    const target = this._targetOf(e);
+    const p = target ? this.project(target.x, target.y, target.z) : this.battle3d.ground(e.x2, e.y2);
+    const h = (target?.height || this._unitHeight) * p.scale;
+    if (p.depth < 2 || !this._inView(p, h * 1.6, h * 1.6)) return;
+    let x = p.sx, y = p.sy - h * .47;
+    const from = shot || e;
+    const dx = (e.x2 - from.x1) * this.battle3d.right[0] + (e.y2 - from.y1) * this.battle3d.right[2];
+    const dir = Math.sign(dx) || -(target?.facing || 1);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    if (deflect) {
+      if (e.type === 'repel') {
+        // Repel is logged from spear bearer to attacker, not as a shield hit.
+        const guard = this._sources.get(positionKey(e.x1, e.y1));
+        const q = guard ? this.project(guard.x, guard.y, guard.z) : this.battle3d.ground(e.x1, e.y1);
+        if (q.visible) {
+          x = mix(q.sx, x, .56);
+          y = mix(q.sy - (guard?.height || this._unitHeight) * q.scale * .51, y, .56);
+        }
+      } else x -= dir * h * .16;
+      const r = clamp(h * .14, 3, 16);
+      ctx.translate(x, y);
+      ctx.scale(dir, 1);
+      ctx.rotate(-.46 + .37 * k);
+      ctx.globalAlpha = 1 - k * k;
+      glow(ctx, 0, 0, r * 1.5, '#c99245', .6 * (1 - k));
+      ctx.fillStyle = '#e4e9e6';
+      ctx.beginPath();
+      ctx.moveTo(r * .36, -r);
+      ctx.quadraticCurveTo(-r * .64, 0, r * .32, r);
+      ctx.quadraticCurveTo(-r * .2, 0, r * .36, -r);
+      ctx.fill();
+      ctx.lineWidth = clamp(r * .13, .8, 1.65);
+      ctx.strokeStyle = '#f7c878';
+      ctx.beginPath();
+      for (let i = 0; i < 3; i++) {
+        const a = i * 1.14 + 1.95, dist = r * (1 + k * .80 - i * .13);
+        const u = Math.cos(a) * dist, v = Math.sin(a) * dist;
+        ctx.moveTo(u * k, v * k);
+        ctx.lineTo(u, v);
+      }
+      ctx.stroke();
+    } else if (heal) {
+      const r = clamp(h * .24, 3, 32);
+      ctx.globalAlpha = Math.sin(Math.PI * k);
+      glow(ctx, x, y, 1.45 * r, '#379666', .28);
+      ctx.fillStyle = '#8edeac';
+      for (let i = 0; i < 4; i++) {
+        const sx = x + Math.cos(i * 2.4 + k) * r, sy = y + (1.1 - k * 2.7 - i * .28) * r;
+        ctx.fillRect(sx, sy, 1.25, Math.max(1.8, r * .21));
+      }
+    } else {
+      const heavy = e.heavy, r = clamp(h * (heavy ? .24 : .13), 2.8, heavy ? 29 : 14);
+      ctx.translate(x, y);
+      ctx.scale(dir, 1);
+      ctx.globalAlpha = 1 - k;
+      glow(ctx, 0, 0, r * 1.25, heavy ? '#d3211d' : e.color, (1 - k) * (heavy ? .67 : .36));
+      if (heavy) {
+        ctx.fillStyle = '#c82c21';
+        ctx.beginPath();
+        ctx.moveTo(-r * (1 - k), -r * (1 - k));
+        ctx.quadraticCurveTo(.23 * r, -.19 * r, r, .87 * r);
+        ctx.quadraticCurveTo(-.04 * r, .24 * r, -r * (1 - k), -r * (1 - k));
+        ctx.fill();
+      }
+      ctx.lineWidth = clamp(r * .11, .8, 1.8);
+      ctx.strokeStyle = heavy ? '#e47c4d' : e.color;
+      ctx.beginPath();
+      for (let i = 0; i < (heavy ? 6 : 3); i++) {
+        const a = (i - 1) * (heavy ? .52 : 1.24) - .57;
+        const d = r * (.54 + k * 1.12) * (i % 2 ? 1.16 : .76);
+        const u = Math.cos(a) * d, v = Math.sin(a) * d;
+        ctx.moveTo(u * (.32 + k * .68), v * (.32 + k * .68));
+        ctx.lineTo(u, v);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   _drawAirEffects(ctx, effects, progress) {
     ctx.save();
     ctx.lineCap = 'round';
     effects.forEach((e, idx) => {
+      if (e.type === 'death' || e.type === 'rout' || e.lethal || e.contact) return;
+      if (e.type === 'shield' || e.type === 'repel' || e.type === 'hit' || e.type === 'heal') {
+        this._drawImpact(ctx, e, effects[e.impact], progress);
+        return;
+      }
       const t = effectTime(e, idx, progress);
+      const isMissile = e.type === 'arrow' || e.type === 'bolt' || e.type === 'stone';
+      const heavyProj = isHeavyProjectile(e);
       if (!t) return;
       const path = this._trajectory(e);
       const { at, lightning, beam } = path;
       ctx.globalCompositeOperation = 'source-over';
-      if (['arrow', 'bolt', 'stone'].includes(e.type)) this._drawMissile(ctx, e, path, t, false);
+      if (isMissile) {
+        this._drawMuzzleFlash(ctx, e, idx, path, t);
+        this._drawMissile(ctx, e, path, t, false);
+        if (heavyProj) this._drawHeavyImpact(ctx, e, idx, path, t, flightTimeFor(e));
+        return;
+      }
       const p = at(1);
       const x = p.sx, y = p.sy, s = p.scale;
       const impactVisible = p.depth > 2 && this._inView(p, 32 * s, 32 * s);
       if (e.type === 'spell') {
+        if (e.proj === 'aether_cannon') this._drawMuzzleFlash(ctx, e, idx, path, t);
         ctx.globalCompositeOperation = 'screen';
         if (lightning || beam) {
           const a = Math.sin(Math.PI * clamp(t / .75, 0, 1));
@@ -1293,6 +2600,11 @@ export class BattleRenderer {
           ctx.strokeStyle = rgba('#f8fcff', a * .85);
           ctx.stroke();
         } else this._drawMissile(ctx, e, path, t, true);
+        if (heavyProj) {
+          ctx.globalCompositeOperation = 'source-over';
+          this._drawHeavyImpact(ctx, e, idx, path, t, beam ? .26 : flightTimeFor(e));
+          return;
+        }
         if (!impactVisible) return;
         const k = clamp((t - .36) / .62, 0, 1);
         const r = clamp(4 + e.aoe * 2.8, 6, 17) * s;
@@ -1315,70 +2627,61 @@ export class BattleRenderer {
         ctx.stroke();
         ctx.lineCap = 'round';
       } else if (!impactVisible) return;
-      else if (e.type === 'slash' || e.type === 'shield' || e.type === 'repel') {
+      else if (e.type === 'slash') {
         if (t < .1 || t > .78) return;
         const k = (t - .1) / .68, from = at(0);
-        const a = e.type === 'slash' && from.visible ? Math.atan2(y - from.sy, x - from.sx) : 0;
+        const a = from.visible ? Math.atan2(y - from.sy, x - from.sx) : 0;
         ctx.globalCompositeOperation = 'lighter';
-        ctx.strokeStyle = rgba(e.type === 'slash' ? e.color : '#fff1ab', Math.sin(k * Math.PI) * .88);
-        ctx.lineWidth = Math.max(1.15, (.56 - .29 * k) * s);
+        ctx.strokeStyle = rgba(e.color, Math.sin(k * Math.PI) * .38);
+        ctx.lineWidth = clamp((.26 - .14 * k) * s, .8, 2.2);
         ctx.beginPath();
-        ctx.arc(x, y, (1.65 + k * 1.4) * s, a - 1 + k * .4, a + .8 + k * .4);
+        ctx.arc(x, y, (1.1 + k * .85) * s, a - 1 + k * .4, a + .8 + k * .4);
         ctx.stroke();
-      } else if (e.type === 'hit' || e.type === 'death' || e.type === 'heal') {
-        const heal = e.type === 'heal', death = e.type === 'death';
-        if (!heal && (t < .22 || t > .82)) return;
-        const k = heal ? t : (t - .22) / .6;
-        if (heal) ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = rgba(death ? '#ad2225' : e.color, .85 * (1 - k));
-        for (let i = 0; i < (death ? 7 : 5); i++) {
-          const a = i * 2.4 + .4;
-          const r = heal ? 2.2 : .75 + k * (death ? 4.5 : 2.8);
-          ctx.beginPath();
-          ctx.arc(x + Math.cos(a) * r * s, y + (heal ? -(k * 7 + i % 3) : Math.sin(a) * r) * s,
-            .26 * s, 0, 2 * Math.PI);
-          ctx.fill();
-        }
       }
     });
     ctx.restore();
   }
 
-  _drawCallouts(ctx, effects, t) {
-    const k = clamp((t - .16) / .82, 0, 1);
-    const alpha = Math.min(1, k / .18, (1 - k) / .38);
-    if (alpha <= .02) return;
+  _drawCallouts(ctx, effects, progress) {
     const items = [];
     for (const e of effects) {
-      const label = e.text || ({ rout: 'ROUT!', shield: 'SHIELD!', repel: 'REPEL!' })[e.type];
-      if (!label) continue;
-      const p = this.battle3d.ground(e.x2, e.y2);
-      const x = p.sx, y = p.sy - (this._unitHeight + 2 + k * 4) * p.scale;
-      if (!p.visible || x < -25 || x > this.width + 25 || y < 0 || y > this.height) continue;
-      const priority = /SOUL|KO|TERROR|ROUT/i.test(label) ? 3 : e.type === 'spell' || e.type === 'heal' ? 2 : 1;
-      const color = ({ rout: '#ffce5c', heal: '#7af098', shield: '#d4dde8', hit: '#ff7b64' })[e.type] || e.color;
-      items.push({ x, y, label, color, priority, count: 1, scale: p.scale });
+      const heal = e.type === 'heal';
+      if (!heal && (e.type !== 'hit' || !e.dmg || e.lethal)) continue;
+      const k = (progress - e.at) / .42;
+      if (!(k > 0 && k < 1)) continue;
+      const target = this._targetOf(e), u = target?.unit;
+      if (!u || isDead(u)) continue;
+      const focused = u.id === this.selectedUnitId || u.id === this.hoveredUnitId;
+      const notable = u.isCommander || u.isPretender || u.role === 'monster';
+      // A spell can report the sum over an entire area. Only attribute
+      // individual recovery to the unit; the area still gets its shimmer.
+      const amount = Math.round(heal ? e.heal : e.dmg);
+      if (heal && (!notable || amount < 6)) continue;
+      if (!heal && (focused ? amount < 4 : !notable || !e.heavy || amount < 10)) continue;
+      const p = this.project(target.x, target.y, target.z);
+      const h = target.height * p.scale;
+      const x = p.sx, y = p.sy - h * SPRITE_BASELINE - 14 - 9 * easeOut(k);
+      if (!p.visible || h < (focused ? 20 : 44) || x < 14 || x > this.width - 14 || y < 9 || y > this.height - 48) continue;
+      items.push({ x, y, label: `${heal ? '+' : '−'}${amount}`, color: heal ? '#a4d8ae' : '#e3a085',
+        priority: focused ? 2 : u.isCommander || u.isPretender ? 1 : 0, amount, alpha: Math.min(.94, k * 8, (1 - k) * 3) });
     }
-    items.sort((a, b) => b.priority - a.priority || a.y - b.y);
+    if (!items.length) return;
+    items.sort((a, b) => b.priority - a.priority || b.amount - a.amount);
     const visible = [];
-    for (const it of items) {
-      const group = visible.find(v => v.label === it.label && Math.abs(v.x - it.x) < 82 && Math.abs(v.y - it.y) < 58);
-      if (group) group.count++;
-      else if (visible.length < 16 && !visible.some(v => Math.abs(v.x - it.x) < 72 && Math.abs(v.y - it.y) < 22)) visible.push(it);
-    }
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.globalAlpha = alpha;
-    ctx.lineWidth = 2.8;
+    ctx.lineWidth = 2.5;
     ctx.strokeStyle = 'rgba(10,8,12,.9)';
-    for (const it of visible) {
-      const size = Math.round(clamp(it.scale * 1.7 + (it.priority === 3 ? 4 : 1), 9, 15));
-      ctx.font = `700 ${size}px "Cinzel", Georgia, serif`;
-      const label = it.count > 1 ? `${it.label} ×${it.count}` : it.label;
-      ctx.strokeText(label, it.x, it.y);
+    ctx.font = '600 12px Georgia,serif';
+    for (const it of items) {
+      if (visible.some(v => Math.abs(v.x - it.x) < 88 && Math.abs(v.y - it.y) < 42)) continue;
+      visible.push(it);
+      ctx.globalAlpha = it.alpha;
+      ctx.strokeText(it.label, it.x, it.y);
       ctx.fillStyle = it.color;
-      ctx.fillText(label, it.x, it.y);
+      ctx.fillText(it.label, it.x, it.y);
+      if (visible.length === 3) break;
     }
     ctx.restore();
   }
@@ -1419,66 +2722,102 @@ export class BattleRenderer {
   }
 
   _drawOverlays(ctx) {
-    const w = this.width, h = this.height, y = h - 37;
+    const w = this.width, h = this.height;
+    const isTouchUI = w < 680 || (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches);
+    const pillH = isTouchUI ? 32 : 27;
+    const y = h - pillH - 10;
     const terrain = TERRAIN_TYPES[this.terrainKey]?.name || this.terrainKey.replace(/^./, c => c.toUpperCase());
     const spire = SPIRE_TYPES[this.replay.spire]?.name;
     const location = spire ? `${terrain} · ${spire}` : terrain;
-    const hint = `${location}  ·  Drag pan  ·  Right-drag / Q·E / R·F 3D camera  ·  Scroll zoom`;
-    const scale = Math.min(1, (w - 12) / 316);
+    const hint = isTouchUI
+      ? `${location}  ·  Pinch to zoom  ·  Drag to ${this._touchOrbit ? 'orbit' : 'pan'}`
+      : `${location}  ·  Drag to pan  ·  Right-drag to orbit  ·  Scroll to zoom`;
+    const scale = Math.min(1, (w - 16) / 316);
     const start = w - 8 - 310 * scale;
-    const pill = (x, y, width, active = false) => {
+    const pill = (px, py, width, active = false) => {
       ctx.fillStyle = active ? 'rgba(191,165,112,.92)' : 'rgba(13,16,18,.84)';
       ctx.strokeStyle = active ? '#e2cd9f' : 'rgba(178,154,110,.28)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(x, y, width, 27, 2);
+      ctx.roundRect(px, py, width, pillH, 2);
       ctx.fill();
       ctx.stroke();
     };
     ctx.save();
     ctx.textBaseline = 'middle';
     ctx.font = '600 11px "Alegreya Sans",system-ui,sans-serif';
-    const tag = ctx.measureText(hint).width < start - 40 ? hint : location;
+    const enchantments = this.replay.frames[this.roundIdx].activeEnchantments;
+    const tag = enchantments?.length ? location : ctx.measureText(hint).width < start - 40 ? hint : location;
     const tagWidth = ctx.measureText(tag).width + 24;
     if (start > tagWidth + 22) {
       pill(10, y, tagWidth);
       ctx.fillStyle = '#bdb7a9';
-      ctx.fillText(tag, 22, y + 13);
+      ctx.fillText(tag, 22, y + pillH * 0.5);
+    }
+    if (enchantments?.length) {
+      const max = w < 680 ? 1 : 2;
+      const label = enchantments.slice(-max).join('  ·  ') +
+        (enchantments.length > max ? `  +${enchantments.length - max}` : '');
+      ctx.font = '600 12px Georgia,serif';
+      const width = Math.min(w - 16, ctx.measureText(label).width + 38);
+      const inline = start > tagWidth + width + 32;
+      const left = inline ? 16 + tagWidth : 8, top = inline ? y : 8;
+      pill(left, top, width);
+      ctx.fillStyle = '#d4bd89';
+      ctx.fillText(`✧  ${label}`, left + 10, top + pillH * .5, width - 18);
+      ctx.font = '600 11px "Alegreya Sans",system-ui,sans-serif';
     }
     ctx.textAlign = 'center';
     const angleLabel = `${Math.round(this._camera.pitch / RAD)}° · ${this.zoom.toFixed(1)}×`;
     pill(start, y, 82 * scale);
     ctx.fillStyle = '#ebe4d5';
-    ctx.fillText(angleLabel, start + 41 * scale, y + 13, 74 * scale);
-    this._buttons = PRESETS.map((name, i) => ({ name, x: start + (86 + i * 57) * scale, y, w: 53 * scale, h: 27 }));
+    ctx.fillText(angleLabel, start + 41 * scale, y + pillH * 0.5, 74 * scale);
+    this._buttons = PRESETS.map((name, i) => ({ name, x: start + (86 + i * 57) * scale, y, w: 53 * scale, h: pillH }));
     const hot = this._hoverScreen && this._buttonAt(this._hoverScreen);
     for (const b of this._buttons) {
       pill(b.x, y, b.w, hot === b);
       ctx.fillStyle = hot === b ? '#14130f' : '#cfb57f';
-      ctx.fillText(b.name, b.x + b.w / 2, y + 13, b.w - 6);
+      ctx.fillText(b.name, b.x + b.w / 2, y + pillH * 0.5, b.w - 6);
     }
     if (this.hoveredUnitId != null && this._hoverScreen && !hot) {
-      const item = this._lastDrawList.find(it => it.unit.id === this.hoveredUnitId);
+      const item = this._lastDrawList.find(it => it.unit.id === this.hoveredUnitId) ||
+        this._lastFallenList.find(it => it.unit.id === this.hoveredUnitId);
       if (item) {
         const u = item.unit;
-        const status = u.routing || u.routed || hasFled(u) ? 'Routing'
-          : u.unconscious ? 'Unconscious' : u.blessed ? 'Blessed' : 'Fighting';
+        const status = item.fallen ? 'Slain' : item.condition;
         const title = u.name || u.unitId || 'Warrior';
-        const detail = `HP ${Math.max(0, Math.round(u.hp ?? 0))}/${Math.round(u.maxHp ?? 10)} · Morale ${Math.round(u.morale ?? 10)} · ${status}`;
+        const hp = item.fallen ? 0 : Math.max(0, Math.round(item.displayHp ?? u.hp ?? 0));
+        const stats = [`HP ${hp}/${Math.round(u.maxHp ?? 10)}`];
+        if (!item.fallen) {
+          if (u.morale != null) stats.push(`Morale ${Math.round(u.morale)}`);
+          if (u.prot != null) stats.push(`Armor ${Math.round(u.prot)}`);
+          if (u.fatigue > 0) stats.push(`Fatigue ${Math.round(u.fatigue)}`);
+        }
+        const detail = stats.join('  ·  ');
         ctx.textAlign = 'left';
-        const width = Math.max(ctx.measureText(title).width, ctx.measureText(detail).width) + 22;
-        const x = clamp(this._hoverScreen.x + 14, 8, w - width - 8);
-        const top = clamp(this._hoverScreen.y - 52, 8, h - 82);
-        ctx.fillStyle = 'rgba(13,16,18,.94)';
-        ctx.fillRect(x, top, width, 42);
-        ctx.strokeStyle = 'rgba(178,154,110,.42)';
-        ctx.strokeRect(x + .5, top + .5, width - 1, 41);
-        ctx.fillStyle = '#ebe4d5';
-        ctx.font = '700 12px "Cinzel",Georgia,serif';
-        ctx.fillText(title, x + 10, top + 13);
-        ctx.font = '500 11px system-ui,sans-serif';
-        ctx.fillStyle = '#c4baa6';
-        ctx.fillText(detail, x + 10, top + 29);
+        const bodyFont = '500 11px system-ui,sans-serif';
+        ctx.font = bodyFont;
+        const statusWidth = ctx.measureText(status).width;
+        const detailWidth = ctx.measureText(detail).width;
+        ctx.font = 'bold 13px Georgia,serif';
+        const width = Math.min(w - 16, Math.ceil(Math.max(ctx.measureText(title).width + statusWidth + 22, detailWidth)) + 26);
+        const x = Math.round(clamp(item.footX - width * .5, 8, w - width - 8));
+        const above = item.footY - item.drawH * (item.fallen ? .45 : item.breathe * SPRITE_BASELINE) - 76;
+        const below = item.footY + (item.fallen ? item.drawH * .45 : 0) + 14;
+        const top = Math.round(clamp(above >= 8 ? above : below, 8, y - 54));
+        ctx.fillStyle = '#101315f5';
+        ctx.fillRect(x, top, width, 48);
+        ctx.strokeStyle = '#867451';
+        ctx.strokeRect(x + .5, top + .5, width - 1, 47);
+        ctx.fillStyle = this._ringColors[u.side] || '#a69266';
+        ctx.fillRect(x + 2, top + 3, 2, 42);
+        ctx.fillStyle = '#eee5d1';
+        ctx.fillText(title, x + 13, top + 15, width - statusWidth - 36);
+        ctx.font = bodyFont;
+        ctx.fillStyle = status === 'Fighting' ? '#b4beac' : status === 'Slain' ? '#cc9078' : '#e1bf84';
+        ctx.fillText(status, x + width - 12 - statusWidth, top + 15);
+        ctx.fillStyle = '#c7c1b4';
+        ctx.fillText(detail, x + 13, top + 33, width - 24);
       }
     }
     ctx.restore();
@@ -1495,17 +2834,32 @@ export class BattleRenderer {
       ctx.restore();
       return;
     }
-    this.battle3d.setCamera(this._camera, this.width, this.height);
+    const cam = this._shakeAmp > 0.01 ? {
+      ...this._camera,
+      targetX: this._camera.targetX + Math.sin(this._shakePhase * 1.7) * this._shakeAmp,
+      targetZ: this._camera.targetZ + Math.cos(this._shakePhase * 2.3) * this._shakeAmp * .75,
+    } : this._camera;
+    this.battle3d.setCamera(cam, this.width, this.height);
     this.battle3d.render(ctx, this.dpr, this._animTime, this._moving, this.showGrid ? this.tileSize || 12 : 0);
     this._drawScars(ctx);
     const scene = this._buildScene();
-    for (const item of scene) this._drawContact(ctx, item);
     const effects = this._frames[this.roundIdx].effects;
     const t = this.subProgress >= .999 ? .52 : this.subProgress;
-    this._drawGroundEffects(ctx, effects, t);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = this.battle3d.focalLen / this._camera.distance < 6 ? 'medium' : 'high';
-    for (const item of scene) this._drawBillboard(ctx, item);
+    // Pass 1: Fallen corpses (pools + bodies) always lie beneath marching boots & standing shadows.
+    for (const item of this._lastFallenList) drawRemains(ctx, this.battle3d, item);
+    // Pass 2: Standing shadows, rings, ground spells, and upright units/props.
+    for (const item of scene) {
+      if (!item.fallen) this._drawContact(ctx, item);
+    }
+    this._drawGroundEffects(ctx, effects, t);
+    for (const item of scene) {
+      if (!item.fallen) this._drawBillboard(ctx, item);
+    }
+    for (const item of this._lastFallenList) {
+      if (item.progress < 1) drawDeathBurst(ctx, this.battle3d, item);
+    }
     this._drawAirEffects(ctx, effects, t);
     this._drawCallouts(ctx, effects, t);
     this._drawWeather(ctx);

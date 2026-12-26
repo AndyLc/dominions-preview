@@ -122,14 +122,31 @@ export function resolveWeaponDamageType(weapon, rng) {
   return weapon?.type || 'slash';
 }
 
+// Keep the cause on the final snapshot too, so seeking past the fatal round
+// doesn't require playing the effects (or consuming any simulation RNG).
+const DEATH_KINDS = {
+  slash: 'slash', pierce: 'pierce', blunt: 'blunt', crushed: 'crushed',
+  fire: 'fire', cold: 'frost', shock: 'lightning', death: 'death_magic', poison: 'poison',
+};
+
+function slay(field, unit, effects, damageType, impact) {
+  unit.hp = 0;
+  field.remove(unit);
+  unit.deathKind = DEATH_KINDS[damageType] || 'generic';
+  effects.push({
+    type: 'death', unitId: unit.id, kind: unit.deathKind, impact,
+    x1: unit.x, y1: unit.y, x2: unit.x, y2: unit.y,
+  });
+}
+
 /**
  * Exact Dominions 6 Ranged Precision & Discrete Tile-Scatter Formula:
  * - Precision > 10 doubles: score = prec <= 10 ? max(1, prec) : 10 + (prec - 10) * 2
  * - Precision >= 75: always direct hit (deviation = 0)
  * - Wild-shot variance: 2% score/3, 4% score/2
- * - Direct hit guaranteed when (score / 2 - 2) >= tileDistance
- * - Otherwise maxDev = floor((rand(0..score-1) + floor(tileDist * 1.25)) / score),
- *   deviation = rand(0..min(8, maxDev)), random-walked 1 Chebyshev step per deviation.
+ * - Direct hit guaranteed only at short range when (score / 3 - 2) >= tileDistance
+ * - Calibrated to the tactical tile scale (tileDist * 2.05 matches Dom 6's 25-45 square bow range)
+ *   so volleys spread organically across ranks instead of laser-sniping individual figures.
  */
 export function computeDom6Scatter(atkTx, atkTy, tgtTx, tgtTy, effPrec, rng, tilesW = TILES_W, tilesH = TILES_H) {
   const tileDist = Math.hypot(tgtTx - atkTx, tgtTy - atkTy);
@@ -141,11 +158,11 @@ export function computeDom6Scatter(atkTx, atkTy, tgtTx, tgtTy, effPrec, rng, til
   if (wild < 0.02) score = Math.max(1, Math.floor(score / 3));
   else if (wild < 0.06) score = Math.max(1, Math.floor(score / 2));
 
-  if (score / 2 - 2 >= tileDist) {
+  if (score / 3 - 2 >= tileDist) {
     return { tx: tgtTx, ty: tgtTy, deviation: 0, tileDist };
   }
   const jitter = rng.int(0, Math.max(0, score - 1));
-  const maxDev = Math.floor((jitter + Math.floor(tileDist * 1.25)) / Math.max(1, score));
+  const maxDev = Math.floor((jitter + Math.floor(tileDist * 2.05)) / Math.max(1, score));
   const deviation = maxDev > 0 ? rng.int(0, Math.min(8, maxDev)) : 0;
   let tx = tgtTx;
   let ty = tgtTy;
@@ -163,7 +180,7 @@ function getLocationProtection(def, hitLoc) {
   return Math.max(0, layered + bonusProt - def.protPenalty);
 }
 
-function applyShieldBreakage(def, dmgRoll, dmgType, effects, round, logs, logCounterRef) {
+function applyShieldBreakage(def, dmgRoll, dmgType, effects, round, logs, logCounterRef, attackerId = null) {
   if (!def.shield || def.shield.magic) return false;
   const mult = dmgType === 'slash' ? 1.5 : dmgType === 'blunt' ? 1.25 : 1.0;
   const breakForce = dmgRoll * mult;
@@ -172,14 +189,17 @@ function applyShieldBreakage(def, dmgRoll, dmgType, effects, round, logs, logCou
     const shName = def.shield.name || 'Shield';
     def.shield = null;
     effects.push({ type: 'shield', x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'SHATTER!' });
+    const shatterEntry = {
+      round,
+      category: 'melee',
+      unitIds: attackerId != null ? [def.id, attackerId] : [def.id],
+      text: `${def.name}'s ${shName} SHATTERS under the blow!`,
+      detail: `BreakForce ${Math.round(breakForce)} >= 4×ShieldProt (${shProt * 4})`,
+    };
+    logs.recordUnit?.(shatterEntry.unitIds, shatterEntry);
     if (logCounterRef && logCounterRef.count < 7) {
       logCounterRef.count++;
-      logs.push({
-        round,
-        category: 'melee',
-        text: `${def.name}'s ${shName} SHATTERS under the blow!`,
-        detail: `BreakForce ${Math.round(breakForce)} >= 4×ShieldProt (${shProt * 4})`,
-      });
+      logs.push(shatterEntry);
     }
     return true;
   }
@@ -273,15 +293,12 @@ export function computeProtRoll(baseProt, drnProtTotal, { an = false, ap = false
  * Applies fatigue immediately and triggers Dom6 unconsciousness at >= 100
  * right when incurred (not deferred past passive recovery).
  */
-function applyFatigue(unit, amount, effects = null) {
+function applyFatigue(unit, amount, effects = null, impact = undefined) {
   if (!unit || !unit.alive || amount <= 0) return;
   unit.fatigue += amount;
   if (unit.fatigue >= 100 && !unit.unconscious) {
     unit.unconscious = true;
     unit.koThisRound = true;
-    if (effects) {
-      effects.push({ type: 'hit', x1: unit.x, y1: unit.y, x2: unit.x, y2: unit.y, color: '#9ab4e8', text: 'KO!' });
-    }
   }
 }
 
@@ -371,6 +388,7 @@ function createCombatant(opts) {
     length: unitDef.weapon?.length ?? 2,
     range: unitDef.weapon?.range ?? 0,
     ammo: unitDef.weapon?.ammo ?? (unitDef.weapon?.range > 0 ? 12 : 0),
+    reload: unitDef.weapon?.reload ?? 0,
     precMod: unitDef.weapon?.precMod ?? 0,
     ap: Boolean(unitDef.weapon?.ap),
     an: Boolean(unitDef.weapon?.an),
@@ -430,9 +448,11 @@ function createCombatant(opts) {
     unitBaseMaxHp: unitMaxHp,
     tx: -1,
     ty: -1,
+    tileSlot: -1,
     sectorIndex: -1,
     sectorSlot: -1,
     previousTile: -1,
+    roundPrevTile: -1,
     finalFrame: null,
     x: 0,
     y: 0,
@@ -458,6 +478,7 @@ function createCombatant(opts) {
     ap: unitDef.ap ?? 11,
     fatigue: 0,
     ammo: weapon.ammo,
+    reloadCd: 0,
     weapon,
     offhandWeapon: null,
     shield,
@@ -502,6 +523,8 @@ function createCombatant(opts) {
     webTurns: 0,
     webImmuneTurns: 0,
     chillPenalty: 0,
+    chilledThisRound: 0,
+    groundedByStorm: false,
     inCommunion: false,
     communionRole: null, // 'master' | 'slave'
     communionBoost: 0,
@@ -514,6 +537,23 @@ function createCombatant(opts) {
     attacksTakenThisRound: 0,
     repelUsesThisRound: 0,
     roundStartHp: startHp,
+    equippedItemNames: [],
+    startModifiers: [],
+    basePaths: { ...(unitDef.paths || {}) },
+    baseTraits: [...(unitDef.traits || [])],
+    baseStats: {
+      maxHp: scaledMaxHp,
+      att: unitDef.att ?? 10,
+      def: unitDef.def ?? 10,
+      str: unitDef.str ?? 10,
+      prot: baseProt,
+      mr: unitDef.mr ?? 10,
+      morale: unitDef.morale ?? 10,
+      prec: unitDef.prec ?? 10,
+      ap: unitDef.ap ?? 11,
+      enc: unitDef.enc ?? 2,
+      dmg: weapon.dmg,
+    },
 
     // Spellcasting config
     doctrine: doctrine || 'balanced',
@@ -798,6 +838,7 @@ function createCombatant(opts) {
       if (!artId) continue;
       const art = ARTIFACTS_BY_ID[artId];
       if (!art) continue;
+      u.equippedItemNames.push(art.name);
       const b = art.bonuses || {};
       if (b.att) u.att += b.att;
       if (b.def) u.def += b.def;
@@ -872,11 +913,28 @@ function createCombatant(opts) {
   }
 
   // Ensure multi-soldier grouped units keep proportional offensive throughput
+  // (inherent squad scaling updates baseline too so unbuffed squads show 0 delta)
   if (headCount > 1) {
-    u.att += Math.min(2, headCount - 1);
+    const attAdd = Math.min(2, headCount - 1);
+    const strAdd = Math.min(3, Math.floor(headCount * 0.8));
+    u.att += attAdd;
+    u.baseStats.att += attAdd;
     u.weapon.attacks = Math.min(3, (u.weapon.attacks || 1) + (headCount >= 3 ? 1 : 0));
-    u.str += Math.min(3, Math.floor(headCount * 0.8));
+    u.str += strAdd;
+    u.baseStats.str += strAdd;
   }
+
+  // Record concise pre-battle modifier badges for the Battle Unit Card
+  if (blessed) u.startModifiers.push('+Blessed');
+  if (globals.has('eternal_pyre') || globals.has('global_fire_shield')) u.startModifiers.push('+Eternal Pyre');
+  if (globals.has('mother_oak') || globals.has('global_growth')) u.startModifiers.push('+Mother Oak');
+  if ((globals.has('grip_of_winter') || worldGlobals.has('grip_of_winter')) && u.chillPenalty > 0) {
+    u.startModifiers.push('-Grip of Winter');
+  }
+  if (u.blightPoisonAura) u.startModifiers.push('-Blight Miasma (-2 Prot)');
+  if (side === 'defender' && context.defenderFortBonus) u.startModifiers.push(`+Fortified (+${context.defenderFortBonus} Prot)`);
+  if (sideSpec.guardStance) u.startModifiers.push('+Guard Stance');
+  if (u.equippedItemNames.length > 0) u.startModifiers.push(`+${u.equippedItemNames.length} Artifact${u.equippedItemNames.length > 1 ? 's' : ''}`);
 
   u.hasMagic = Object.keys(u.paths).length > 0;
   u.move = unitDef.move ?? u.ap;
@@ -884,26 +942,102 @@ function createCombatant(opts) {
   return u;
 }
 
-// One authoritative grid for deployment, marching, retreats and conjurations.
-// Slot offsets never reach a square's boundary; even the densest file is distinct.
-const SLOTS = [
-  [],
-  [0, 0],
-  [-0.82, -0.74, 0.82, 0.74],
-  [-0.88, -0.78, 0.88, -0.66, 0, 0.86],
-  [-0.96, -0.94, 0.94, -0.84, -0.94, 0.84, 0.96, 0.94],
-  [-1.08, -0.96, 0, -1.04, 1.08, -0.96, -0.72, 0.86, 0.72, 0.96],
-  [-1.08, -0.96, 0, -1.06, 1.08, -0.96, -1.08, 0.96, 0, 1.06, 1.08, 0.96],
+// Persistent formation sub-slots inside each 4×4 tactical tile.
+// Units keep their claimed slot when neighbors leave or die, eliminating
+// random in-tile shuffling and keeping marching files parallel across tiles.
+// Front rank (0..2) faces the enemy (+X for attacker, -X for defender).
+const FORMATION_SLOTS = [
+  [ 0.90, -1.16], // 0: front-top
+  [ 1.00,  0.00], // 1: front-mid
+  [ 0.90,  1.16], // 2: front-bot
+  [-0.90, -1.12], // 3: rear-top
+  [-0.82,  0.04], // 4: rear-mid
+  [-0.90,  1.12], // 5: rear-bot
+];
+const CENTER_SLOT = [0, 0]; // slot 6: solo huge/monster/pretender
+const LARGE_SLOTS = [
+  [ 0.08, -1.04], // slot 7: size-3 upper file
+  [-0.08,  1.04], // slot 8: size-3 lower file
 ];
 
-function syncUnitWorldPos(u, tileOcc, slot) {
-  const offsets = SLOTS[tileOcc.length];
-  u.x = (u.tx + .5) * TILE_SIZE + offsets[2 * slot];
-  u.y = (u.ty + .5) * TILE_SIZE + offsets[2 * slot + 1];
+function slotOffsetFor(side, slotIdx) {
+  const dir = side === 'attacker' ? 1 : -1;
+  if (slotIdx === 6) return CENTER_SLOT;
+  if (slotIdx === 7) return [LARGE_SLOTS[0][0] * dir, LARGE_SLOTS[0][1]];
+  if (slotIdx === 8) return [LARGE_SLOTS[1][0] * dir, LARGE_SLOTS[1][1]];
+  const pair = FORMATION_SLOTS[slotIdx] || CENTER_SLOT;
+  return [pair[0] * dir, pair[1]];
 }
 
-function syncTile(tileOcc) {
-  for (let i = 0; i < tileOcc.length; i++) syncUnitWorldPos(tileOcc[i], tileOcc, i);
+function setUnitSlotPos(u, slotIdx) {
+  u.tileSlot = slotIdx;
+  const [ox, oy] = slotOffsetFor(u.side, slotIdx);
+  u.x = (u.tx + 0.5) * TILE_SIZE + ox;
+  u.y = (u.ty + 0.5) * TILE_SIZE + oy;
+}
+
+function pickTileSlot(u, tx, ty, occ, hasPriorPos) {
+  const cx = (tx + 0.5) * TILE_SIZE;
+  const cy = (ty + 0.5) * TILE_SIZE;
+  const dir = u.side === 'attacker' ? 1 : -1;
+  const usedMask = new Set();
+  for (let i = 0; i < occ.length; i++) usedMask.add(occ[i].tileSlot);
+
+  const minClearance = (ox, oy) => {
+    let best = Infinity;
+    const wx = cx + ox, wy = cy + oy;
+    for (let i = 0; i < occ.length; i++) {
+      const d = Math.hypot(occ[i].x - wx, occ[i].y - wy);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  // Size >= 5 or solo Size 4 claims center when clear of occupants.
+  if (u.size >= 4 && !usedMask.has(6) && (occ.length === 0 || minClearance(0, 0) >= 1.25)) {
+    return 6;
+  }
+
+  // Size 3 (cavalry / large beasts) prefer two generous side-by-side lanes.
+  if (u.size === 3) {
+    const candidates = [7, 8];
+    let bestSlot = -1, bestScore = Infinity;
+    for (const s of candidates) {
+      if (usedMask.has(s)) continue;
+      const [ox, oy] = slotOffsetFor(u.side, s);
+      if (occ.length > 0 && minClearance(ox, oy) < 1.15) continue;
+      if (hasPriorPos && u.tileSlot === s) return s;
+      const score = hasPriorPos
+        ? Math.hypot(cx + ox - u.x, cy + oy - u.y)
+        : s;
+      if (score < bestScore) { bestScore = score; bestSlot = s; }
+    }
+    if (bestSlot >= 0) return bestSlot;
+  }
+
+  // Standard units (size 1-2, or fallback for mixed tiles):
+  // 1) Preserve exact formation slot when marching tile-to-tile so parallel files never cross!
+  if (hasPriorPos && u.tileSlot >= 0 && u.tileSlot < 6 && !usedMask.has(u.tileSlot)) {
+    const [ox, oy] = slotOffsetFor(u.side, u.tileSlot);
+    if (occ.length === 0 || minClearance(ox, oy) >= 0.95) return u.tileSlot;
+  }
+
+  // 2) Otherwise choose the best unoccupied formation slot:
+  //    - During initial deployment (!hasPriorPos): fill front rank (0,1,2) then rear (3,4,5)
+  //    - During movement (hasPriorPos): pick closest unobstructed slot to avoid crossing the tile
+  let bestSlot = 0, bestScore = Infinity;
+  for (let s = 0; s < 6; s++) {
+    if (usedMask.has(s)) continue;
+    const ox = FORMATION_SLOTS[s][0] * dir;
+    const oy = FORMATION_SLOTS[s][1];
+    const clear = occ.length ? minClearance(ox, oy) : 4.0;
+    const crowdPenalty = clear < 0.95 ? (1.2 - clear) * 6 : 0;
+    const score = hasPriorPos
+      ? Math.hypot(cx + ox - u.x, cy + oy - u.y) + crowdPenalty
+      : s + crowdPenalty;
+    if (score < bestScore) { bestScore = score; bestSlot = s; }
+  }
+  return bestSlot;
 }
 
 const SECTOR_TILES = 8;
@@ -912,13 +1046,19 @@ const SECTOR_SIZE = TILE_SIZE * SECTOR_TILES;
 const DIRECTIONS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
 const STEP_OFFSETS = [0, 1, -1, 2, -2];
 const enemySide = side => side === 'attacker' ? 'defender' : 'attacker';
+const TOTAL_TILES = TILES_W * TILES_H;
 
 class Battlefield {
   constructor() {
-    this.tileGrid = Array.from({ length: TILES_W * TILES_H }, () => []);
-    this.used = new Uint8Array(this.tileGrid.length);
+    this.tileGrid = Array.from({ length: TOTAL_TILES }, () => []);
+    this.used = new Uint8Array(TOTAL_TILES);
     this.sectors = { attacker: [], defender: [] };
     this.occupied = { attacker: [], defender: [] };
+    this.roundEdges = new Set();
+  }
+
+  beginMovementRound() {
+    this.roundEdges.clear();
   }
 
   canEnterTile(u, tx, ty, size = u.size) {
@@ -926,6 +1066,12 @@ class Battlefield {
     const key = ty * TILES_W + tx;
     const occ = this.tileGrid[key];
     return !occ.length || (occ[0].side === u.side && this.used[key] + size <= SQUARE_CAPACITY);
+  }
+
+  hasEnemyAt(side, tx, ty) {
+    if (tx < 0 || tx >= TILES_W || ty < 0 || ty >= TILES_H) return false;
+    const occ = this.tileGrid[ty * TILES_W + tx];
+    return occ.length > 0 && occ[0].side !== side;
   }
 
   // Keeping sector membership separate avoids re-indexing within a sector.
@@ -955,9 +1101,10 @@ class Battlefield {
   leaveTile(u) {
     const key = u.ty * TILES_W + u.tx;
     const occ = this.tileGrid[key];
-    occ.splice(occ.indexOf(u), 1);
+    const idx = occ.indexOf(u);
+    if (idx >= 0) occ.splice(idx, 1);
     this.used[key] -= Math.min(u.size, SQUARE_CAPACITY);
-    syncTile(occ);
+    // Remaining occupants deliberately keep their exact slots & coordinates (no in-tile shuffling!).
     u.previousTile = key;
   }
 
@@ -970,13 +1117,18 @@ class Battlefield {
 
   tryEnter(u, tx, ty) {
     if (!this.canEnterTile(u, tx, ty)) return false;
-    if (u.tx >= 0) this.leaveTile(u);
+    const hasPriorPos = u.tx >= 0;
+    const fromKey = hasPriorPos ? (u.ty * TILES_W + u.tx) : -1;
+    const destKey = ty * TILES_W + tx;
+    const occ = this.tileGrid[destKey];
+    const slot = pickTileSlot(u, tx, ty, occ, hasPriorPos);
+    if (hasPriorPos) this.leaveTile(u);
     u.tx = tx;
     u.ty = ty;
-    const key = ty * TILES_W + tx;
-    this.tileGrid[key].push(u);
-    this.used[key] += Math.min(u.size, SQUARE_CAPACITY);
-    syncTile(this.tileGrid[key]);
+    occ.push(u);
+    this.used[destKey] += Math.min(u.size, SQUARE_CAPACITY);
+    setUnitSlotPos(u, slot);
+    if (fromKey >= 0) this.roundEdges.add(fromKey * TOTAL_TILES + destKey);
     this.changeSector(u, Math.floor(ty / SECTOR_TILES) * SECTOR_W + Math.floor(tx / SECTOR_TILES));
     return true;
   }
@@ -999,7 +1151,7 @@ class Battlefield {
     this.tryEnter(u, tx, ty);
   }
 
-  findNearestEnemy(u, backlineOnly = false, laneWeight = 1) {
+  findNearestEnemy(u, backlineOnly = false, laneWeight = 1, includeRouting = false) {
     const buckets = this.occupied[enemySide(u.side)];
     let target = null, best = Infinity;
     // Start at the closest sector so the distance bound prunes distant ranks.
@@ -1015,7 +1167,7 @@ class Battlefield {
       const dy = Math.max(0, Math.abs(bucket.y - u.y) - SECTOR_SIZE / 2);
       if (dx * dx + dy * dy * laneWeight >= best) continue;
       for (const e of bucket.units) {
-        if (e.routing || (backlineOnly && !e.backline)) continue;
+        if ((!includeRouting && e.routing) || (backlineOnly && !e.backline)) continue;
         const x = e.x - u.x, y = e.y - u.y;
         const d = x * x + y * y * laneWeight;
         if (d < best) { best = d; target = e; }
@@ -1039,41 +1191,85 @@ class Battlefield {
     return result;
   }
 
-  adjacentEnemy(u) {
-    let target = null, best = Infinity;
+  hasAdjacentSide(cx, cy, side) {
+    for (let ty = Math.max(0, cy - 1); ty <= Math.min(TILES_H - 1, cy + 1); ty++) {
+      for (let tx = Math.max(0, cx - 1); tx <= Math.min(TILES_W - 1, cx + 1); tx++) {
+        const occ = this.tileGrid[ty * TILES_W + tx];
+        if (occ.length && occ[0].side === side) return true;
+      }
+    }
+    return false;
+  }
+
+  adjacentEnemy(u, includeRouting = false) {
+    let standing = null, bestStanding = Infinity;
+    let routingTarget = null, bestRouting = Infinity;
     for (let ty = Math.max(0, u.ty - 1); ty <= Math.min(TILES_H - 1, u.ty + 1); ty++) {
       for (let tx = Math.max(0, u.tx - 1); tx <= Math.min(TILES_W - 1, u.tx + 1); tx++) {
         const occ = this.tileGrid[ty * TILES_W + tx];
         if (!occ.length || occ[0].side === u.side) continue;
         for (const e of occ) {
-          if (e.routing) continue;
           const d = distanceSqInPaces(u, e);
-          if (d < best) { best = d; target = e; }
+          if (!e.routing) {
+            if (d < bestStanding) { bestStanding = d; standing = e; }
+          } else if (includeRouting && d < bestRouting) {
+            bestRouting = d; routingTarget = e;
+          }
         }
       }
     }
-    return target;
+    return standing || routingTarget;
   }
 
-  advance(u, targetX, targetY, rangeSq = 0, target = null) {
+  advance(u, targetX, targetY, rangeSq = 0, target = null, pursuit = false) {
     // Authentic Dominions 6 marching cadence:
     // Heavy infantry (AP 8-10) = 1 tile/round, Standard/Swift infantry (AP 11-16) = 2 tiles/round,
     // Cavalry (AP 17-22) = 3 tiles/round, Swift flyers/hasted (AP 23+) = 4 tiles/round.
-    const steps = clamp(Math.floor((u.move + 1) / 6), 1, 4);
+    // Once a full rout/pursuit begins, both fleeing troops and pursuers break formation to sprint
+    // while preserving relative speed advantages (cavalry/flyers still overtake routing foot).
+    let steps;
+    if (pursuit) {
+      steps = u.routing
+        ? clamp(Math.round(u.move / 3.2), 3, 6)
+        : clamp(Math.round(u.move / 3.0), 3, 7);
+    } else if (u.routing) {
+      steps = clamp(Math.floor((u.move + 1) / 5) + 1, 2, 5);
+    } else {
+      steps = clamp(Math.floor((u.move + 1) / 6), 1, 4);
+    }
+    const startKey = u.ty * TILES_W + u.tx;
     for (let step = 0; step < steps; step++) {
       const dx = targetX - u.tx, dy = u.routing ? 0 : targetY - u.ty;
       if (u.routing) {
         if (!dx) break;
       } else if (Math.max(Math.abs(dx), Math.abs(dy)) <= 1 ||
-          (rangeSq && distanceSqInPaces(u, target) <= rangeSq) || this.adjacentEnemy(u)) break;
+          (rangeSq && distanceSqInPaces(u, target) <= rangeSq) || this.adjacentEnemy(u, pursuit)) break;
       const heading = Math.atan2(dy, dx) * (4 / Math.PI);
       const direct = Math.round(heading);
       const turn = heading === direct ? ((u.animSeed & 1) ? 1 : -1) : Math.sign(heading - direct);
+      const curKey = u.ty * TILES_W + u.tx;
+      const fwdDir = DIRECTIONS[direct & 7];
       let moved = false;
       for (const offset of STEP_OFFSETS) {
         const dir = DIRECTIONS[(direct + offset * turn) & 7];
         const tx = u.tx + dir[0], ty = u.ty + dir[1];
-        if (offset && ty * TILES_W + tx === u.previousTile) continue;
+        const destKey = ty * TILES_W + tx;
+        // Prevent backtracking or oscillating onto the tile just vacated.
+        if (offset && destKey === u.previousTile) continue;
+        if (!u.routing && destKey === u.roundPrevTile) continue;
+        // Prevent head-on pass-through swaps (both per-step and net-round paths).
+        if (this.roundEdges.has(destKey * TOTAL_TILES + curKey) ||
+            this.roundEdges.has(destKey * TOTAL_TILES + startKey)) continue;
+        // Only take a 90° lateral flanking step when it genuinely opens a forward lane
+        // or reaches melee range; otherwise hold steady in reserve instead of jittering.
+        if (!u.routing && Math.abs(offset) === 2) {
+          const fx = tx + fwdDir[0], fy = ty + fwdDir[1];
+          const diagDir = DIRECTIONS[(direct + (offset > 0 ? 1 : -1) * turn) & 7];
+          const ddx = tx + diagDir[0], ddy = ty + diagDir[1];
+          const opensLane = this.canEnterTile(u, fx, fy) || this.hasEnemyAt(u.side, fx, fy) ||
+            this.hasEnemyAt(u.side, ddx, ddy);
+          if (!opensLane) continue;
+        }
         if (!this.tryEnter(u, tx, ty)) continue;
         moved = true;
         setUnitHeading(u, dir[0], dir[1]);
@@ -1082,12 +1278,17 @@ class Battlefield {
       }
       if (!moved) break;
     }
+    const endKey = u.ty * TILES_W + u.tx;
+    if (endKey !== startKey) {
+      u.roundPrevTile = startKey;
+      this.roundEdges.add(startKey * TOTAL_TILES + endKey);
+    }
   }
 
-  retreat(u) {
+  retreat(u, fullRout = false) {
     const edge = u.side === 'attacker' ? 0 : TILES_W - 1;
     setUnitHeading(u, edge ? 1 : -1, 0);
-    this.advance(u, edge, u.ty);
+    this.advance(u, edge, u.ty, 0, null, fullRout);
     if (u.tx === edge) this.remove(u, true);
   }
 }
@@ -1417,7 +1618,314 @@ function getBuffCoverageRatio(caster, spell, allies, field) {
   return candidates.length ? already / candidates.length : 1;
 }
 
-function chooseSpellForCaster(caster, round, knownSpells, gemVault, allies, enemies, sideSummonCount, field) {
+// Battlefield-wide enchantments (Dominions 6 style): strictly non-stacking!
+const GLOBAL_BATTLE_ENCHANTMENTS = new Set([
+  'rigor_mortis',
+  'foul_vapors',
+  'heat_from_hell',
+  'blood_rain',
+  'battle_storm',
+]);
+
+function getBattlefieldEnchKey(spell, side) {
+  if (!spell) return null;
+  if (spell.battlefieldEnchantment === 'global' || GLOBAL_BATTLE_ENCHANTMENTS.has(spell.id)) {
+    return spell.id;
+  }
+  if (spell.battlefieldEnchantment === 'side' || (spell.category === 'buff' && (spell.aoe || 0) >= 8)) {
+    return `${side}:${spell.id}`;
+  }
+  return null;
+}
+
+function isGlobalBattleEnchantment(spell) {
+  return Boolean(spell && (spell.battlefieldEnchantment === 'global' || GLOBAL_BATTLE_ENCHANTMENTS.has(spell.id)));
+}
+
+function isCataclysmicEvocation(spell) {
+  return Boolean(
+    spell &&
+    spell.category === 'evocation' &&
+    spell.tier >= 4 &&
+    (spell.aoe || 0) >= 7 &&
+    !isGlobalBattleEnchantment(spell)
+  );
+}
+
+function isInanimateUnit(u) {
+  if (!u) return false;
+  return (
+    u.traits.has('undead') ||
+    ['golem', 'automaton', 'monolith', 'colossus'].includes(u.spriteArchetype)
+  );
+}
+
+function applyBattlefieldEnchantmentPulse(ench, { field, combatants, round, rng, effects, logs, isInitial = false, impact = undefined }) {
+  const { spell, casterSide, casterId, casterName, pathLvl, factionId, spellDmgMult, shockSpellDmgMult } = ench;
+  const caster = combatants.find((u) => u.id === casterId) || null;
+  const enemies = combatants.filter((u) => u.alive && !u.fled && u.side !== casterSide);
+  if (enemies.length === 0) return { affected: 0, totalDmg: 0, totalKills: 0 };
+
+  const pColor = MAGIC_PATHS[spell.path]?.glow || '#e8c468';
+  let affected = 0;
+  let totalDmg = 0;
+  let totalKills = 0;
+
+  if (spell.id === 'rigor_mortis') {
+    const fatPulse = isInitial ? 12 : 9;
+    for (const t of enemies) {
+      if (isInanimateUnit(t)) continue;
+      applyFatigue(t, fatPulse, effects, impact);
+      affected++;
+      if (isInitial) {
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, casterId],
+          text: `${t.name} is gripped by ${casterName}'s Rigor Mortis (+${fatPulse} fatigue, non-stacking).`,
+        });
+      }
+    }
+    return { affected, totalDmg: 0, totalKills: 0 };
+  }
+
+  if (spell.id === 'blood_rain') {
+    const fatPulse = isInitial ? 10 : 6;
+    for (const t of enemies) {
+      if (isInanimateUnit(t)) continue;
+      applyFatigue(t, fatPulse, effects, impact);
+      let moraleDrop = false;
+      if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.bloodRainDebuffed) {
+        t.morale = Math.max(4, t.morale - 2);
+        t.bloodRainDebuffed = true;
+        moraleDrop = true;
+      }
+      affected++;
+      if (isInitial) {
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, casterId],
+          text: `${t.name} is drenched by ${casterName}'s Blood Rain (+${fatPulse} fatigue${moraleDrop ? ', -2 morale' : ''}).`,
+        });
+      }
+    }
+    return { affected, totalDmg: 0, totalKills: 0 };
+  }
+
+  if (spell.id === 'foul_vapors') {
+    const baseFat = isInitial ? 8 : 5;
+    const basePow = isInitial ? 7 : 5;
+    for (const t of enemies) {
+      if (isInanimateUnit(t)) continue;
+      const pRes = getElementalResistance(t, 'poison');
+      if (pRes >= 100) continue;
+      const fatGain = Math.round(baseFat * (1 - pRes / 100));
+      if (fatGain > 0) applyFatigue(t, fatGain, effects, impact);
+      const dmg = Math.round(Math.max(0, basePow + Math.max(0, rng.drn() - 3)) * (1 - pRes / 100) * t.aoeDmgMult);
+      affected++;
+      if (dmg > 0) {
+        t.hp -= dmg;
+        totalDmg += dmg;
+        if (caster) caster.damageDealt += dmg;
+        if (affected <= 8) {
+          effects.push({
+            type: 'hit',
+            unitId: t.id,
+            dmg,
+            impact,
+            heavy: false,
+            x1: t.x,
+            y1: t.y,
+            x2: t.x,
+            y2: t.y,
+            color: pColor,
+            text: `-${dmg}`,
+          });
+        }
+        if (t.hp <= 0) {
+          slay(field, t, effects, 'poison', impact);
+          totalKills++;
+          if (caster) caster.kills++;
+        }
+      }
+      if (isInitial && (dmg > 0 || fatGain > 0)) {
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, casterId],
+          text: `${t.name} chokes in ${casterName}'s Foul Vapors ⇒ ${dmg} poison DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}.`,
+        });
+      }
+    }
+    return { affected, totalDmg, totalKills };
+  }
+
+  if (spell.id === 'heat_from_hell') {
+    const baseFat = isInitial ? 11 : 7;
+    const basePow = isInitial ? 8 : 6;
+    for (const t of enemies) {
+      const fRes = getElementalResistance(t, 'fire');
+      if (fRes >= 100) continue;
+      const fatGain = Math.round(baseFat * (1 - fRes / 100));
+      if (fatGain > 0) applyFatigue(t, fatGain, effects, impact);
+      const drnD = rng.drn(true);
+      const drnP = rng.drn(true);
+      const { protRoll } = computeProtRoll(Math.max(0, t.prot - t.protPenalty), drnP.total, {
+        defenderFatigue: t.fatigue,
+      });
+      const mult = factionId === 'moloch' ? (spellDmgMult || 1.2) : 1.0;
+      const dmg = Math.round(Math.max(0, Math.round((basePow + drnD.total) * mult) - protRoll) * (1 - fRes / 100) * t.aoeDmgMult);
+      affected++;
+      if (dmg > 0) {
+        t.hp -= dmg;
+        totalDmg += dmg;
+        if (caster) caster.damageDealt += dmg;
+        if (affected <= 8) {
+          effects.push({
+            type: 'hit',
+            unitId: t.id,
+            dmg,
+            impact,
+            heavy: dmg >= 14,
+            x1: t.x,
+            y1: t.y,
+            x2: t.x,
+            y2: t.y,
+            color: pColor,
+            text: `-${dmg}`,
+          });
+        }
+        if (t.hp <= 0) {
+          slay(field, t, effects, 'fire', impact);
+          totalKills++;
+          if (caster) caster.kills++;
+        }
+      }
+      if (isInitial && (dmg > 0 || fatGain > 0)) {
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, casterId],
+          text: `${t.name} broils in ${casterName}'s Heat from Hell ⇒ ${dmg} fire DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}.`,
+        });
+      }
+    }
+    return { affected, totalDmg, totalKills };
+  }
+
+  if (spell.id === 'battle_storm') {
+    for (const t of enemies) {
+      if (t.traits.has('flying')) t.groundedByStorm = true;
+    }
+    const strikes = Math.min(enemies.length, isInitial ? 5 : 4);
+    const pool = [...enemies];
+    const mult = factionId === 'aethel' ? (shockSpellDmgMult || 1.2) : 1.0;
+    const basePow = 16 + (pathLvl || 3);
+    for (let s = 0; s < strikes && pool.length > 0; s++) {
+      const idx = rng.int(0, pool.length - 1);
+      const t = pool.splice(idx, 1)[0];
+      if (!t || !t.alive) continue;
+      const sRes = getElementalResistance(t, 'shock');
+      const drnD = rng.drn(true);
+      const drnP = rng.drn(true);
+      const { protRoll } = computeProtRoll(Math.max(0, t.prot - t.protPenalty), drnP.total, {
+        ap: true,
+        defenderFatigue: t.fatigue,
+      });
+      const dmg = Math.round(Math.max(0, Math.round((basePow + drnD.total) * mult) - protRoll) * (1 - sRes / 100));
+      const strikeImpact = effects.length;
+      if (!isInitial) {
+        effects.push({
+          type: 'spell',
+          x1: t.x,
+          y1: Math.max(1, t.y - 4),
+          x2: t.x,
+          y2: t.y,
+          color: pColor,
+          path: 'A',
+          aoe: 1,
+          heavy: dmg >= 14,
+        });
+      }
+      if (sRes < 85) {
+        applyFatigue(t, Math.round(10 * (1 - sRes / 100)), effects, isInitial ? impact : strikeImpact);
+        if (rng.chance(0.35 * (1 - sRes / 100))) {
+          t.stunTurns = Math.max(t.stunTurns, 1);
+        }
+      }
+      affected++;
+      if (dmg > 0) {
+        t.hp -= dmg;
+        totalDmg += dmg;
+        if (caster) caster.damageDealt += dmg;
+        effects.push({
+          type: 'hit',
+          unitId: t.id,
+          dmg,
+          impact: isInitial ? impact : strikeImpact,
+          heavy: dmg >= 14,
+          x1: t.x,
+          y1: t.y,
+          x2: t.x,
+          y2: t.y,
+          color: pColor,
+          text: `-${dmg}`,
+        });
+        if (t.hp <= 0) {
+          slay(field, t, effects, 'shock', isInitial ? impact : strikeImpact);
+          totalKills++;
+          if (caster) caster.kills++;
+        }
+      }
+      logs.recordUnit?.(t.id, {
+        round,
+        category: 'spell',
+        unitIds: [t.id, casterId],
+        text: `${t.name} struck by lightning from ${spell.name} ⇒ ${dmg} shock DMG!${!t.alive ? ' [SLAIN]' : ''}`,
+      });
+    }
+    return { affected, totalDmg, totalKills };
+  }
+
+  return { affected, totalDmg, totalKills };
+}
+
+function tickActiveBattleEnchantments(activeBattleEnchantments, { field, combatants, round, rng, effects, logs }) {
+  if (!activeBattleEnchantments || activeBattleEnchantments.size === 0) return;
+  for (const ench of activeBattleEnchantments.values()) {
+    if (!ench.isGlobal || round <= ench.roundCast) continue;
+    const res = applyBattlefieldEnchantmentPulse(ench, {
+      field,
+      combatants,
+      round,
+      rng,
+      effects,
+      logs,
+      isInitial: false,
+    });
+    if (res.affected > 0 && (res.totalKills > 0 || round % 2 === 0)) {
+      let msg = `${ench.spell.name} pulses across the battlefield (${res.affected} foes affected`;
+      if (res.totalDmg > 0) msg += `, ${res.totalDmg} DMG`;
+      if (res.totalKills > 0) msg += `, ${res.totalKills} SLAIN`;
+      msg += ')';
+      logs.push({ round, category: 'spell', text: msg });
+    }
+  }
+}
+
+function chooseSpellForCaster(
+  caster,
+  round,
+  knownSpells,
+  gemVault,
+  allies,
+  enemies,
+  sideSummonCount,
+  field,
+  activeBattleEnchantments = null,
+  roundCataclysmCasts = null
+) {
   const scriptedId = caster.doctrine === 'custom' && round <= 5 ? caster.customScript[round - 1] : null;
   const doc = caster.doctrine === 'custom' ? 'balanced' : caster.doctrine;
   let bestScore = -Infinity;
@@ -1432,6 +1940,11 @@ function chooseSpellForCaster(caster, round, knownSpells, gemVault, allies, enem
       const availGems = gemVault[sp.path] || 0;
       if (availGems < sp.gemCost || caster.gemBudgetRemaining < sp.gemCost) continue;
     }
+
+    // Strict non-stacking guard for battlefield-wide enchantments & same-round cataclysmic AoEs
+    const enchKey = getBattlefieldEnchKey(sp, caster.side);
+    if (enchKey && activeBattleEnchantments?.has(enchKey)) continue;
+    if (isCataclysmicEvocation(sp) && roundCataclysmCasts?.has(`${caster.side}:${sp.id}`)) continue;
 
     // Strict summon cap enforcement
     if (sp.category === 'summon' || sp.effect === 'raise_dead' || sp.effect === 'summon') {
@@ -1533,9 +2046,20 @@ function executeSpell({
   logs,
   summonCounterRef,
   sideSummonCount,
+  activeBattleEnchantments = null,
+  roundCataclysmCasts = null,
 }) {
   // Dead / KO / Routing caster guard right at execution time
   if (!caster || !caster.alive || caster.fled || caster.unconscious || caster.routing) {
+    return false;
+  }
+
+  // Strict non-stacking guard BEFORE paying fatigue or gems
+  const enchKey = getBattlefieldEnchKey(spell, caster.side);
+  if (enchKey && activeBattleEnchantments?.has(enchKey)) {
+    return false;
+  }
+  if (isCataclysmicEvocation(spell) && roundCataclysmCasts?.has(`${caster.side}:${spell.id}`)) {
     return false;
   }
 
@@ -1621,12 +2145,15 @@ function executeSpell({
       path: spell.path,
       aoe: 3,
     });
-    logs.push({
+    const communionEntry = {
       round,
       category: 'spell',
+      unitIds: [caster.id, ...slaves.map((s) => s.id)],
       text: `${caster.name} opens ${spell.name} with ${slaves.length} slave mage(s)!`,
       detail: `Master +${boost} Path; 35% casting fatigue shared across ${slaves.length} slave(s)`,
-    });
+    };
+    logs.push(communionEntry);
+    logs.recordUnit?.(communionEntry.unitIds, communionEntry);
     return true;
   }
 
@@ -1641,6 +2168,7 @@ function executeSpell({
     const dir = caster.side === 'attacker' ? 1 : -1;
     const spawnBaseX = caster.tx + dir * rng.int(3, 6);
     const spawnBaseY = caster.ty + rng.int(-3, 3);
+    const spawnedIds = [];
 
     for (let i = 0; i < spawnCount; i++) {
       const summoned = createCombatant({
@@ -1660,6 +2188,13 @@ function executeSpell({
       });
       field.placeOnFreeTile(summoned, spawnBaseX + rng.int(-1, 1), spawnBaseY + rng.int(-2, 2), caster);
       allCombatants.push(summoned);
+      spawnedIds.push(summoned.id);
+      logs.recordUnit?.(summoned.id, {
+        round,
+        category: 'spell',
+        unitIds: [summoned.id, caster.id],
+        text: `Conjured by ${caster.name} via ${spell.name}.`,
+      });
       effects.push({
         type: 'summon',
         x1: caster.x,
@@ -1670,11 +2205,14 @@ function executeSpell({
         path: spell.path,
       });
     }
-    logs.push({
+    const summonEntry = {
       round,
       category: 'spell',
+      unitIds: [caster.id, ...spawnedIds],
       text: `${caster.name} casts ${spell.name}, conjuring ${spawnCount}× ${sumDef.name}!`,
-    });
+    };
+    logs.push(summonEntry);
+    logs.recordUnit?.(caster.id, summonEntry);
     return true;
   }
 
@@ -1795,6 +2333,17 @@ function executeSpell({
       }
     }
 
+    if (enchKey && activeBattleEnchantments) {
+      activeBattleEnchantments.set(enchKey, {
+        spell,
+        isGlobal: false,
+        casterSide: caster.side,
+        casterId: caster.id,
+        casterName: caster.name,
+        roundCast: round,
+      });
+    }
+
     if (affected[0] && affected[0].id !== caster.id) {
       setUnitHeading(caster, affected[0].x - caster.x, affected[0].y - caster.y);
     }
@@ -1818,12 +2367,25 @@ function executeSpell({
         : spell.effect === 'prot_buff'
         ? `+${spell.power} PROT`
         : undefined;
-    logs.push({
+    const buffEntry = {
       round,
       category: 'spell',
+      unitIds: [caster.id, ...affected.map((u) => u.id)],
       text: `${caster.name} casts ${spell.name}, empowering ${newlyBuffed > 0 ? newlyBuffed : affected.length} allies.`,
       detail: buffDetail,
-    });
+    };
+    logs.push(buffEntry);
+    logs.recordUnit?.(caster.id, buffEntry);
+    for (const u of affected) {
+      if (u.id === caster.id) continue;
+      logs.recordUnit?.(u.id, {
+        round,
+        category: 'spell',
+        unitIds: [u.id, caster.id],
+        text: `Empowered by ${caster.name}'s ${spell.name}.`,
+        detail: buffDetail,
+      });
+    }
     return true;
   }
 
@@ -1846,6 +2408,16 @@ function executeSpell({
       if (spell.id === 'relief') {
         t.fatigue = Math.max(0, t.fatigue - 28);
       }
+      if (t.id !== caster.id && (healAmt > 0 || spell.id === 'relief')) {
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, caster.id],
+          text: healAmt > 0
+            ? `${caster.name}'s ${spell.name} restores +${healAmt} HP.`
+            : `${caster.name}'s ${spell.name} relieves fatigue.`,
+        });
+      }
     }
     effects.push({
       type: 'heal',
@@ -1856,11 +2428,79 @@ function executeSpell({
       color: pColor,
       text: totalHealed > 0 ? `+${totalHealed} HP` : 'RESTORE',
     });
-    logs.push({
+    const healEntry = {
       round,
       category: 'spell',
+      unitIds: [caster.id, ...targets.map((t) => t.id)],
       text: `${caster.name} casts ${spell.name}, restoring ${totalHealed} HP across ${targets.length} unit(s).`,
+    };
+    logs.push(healEntry);
+    logs.recordUnit?.(caster.id, healEntry);
+    return true;
+  }
+
+  // --- UNIQUE GLOBAL BATTLEFIELD ENCHANTMENTS (Non-Stacking, Per-Round Pulse) ---
+  if (isGlobalBattleEnchantment(spell)) {
+    const anchor = enemiesInRange[0] || enemies[0];
+    if (!anchor) return false;
+    setUnitHeading(caster, anchor.x - caster.x, anchor.y - caster.y);
+    const impact = effects.length;
+    effects.push({
+      type: 'spell',
+      shooterId: caster.id,
+      x1: caster.x,
+      y1: caster.y,
+      x2: anchor.x,
+      y2: anchor.y,
+      color: pColor,
+      path: spell.path,
+      aoe: Math.max(2, Math.min(5, spell.aoe || 4)),
+      heavy: Boolean(!spell.fatigueOnly && spell.effect !== 'fear_debuff'),
     });
+
+    const ench = {
+      spell,
+      isGlobal: true,
+      casterSide: caster.side,
+      casterId: caster.id,
+      casterName: caster.name,
+      pathLvl,
+      factionId: sideSpec.factionId,
+      spellDmgMult: caster.spellDmgMult || 1.0,
+      shockSpellDmgMult: caster.shockSpellDmgMult || 1.2,
+      roundCast: round,
+    };
+    if (enchKey && activeBattleEnchantments) {
+      activeBattleEnchantments.set(enchKey, ench);
+    }
+
+    const res = applyBattlefieldEnchantmentPulse(ench, {
+      field,
+      combatants: allCombatants,
+      round,
+      rng,
+      effects,
+      logs,
+      isInitial: true,
+      impact,
+    });
+
+    let msg = `${caster.name} invokes Battlefield Enchantment: ${spell.name}`;
+    if (res.affected > 0) msg += ` (${res.affected} foes affected`;
+    if (res.totalDmg > 0) msg += `, ${res.totalDmg} DMG`;
+    if (res.totalKills > 0) msg += `, ${res.totalKills} SLAIN`;
+    if (res.affected > 0) msg += ')';
+    else msg += ' (enemies immune!)';
+
+    const enchEntry = {
+      round,
+      category: 'spell',
+      unitIds: [caster.id, ...enemies.map((e) => e.id)],
+      text: msg,
+      detail: 'Battlefield Enchantment — unique, non-stacking, pulses each round',
+    };
+    logs.push(enchEntry);
+    logs.recordUnit?.(caster.id, enchEntry);
     return true;
   }
 
@@ -1912,9 +2552,15 @@ function executeSpell({
   }
   if (hitTargets.length === 0) return false;
 
+  if (isCataclysmicEvocation(spell) && roundCataclysmCasts) {
+    roundCataclysmCasts.add(`${caster.side}:${spell.id}`);
+  }
+
   setUnitHeading(caster, primaryTarget.x - caster.x, primaryTarget.y - caster.y);
+  const impact = effects.length;
   effects.push({
     type: 'spell',
+    shooterId: caster.id,
     x1: caster.x,
     y1: caster.y,
     x2: primaryTarget.x,
@@ -1922,6 +2568,7 @@ function executeSpell({
     color: pColor,
     path: spell.path,
     aoe: Math.max(1, Math.min(5, spell.aoe || 1)),
+    heavy: Boolean((spell.aoe || 0) >= 2 && !spell.fatigueOnly && spell.effect !== 'web' && spell.effect !== 'fear_debuff'),
   });
 
   let totalDmg = 0;
@@ -1949,11 +2596,19 @@ function executeSpell({
       const penBase = 10 + excessPath + (caster.penBonus || 0);
       const penRoll = penBase + drnPen.total;
       const mrRoll = t.mr + drnMr.total;
+      const mrDetail = `Pen ${penBase}+DRN(${drnPen.total})=${penRoll} vs MR ${t.mr}+DRN(${drnMr.total})=${mrRoll}`;
       if (!sampleDetail) {
-        sampleDetail = `Pen ${penBase}+DRN(${drnPen.total})=${penRoll} vs MR ${t.mr}+DRN(${drnMr.total})=${mrRoll}`;
+        sampleDetail = mrDetail;
       }
       if (penRoll < mrRoll) {
         resistedCount++;
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, caster.id],
+          text: `${t.name} resists ${caster.name}'s ${spell.name} (MR).`,
+          detail: mrDetail,
+        });
         continue;
       }
     }
@@ -1961,14 +2616,19 @@ function executeSpell({
     // Control / Debuff effects
     if (spell.effect === 'soul_slay') {
       const dmg = Math.max(t.hp, 120);
-      t.hp = 0;
-      field.remove(t);
       totalDmg += dmg;
       totalKills++;
       caster.damageDealt += dmg;
       caster.kills++;
-      effects.push({ type: 'hit', x1: t.x, y1: t.y, x2: t.x, y2: t.y, color: pColor, text: 'SOUL SLAY!' });
-      effects.push({ type: 'death', x1: t.x, y1: t.y, x2: t.x, y2: t.y });
+      logs.recordUnit?.(t.id, {
+        round,
+        category: 'spell',
+        unitIds: [t.id, caster.id],
+        text: `${t.name} is struck by ${caster.name}'s ${spell.name} ⇒ SOUL SLAIN! [SLAIN]`,
+        detail: sampleDetail || undefined,
+      });
+      effects.push({ type: 'hit', unitId: t.id, dmg, impact, heavy: true, x1: t.x, y1: t.y, x2: t.x, y2: t.y, color: pColor, text: 'SOUL SLAY!' });
+      slay(field, t, effects, 'death', impact);
       continue;
     }
 
@@ -1978,6 +2638,12 @@ function executeSpell({
         t.webTurns = dur;
         t.webImmuneTurns = dur + 3;
         t.def = Math.max(2, t.def - 3);
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, caster.id],
+          text: `${t.name} is entangled by ${caster.name}'s ${spell.name} (${dur}r, -3 Def).`,
+        });
       }
       continue;
     }
@@ -1990,6 +2656,12 @@ function executeSpell({
           t.morale = Math.max(4, t.morale - 2);
           t.bloodRainDebuffed = true;
         }
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, caster.id],
+          text: `${t.name} is drenched by ${caster.name}'s ${spell.name} (+16 fatigue, -2 morale).`,
+        });
         continue;
       }
       if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.fearCooldown) {
@@ -2000,22 +2672,34 @@ function executeSpell({
         if (mRoll < dc) {
           t.routing = true;
           effects.push({ type: 'rout', x1: t.x, y1: t.y, x2: t.x, y2: t.y, text: 'TERROR!' });
+          logs.recordUnit?.(t.id, {
+            round,
+            category: 'morale',
+            unitIds: [t.id, caster.id],
+            text: `${t.name} is terrified by ${caster.name}'s ${spell.name} and ROUTS!`,
+            detail: `Morale roll ${mRoll} vs Terror DC ${dc}`,
+          });
         }
       }
       continue;
     }
 
     if (spell.effect === 'fatigue_debuff') {
-      const fatSkip = spell.id === 'rigor_mortis' && t.traits.has('undead');
+      const isPureFatigue = Boolean(spell.fatigueOnly || spell.id === 'rigor_mortis');
+      const isInanimate = t.traits.has('undead') ||
+        ['golem', 'automaton', 'monolith', 'colossus'].includes(t.spriteArchetype);
+      const fatSkip = spell.id === 'rigor_mortis' && isInanimate;
+      let fatGain = 0;
       if (!fatSkip) {
-        const res = getElementalResistance(t, spell.dmgType);
-        const fatGain = Math.round((14 + spell.power * 0.9) * (1 - res / 100));
-        applyFatigue(t, fatGain, effects);
+        const res = spell.dmgType ? getElementalResistance(t, spell.dmgType) : 0;
+        fatGain = Math.round((14 + spell.power * 0.9) * (1 - res / 100));
+        applyFatigue(t, fatGain, effects, impact);
         if (spell.id === 'shatter_armor') {
           t.protPenalty += 4;
         }
       }
-      if (spell.dmgType && spell.power >= 10 && !fatSkip) {
+      let raw = 0;
+      if (!isPureFatigue && spell.dmgType && spell.power >= 10 && !fatSkip) {
         const res = getElementalResistance(t, spell.dmgType);
         const drnD = rng.drn(true);
         const drnP = rng.drn(true);
@@ -2024,19 +2708,42 @@ function executeSpell({
           ap: Boolean(spell.ap),
           defenderFatigue: t.fatigue,
         });
-        let raw = Math.round(Math.max(0, spell.power + drnD.total - protRoll) * (1 - res / 100) * t.aoeDmgMult);
+        raw = Math.round(Math.max(0, spell.power + drnD.total - protRoll) * (1 - res / 100) * t.aoeDmgMult);
         if (raw > 0) {
           t.hp -= raw;
           totalDmg += raw;
           caster.damageDealt += raw;
+          if (hitTargets.length <= 12 || t === primaryTarget) {
+            effects.push({
+              type: 'hit',
+              unitId: t.id,
+              dmg: raw,
+              impact,
+              heavy: raw >= 14,
+              x1: t.x,
+              y1: t.y,
+              x2: t.x,
+              y2: t.y,
+              color: pColor,
+              text: `-${raw}`,
+            });
+          }
           if (t.hp <= 0) {
-            t.hp = 0;
-            field.remove(t);
+            slay(field, t, effects, spell.dmgType, impact);
             totalKills++;
             caster.kills++;
-            effects.push({ type: 'death', x1: t.x, y1: t.y, x2: t.x, y2: t.y });
           }
         }
+      }
+      if (!fatSkip && (raw > 0 || fatGain > 0)) {
+        logs.recordUnit?.(t.id, {
+          round,
+          category: 'spell',
+          unitIds: [t.id, caster.id],
+          text: raw > 0
+            ? `${t.name} hit by ${caster.name}'s ${spell.name} ⇒ ${raw} DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}`
+            : `${t.name} sapped by ${caster.name}'s ${spell.name} (+${fatGain} fatigue).`,
+        });
       }
       continue;
     }
@@ -2068,6 +2775,7 @@ function executeSpell({
       const cRes = getElementalResistance(t, 'cold');
       if (cRes < 85) {
         t.chillPenalty = Math.max(t.chillPenalty, 2);
+        t.chilledThisRound = Math.max(t.chilledThisRound || 0, 2);
         applyFatigue(t, Math.round(14 * (1 - cRes / 100)), effects);
       }
     } else if (spell.id === 'thunder_strike' || spell.id === 'battle_storm') {
@@ -2084,20 +2792,37 @@ function executeSpell({
       t.hp -= dmg;
       totalDmg += dmg;
       caster.damageDealt += dmg;
-      if (hitTargets.length <= 5 || t === primaryTarget) {
-        effects.push({ type: 'hit', x1: t.x, y1: t.y, x2: t.x, y2: t.y, color: pColor, text: `-${dmg}` });
+      if (hitTargets.length <= 16 || t === primaryTarget) {
+        effects.push({
+          type: 'hit',
+          unitId: t.id,
+          dmg,
+          impact,
+          heavy: Boolean((spell.aoe || 0) >= 2 || dmg >= 14),
+          x1: t.x,
+          y1: t.y,
+          x2: t.x,
+          y2: t.y,
+          color: pColor,
+          text: `-${dmg}`,
+        });
       }
       if (spell.effect === 'life_drain') {
         const heal = Math.min(caster.maxHp - caster.hp, Math.round(dmg * 0.45));
         if (heal > 0) caster.hp += heal;
       }
       if (t.hp <= 0) {
-        t.hp = 0;
-        field.remove(t);
+        slay(field, t, effects, spell.id === 'earthquake' ? 'crushed' : spell.dmgType, impact);
         totalKills++;
         caster.kills++;
-        effects.push({ type: 'death', x1: t.x, y1: t.y, x2: t.x, y2: t.y });
       }
+      logs.recordUnit?.(t.id, {
+        round,
+        category: 'spell',
+        unitIds: [t.id, caster.id],
+        text: `${t.name} struck by ${caster.name}'s ${spell.name} ⇒ ${dmg} DMG!${!t.alive ? ' [SLAIN]' : ''}`,
+        detail: `${(spell.dmgType || spell.path || 'magic').toUpperCase()} Roll ${rawRoll} vs Prot ${protRoll}${res ? ` (Res ${res}%)` : ''}`,
+      });
     }
   }
 
@@ -2109,12 +2834,15 @@ function executeSpell({
   if (spell.effect === 'web') msg += ` (entangled!)`;
   if (spell.effect === 'fatigue_debuff' && totalDmg === 0) msg += ` (sapped stamina!)`;
 
-  logs.push({
+  const spellEntry = {
     round,
     category: 'spell',
+    unitIds: [caster.id, ...hitTargets.map((t) => t.id)],
     text: msg,
     detail: sampleDetail || undefined,
-  });
+  };
+  logs.push(spellEntry);
+  logs.recordUnit?.(caster.id, spellEntry);
   return true;
 }
 
@@ -2127,30 +2855,84 @@ function missileReach(unit) {
   return unit.weapon.range * (unit.role === 'siege' ? 4.3 : 2.4);
 }
 
+function classifyRangedProjectile(atk, w, activeType) {
+  const name = String(w.name || '');
+  const arch = atk.spriteArchetype || '';
+  const isMagicProj = Boolean(
+    w.magic || activeType === 'magic' || activeType === 'fire' || activeType === 'cold' || activeType === 'shock' || activeType === 'death'
+  );
+  const heavyAoE = Boolean((w.aoe || 0) > 0 || atk.role === 'siege');
+
+  if (/aether|coil|plasma/i.test(name) || (isMagicProj && /cannon/i.test(name))) {
+    return { type: 'spell', proj: 'aether_cannon', color: '#78dcff', path: 'A', heavy: true };
+  }
+  if (/mortar|phosphorus|shell|bomb|grenade/i.test(name)) {
+    return { type: 'stone', proj: 'mortar', color: '#ff7b30', path: 'F', heavy: true };
+  }
+  if (/cannonball|cannon|culverin|bombard/i.test(name) || arch === 'cannon') {
+    return { type: 'stone', proj: 'cannonball', color: '#ffb04f', path: 'F', heavy: true };
+  }
+  if (/boulder|rock|trebuchet|catapult|stone/i.test(name) || arch === 'trebuchet') {
+    return { type: 'stone', proj: 'boulder', color: '#ff9038', path: 'F', heavy: true };
+  }
+  if (/musket|rifle|blunderbuss|pistol|arquebus|flintlock|handgonne|gun|thunder|shot/i.test(name) || arch === 'musketeer') {
+    return { type: 'bolt', proj: 'bullet', color: '#ffd984', heavy: heavyAoE };
+  }
+  if (/crossbow|arbalest|bolt|quarrel/i.test(name) || arch === 'crossbow') {
+    return { type: 'bolt', proj: 'bolt', color: '#e8d8b6', heavy: heavyAoE };
+  }
+  if (isMagicProj) {
+    const color = activeType === 'fire' ? '#ff9044'
+      : activeType === 'cold' ? '#6eb8f5'
+      : activeType === 'shock' ? '#88d8ff'
+      : activeType === 'poison' ? '#84e06c'
+      : activeType === 'death' ? '#b488ff'
+      : '#d2b0ff';
+    const path = activeType === 'fire' ? 'F'
+      : activeType === 'cold' ? 'W'
+      : activeType === 'shock' ? 'A'
+      : activeType === 'poison' ? 'N'
+      : activeType === 'death' ? 'D'
+      : 'S';
+    return { type: 'spell', proj: 'orb', color, path, heavy: Boolean(heavyAoE || w.dmg >= 22) };
+  }
+  if (/javelin|spear|harpoon|axe|pilum|lance|trident|glaive/i.test(name)) {
+    return { type: 'arrow', proj: 'javelin', color: '#d8be8e', heavy: heavyAoE };
+  }
+  if (/dart|blowgun|needle|sting|quill|shard|spit|acid|bile|venom|thorn/i.test(name)) {
+    return { type: 'arrow', proj: 'dart', color: activeType === 'poison' ? '#8ce06c' : '#d6dfc8', heavy: false };
+  }
+  return { type: 'arrow', proj: 'arrow', color: '#e6d4ad', heavy: heavyAoE };
+}
+
 function resolveRangedAttack(atk, target, field, round, context, rng, effects, logs, logCounterRef) {
   if (!atk || !atk.alive || atk.fled || atk.unconscious || atk.routing || !target || !target.alive) return;
   const w = atk.weapon;
   atk.ammo = Math.max(0, atk.ammo - 1);
+  if ((w.reload || 0) > 1) atk.reloadCd = w.reload;
   atk.action = 'ranged';
   setUnitHeading(atk, target.x - atk.x, target.y - atk.y);
   applyFatigue(atk, Math.max(1, Math.floor(atk.enc * (atk.halfFatigue ? 0.25 : 0.5))), effects);
 
   // Exact Dominions 6 Ranged Precision & Discrete Tile-Scatter
-  const effPrec = atk.prec + (w.precMod || 0) - Math.floor(atk.fatigue / 20);
+  // Firing into an engaged melee adjacent to friendly troops suffers -2 Precision.
+  const meleePenalty = w.aoe === 0 && field.hasAdjacentSide(target.tx, target.ty, atk.side) ? -2 : 0;
+  const effPrec = atk.prec + (w.precMod || 0) + meleePenalty - Math.floor(atk.fatigue / 20);
   const scatter = computeDom6Scatter(atk.tx, atk.ty, target.tx, target.ty, effPrec, rng, TILES_W, TILES_H);
   const landCenter = {
     x: (scatter.tx + 0.5) * TILE_SIZE,
     y: (scatter.ty + 0.5) * TILE_SIZE,
   };
   const activeType = resolveWeaponDamageType(w, rng);
-  const isMagicProj = activeType === 'magic' || activeType === 'fire' || activeType === 'cold' || activeType === 'shock';
+  const projInfo = classifyRangedProjectile(atk, w, activeType);
 
-  // Determine struck unit(s) in the actual landing square (size-weighted selection, stray friendly fire on scatter!)
+  // Determine struck unit(s) in the actual landing square:
+  // Dominions 6 square occupancy rule (capacity 6): sparse tiles have empty ground where missiles miss!
   let hitTargets = [];
   if (w.aoe > 0) {
-    const enemyHits = field.inRadius(landCenter, target.side, w.aoe * 1.45);
+    const enemyHits = field.inRadius(landCenter, target.side, w.aoe * 1.45, true);
     if (scatter.deviation > 0) {
-      const strayAllies = field.inRadius(landCenter, atk.side, Math.max(1, w.aoe * 0.85));
+      const strayAllies = field.inRadius(landCenter, atk.side, Math.max(1, w.aoe * 0.85), true);
       hitTargets = enemyHits.concat(strayAllies);
     } else {
       hitTargets = enemyHits;
@@ -2162,26 +2944,36 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
     if (candidates.length > 0) {
       let totalSize = 0;
       for (const c of candidates) totalSize += Math.max(1, c.size || 2);
-      let pick = rng.next() * totalSize;
-      let chosen = candidates[candidates.length - 1];
-      for (const c of candidates) {
-        pick -= Math.max(1, c.size || 2);
-        if (pick <= 0) { chosen = c; break; }
+      const effectiveCoverage = scatter.deviation === 0 && scatter.tileDist <= 5
+        ? Math.min(SQUARE_CAPACITY, totalSize + 1)
+        : totalSize;
+      const hitRoll = rng.next() * Math.max(SQUARE_CAPACITY, effectiveCoverage);
+      if (hitRoll < effectiveCoverage) {
+        let pick = rng.next() * totalSize;
+        let chosen = candidates[candidates.length - 1];
+        for (const c of candidates) {
+          pick -= Math.max(1, c.size || 2);
+          if (pick <= 0) { chosen = c; break; }
+        }
+        hitTargets = [chosen];
       }
-      hitTargets = [chosen];
     }
   }
 
   const visualEnd = hitTargets.length === 1 ? hitTargets[0] : landCenter;
+  const impact = effects.length;
   effects.push({
-    type: isMagicProj ? 'spell' : 'arrow',
+    type: projInfo.type,
+    proj: projInfo.proj,
+    shooterId: atk.id,
     x1: atk.x,
     y1: atk.y,
     x2: visualEnd.x,
     y2: visualEnd.y,
-    color: isMagicProj ? (activeType === 'fire' ? '#ff9044' : activeType === 'cold' ? '#6eb8f5' : '#d2b0ff') : '#dfd0b0',
-    path: activeType === 'fire' ? 'F' : activeType === 'cold' ? 'W' : activeType === 'shock' ? 'A' : 'S',
+    color: projInfo.color,
+    path: projInfo.path,
     aoe: w.aoe || 0,
+    heavy: projInfo.heavy,
   });
 
   if (hitTargets.length === 0) return;
@@ -2206,7 +2998,7 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
       const shieldMissileParry = def.shield ? def.shield.parry * 2 : 0;
 
       if (fendBonus > 0 && missileAtt <= baseMissileDef + fendBonus) {
-        effects.push({ type: 'shield', x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'FEND!' });
+        effects.push({ type: 'shield', unitId: def.id, impact, x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'FEND!' });
         continue;
       }
       if (def.shield && missileAtt <= baseMissileDef + fendBonus + shieldMissileParry) {
@@ -2236,7 +3028,7 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
     const dmgRoll = dmgBase + drnDmg.total;
 
     if (shieldHit) {
-      applyShieldBreakage(def, dmgRoll, activeType, effects, round, logs, logCounterRef);
+      applyShieldBreakage(def, dmgRoll, activeType, effects, round, logs, logCounterRef, atk.id);
     }
 
     let hpDmg = Math.max(0, dmgRoll - protRoll);
@@ -2262,21 +3054,25 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
 
     if (hpDmg <= 0) {
       if (shieldHit) {
-        effects.push({ type: 'shield', x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'SHIELD!' });
+        effects.push({ type: 'shield', unitId: def.id, impact, x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'SHIELD!' });
       }
       continue;
     }
 
     if (activeType === 'blunt' && hitLoc === 'head') {
-      applyFatigue(def, 6, effects);
+      applyFatigue(def, 6, effects, impact);
     }
 
     def.hp -= hpDmg;
     if (def.side !== atk.side) atk.damageDealt += hpDmg;
     effects.push({
       type: 'hit',
-      x1: def.x,
-      y1: def.y,
+      unitId: def.id,
+      dmg: hpDmg,
+      impact,
+      heavy: Boolean(projInfo.heavy || isCrit || hpDmg >= 14),
+      x1: atk.x,
+      y1: atk.y,
       x2: def.x,
       y2: def.y,
       color: isCrit ? '#ff3b30' : '#ff8a68',
@@ -2284,22 +3080,23 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
     });
 
     if (def.hp <= 0) {
-      def.hp = 0;
-      field.remove(def);
+      slay(field, def, effects, projInfo.heavy && activeType === 'blunt' ? 'crushed' : activeType, impact);
       if (def.side !== atk.side) atk.kills++;
-      effects.push({ type: 'death', x1: def.x, y1: def.y, x2: def.x, y2: def.y });
     }
 
+    const strayTag = def.side === atk.side ? ' [STRAY FIRE!]' : '';
+    const locTag = hitLoc === 'head' ? ' [HEAD]' : '';
+    const rangedEntry = {
+      round,
+      category: 'ranged',
+      unitIds: [atk.id, def.id],
+      text: `${atk.name} hits ${def.name} with ${w.name}${locTag}${strayTag} ⇒ ${hpDmg} DMG${!def.alive ? ' [SLAIN]' : ''}`,
+      detail: `${activeType.toUpperCase()} Dmg ${dmgBase}+DRN(${drnDmg.total})=${dmgRoll} vs Prot ${protRoll} (Dev ${scatter.deviation})`,
+    };
+    logs.recordUnit?.(rangedEntry.unitIds, rangedEntry);
     if (logCounterRef.count < 3 && (hpDmg >= 8 || !def.alive || w.aoe > 0 || isCrit)) {
       logCounterRef.count++;
-      const strayTag = def.side === atk.side ? ' [STRAY FIRE!]' : '';
-      const locTag = hitLoc === 'head' ? ' [HEAD]' : '';
-      logs.push({
-        round,
-        category: 'ranged',
-        text: `${atk.name} hits ${def.name} with ${w.name}${locTag}${strayTag} ⇒ ${hpDmg} DMG${!def.alive ? ' [SLAIN]' : ''}`,
-        detail: `${activeType.toUpperCase()} Dmg ${dmgBase}+DRN(${drnDmg.total})=${dmgRoll} vs Prot ${protRoll} (Dev ${scatter.deviation})`,
-      });
+      logs.push(rangedEntry);
     }
   }
 }
@@ -2356,14 +3153,17 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
           y2: atk.y,
           text: 'REPEL!',
         });
+        const repelEntry = {
+          round,
+          category: 'melee',
+          unitIds: [def.id, atk.id],
+          text: `${def.name} repels ${atk.name} with ${def.weapon.name}!`,
+          detail: `Len ${def.weapon.length} vs ${w.length}, Repel ${repelAtt} vs ${repelDef}`,
+        };
+        logs.recordUnit?.(repelEntry.unitIds, repelEntry);
         if (meleeLogCounterRef.count < 7) {
           meleeLogCounterRef.count++;
-          logs.push({
-            round,
-            category: 'melee',
-            text: `${def.name} repels ${atk.name} with ${def.weapon.name}!`,
-            detail: `Len ${def.weapon.length} vs ${w.length}, Repel ${repelAtt} vs ${repelDef}`,
-          });
+          logs.push(repelEntry);
         }
         return;
       } else {
@@ -2372,10 +3172,8 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
         def.damageDealt += 1;
         effects.push({ type: 'hit', x1: atk.x, y1: atk.y, x2: atk.x, y2: atk.y, color: '#e6c57a', text: '-1' });
         if (atk.hp <= 0) {
-          atk.hp = 0;
-          field.remove(atk);
+          slay(field, atk, effects, def.weapon.type || 'pierce');
           def.kills++;
-          effects.push({ type: 'death', x1: atk.x, y1: atk.y, x2: atk.x, y2: atk.y });
           return;
         }
       }
@@ -2407,17 +3205,21 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
   const drnA = rng.drn(true);
   const drnD = rng.drn(true);
   const atkSkill = atk.att + wedgeBonus + ambushBonus - chillMod - attPenalty - Math.floor(atk.fatigue / 20);
+  // Routing units fleeing with their back turned lose shield parry and suffer -4 Defence.
+  const routPenalty = def.routing ? 4 : 0;
   const defSkill = def.unconscious
     ? 0
-    : Math.max(0, def.def - Math.floor(def.fatigue / 10) - harassment);
+    : Math.max(0, def.def - Math.floor(def.fatigue / 10) - harassment - routPenalty);
 
   const attRoll = atkSkill + drnA.total;
   const baseDef = defSkill + drnD.total;
-  const shieldParry = !def.unconscious && def.shield ? def.shield.parry : 0;
+  const shieldParry = !def.unconscious && !def.routing && def.shield ? def.shield.parry : 0;
   const totalDef = baseDef + shieldParry;
 
+  const slashImpact = effects.length;
   effects.push({
     type: 'slash',
+    shooterId: atk.id,
     x1: atk.x,
     y1: atk.y,
     x2: def.x,
@@ -2427,7 +3229,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
 
   if (attRoll <= baseDef) {
     if (shieldParry > 0 && attRoll > baseDef - 2 && rng.chance(0.35)) {
-      effects.push({ type: 'shield', x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'PARRY!' });
+      effects.push({ type: 'shield', unitId: def.id, impact: slashImpact, x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'PARRY!' });
     }
     return;
   }
@@ -2451,7 +3253,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
   const dmgRoll = dmgBase + drnDmg.total;
 
   if (shieldHit) {
-    applyShieldBreakage(def, dmgRoll, activeType, effects, round, logs, meleeLogCounterRef);
+    applyShieldBreakage(def, dmgRoll, activeType, effects, round, logs, meleeLogCounterRef, atk.id);
   }
 
   const armorProt = getLocationProtection(def, hitLoc);
@@ -2496,7 +3298,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
 
   if (hpDmg <= 0) {
     if (shieldHit) {
-      effects.push({ type: 'shield', x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'SHIELD!' });
+      effects.push({ type: 'shield', unitId: def.id, impact: slashImpact, x1: def.x, y1: def.y, x2: def.x, y2: def.y, text: 'SHIELD!' });
     }
     return;
   }
@@ -2515,7 +3317,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
     def.att = Math.max(1, def.att - 2);
     def.def = Math.max(1, def.def - 2);
   } else if (activeType === 'blunt' && hitLoc === 'head') {
-    applyFatigue(def, 6, effects);
+    applyFatigue(def, 6, effects, slashImpact);
   }
 
   def.hp -= hpDmg;
@@ -2523,8 +3325,12 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
 
   effects.push({
     type: 'hit',
-    x1: def.x,
-    y1: def.y,
+    unitId: def.id,
+    dmg: hpDmg,
+    impact: slashImpact,
+    heavy: Boolean(decapitated || isCrit || hpDmg >= 14 || atk.size >= 4),
+    x1: atk.x,
+    y1: atk.y,
     x2: def.x,
     y2: def.y,
     color: decapitated ? '#ff2a2a' : isCrit ? '#ff4040' : cleanHit ? '#ff6452' : '#f0a654',
@@ -2542,10 +3348,8 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
     const refl = Math.max(1, Math.round(hpDmg * def.bloodReflect));
     atk.hp -= refl;
     if (atk.hp <= 0) {
-      atk.hp = 0;
-      field.remove(atk);
+      slay(field, atk, effects, 'death', slashImpact);
       def.kills++;
-      effects.push({ type: 'death', x1: atk.x, y1: atk.y, x2: atk.x, y2: atk.y });
     }
   }
   if (def.fireShieldPower > 0 && atk.alive) {
@@ -2559,38 +3363,38 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
     if (burn > 0) {
       atk.hp -= burn;
       if (atk.hp <= 0) {
-        atk.hp = 0;
-        field.remove(atk);
+        slay(field, atk, effects, 'fire', slashImpact);
         def.kills++;
-        effects.push({ type: 'death', x1: atk.x, y1: atk.y, x2: atk.x, y2: atk.y });
       }
     }
   }
   if (def.frostWard && atk.alive && !atk.traits.has('cold_immune') && !atk.traits.has('cold_res') && (atk.coldRes || 0) < 100) {
     atk.chillPenalty = Math.max(atk.chillPenalty, 2);
-    applyFatigue(atk, 5, effects);
+    atk.chilledThisRound = Math.max(atk.chilledThisRound || 0, 2);
+    applyFatigue(atk, 5, effects, slashImpact);
   }
 
   // Death check
   const killed = def.hp <= 0;
   if (killed) {
-    def.hp = 0;
-    field.remove(def);
+    slay(field, def, effects, activeType, slashImpact);
     atk.kills++;
-    effects.push({ type: 'death', x1: def.x, y1: def.y, x2: def.x, y2: def.y });
   }
 
   // Crisp Dom6 mathematical combat log line with clean text & detail separation!
+  const tag = decapitated ? 'DECAP' : isCrit ? 'CRIT' : cleanHit ? 'CLEAN' : 'SHIELD';
+  const locTag = hitLoc === 'head' ? ' [HEAD]' : '';
+  const meleeEntry = {
+    round,
+    category: 'melee',
+    unitIds: [atk.id, def.id],
+    text: `${atk.name} strikes ${def.name} (${w.name}${locTag}) [${tag}] ⇒ ${hpDmg} DMG!${killed ? ' [SLAIN]' : ''}`,
+    detail: `${activeType.toUpperCase()} Att ${atkSkill}+DRN(${drnA.total})=${attRoll} vs Def ${defSkill}+DRN(${drnD.total})=${baseDef} | Dmg ${dmgBase}+DRN(${drnDmg.total})=${dmgRoll} vs ${hitLoc} Prot ${effProt}+DRN(${drnProt.total})=${protRoll}`,
+  };
+  logs.recordUnit?.(meleeEntry.unitIds, meleeEntry);
   if (meleeLogCounterRef.count < 7 && (killed || isCrit || hpDmg >= 10 || atk.isCommander || def.isCommander || atk.isPretender || def.isPretender)) {
     meleeLogCounterRef.count++;
-    const tag = decapitated ? 'DECAP' : isCrit ? 'CRIT' : cleanHit ? 'CLEAN' : 'SHIELD';
-    const locTag = hitLoc === 'head' ? ' [HEAD]' : '';
-    logs.push({
-      round,
-      category: 'melee',
-      text: `${atk.name} strikes ${def.name} (${w.name}${locTag}) [${tag}] ⇒ ${hpDmg} DMG!${killed ? ' [SLAIN]' : ''}`,
-      detail: `${activeType.toUpperCase()} Att ${atkSkill}+DRN(${drnA.total})=${attRoll} vs Def ${defSkill}+DRN(${drnD.total})=${baseDef} | Dmg ${dmgBase}+DRN(${drnDmg.total})=${dmgRoll} vs ${hitLoc} Prot ${effProt}+DRN(${drnProt.total})=${protRoll}`,
-    });
+    logs.push(meleeEntry);
   }
 
   // Trample / Melee AoE Cleave splash against smaller nearby targets
@@ -2607,12 +3411,30 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
       if (sDmg > 0) {
         splashTarget.hp -= sDmg;
         atk.damageDealt += sDmg;
-        if (splashTarget.hp <= 0) {
-          splashTarget.hp = 0;
-          field.remove(splashTarget);
+        effects.push({
+          type: 'hit',
+          unitId: splashTarget.id,
+          dmg: sDmg,
+          impact: slashImpact,
+          heavy: true,
+          x1: atk.x,
+          y1: atk.y,
+          x2: splashTarget.x,
+          y2: splashTarget.y,
+          color: '#ff6452',
+          text: `-${sDmg}`,
+        });
+        const splashKilled = splashTarget.hp <= 0;
+        if (splashKilled) {
+          slay(field, splashTarget, effects, atk.traits.has('trample') ? 'crushed' : activeType, slashImpact);
           atk.kills++;
-          effects.push({ type: 'death', x1: splashTarget.x, y1: splashTarget.y, x2: splashTarget.x, y2: splashTarget.y });
         }
+        logs.recordUnit?.([atk.id, splashTarget.id], {
+          round,
+          category: 'melee',
+          unitIds: [atk.id, splashTarget.id],
+          text: `${atk.name} cleaves ${splashTarget.name} (${w.name}) ⇒ ${sDmg} DMG!${splashKilled ? ' [SLAIN]' : ''}`,
+        });
       }
     }
   }
@@ -2623,29 +3445,233 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
 // ---------------------------------------------------------------------------
 
 function compactFrameEffects(effects) {
-  if (!effects || effects.length <= 72) return effects;
-  const kept = [];
-  let minorCount = 0;
+  if (!effects || effects.length <= 160) return effects;
+  const isMissile = (ef) => ef.type === 'arrow' || ef.type === 'bolt' || ef.type === 'stone';
+  const isEssential = (ef) => (
+    ef.heavy ||
+    (ef.aoe || 0) > 0 ||
+    ef.type === 'spell' ||
+    ef.type === 'summon' ||
+    ef.type === 'rout' ||
+    ef.type === 'death' ||
+    ef.type === 'repel' ||
+    ef.type === 'heal'
+  );
+
+  // Evenly sample non-heavy missiles across both sides so later batteries/archers are never starved.
+  let totalLightMissiles = 0;
   for (let i = 0; i < effects.length; i++) {
     const ef = effects[i];
-    if (
-      ef.type === 'spell' ||
-      ef.type === 'summon' ||
-      ef.type === 'rout' ||
-      ef.type === 'death' ||
-      ef.type === 'repel' ||
-      ef.type === 'heal'
-    ) {
-      kept.push(ef);
-    } else if (minorCount < 56) {
-      kept.push(ef);
+    if (isMissile(ef) && !ef.heavy && !(ef.aoe > 0)) totalLightMissiles++;
+  }
+  const MAX_LIGHT_MISSILES = 84;
+  const MAX_LINKED_HITS = 128;
+  const MAX_OTHER_MINOR = 64;
+  const keepStep = totalLightMissiles > MAX_LIGHT_MISSILES ? totalLightMissiles / MAX_LIGHT_MISSILES : 1;
+
+  const kept = [];
+  const impacts = new Map();
+  let seenLightMissile = 0;
+  let nextKeepAt = 0;
+  let linkedHitCount = 0;
+  let minorCount = 0;
+
+  for (let i = 0; i < effects.length; i++) {
+    const ef = effects[i];
+    const origImpact = ef.impact;
+    if (origImpact != null) ef.impact = impacts.get(origImpact);
+
+    let keep = false;
+    if (isEssential(ef)) {
+      keep = true;
+    } else if (isMissile(ef)) {
+      if (seenLightMissile + 1e-6 >= nextKeepAt) {
+        keep = true;
+        nextKeepAt += keepStep;
+      }
+      seenLightMissile++;
+    } else if ((ef.type === 'hit' || ef.type === 'shield') && ef.impact != null && linkedHitCount < MAX_LINKED_HITS) {
+      keep = true;
+      linkedHitCount++;
+    } else if (minorCount < MAX_OTHER_MINOR) {
+      keep = true;
       minorCount++;
+    }
+
+    if (keep) {
+      if (ef.type === 'spell' || ef.type === 'slash' || isMissile(ef)) {
+        impacts.set(i, kept.length);
+      }
+      kept.push(ef);
     }
   }
   return kept;
 }
 
-function snapshotFrame(round, combatants, effects, logs) {
+const BUFF_DISPLAY_LABELS = {
+  bless: '+Blessed',
+  arrow_fend: '+Arrow Fend',
+  fog_warriors: '+Fog Warriors',
+  liquid_body: '+Liquid Body',
+  mirror_image: '+Mirror Image',
+  antimagic: '+Antimagic',
+  frost_armor: '+Rime Armor',
+  wind_guide: '+Wind Guide',
+  prot_buff: '+Armor Buff',
+  att_buff: '+Strength/Attack Buff',
+  regen_buff: '+Regeneration',
+  fire_shield: '+Fire Shield',
+  blood_vengeance: '+Blood Vengeance',
+};
+
+function buildUnitCardMeta(u) {
+  return {
+    id: u.id,
+    unitId: u.unitId,
+    name: u.name,
+    side: u.side,
+    role: u.role,
+    spriteArchetype: u.spriteArchetype,
+    isCommander: u.isCommander,
+    isPretender: u.isPretender,
+    isSummon: Boolean(u.isSummon),
+    headCount: u.headCount || 1,
+    size: u.size ?? 2,
+    base: { ...(u.baseStats || {}) },
+    weapon: {
+      name: u.weapon?.name || 'Iron Blade',
+      dmg: u.weapon?.dmg ?? 8,
+      baseDmg: u.baseStats?.dmg ?? (u.weapon?.dmg ?? 8),
+      type: u.weapon?.type || 'slash',
+      range: u.weapon?.range ?? 0,
+      aoe: u.weapon?.aoe ?? 0,
+      ap: Boolean(u.weapon?.ap),
+      an: Boolean(u.weapon?.an),
+      magic: Boolean(u.weapon?.magic),
+      reload: u.weapon?.reload ?? 0,
+      attacks: u.weapon?.attacks ?? 1,
+      maxAmmo: u.weapon?.ammo ?? 0,
+    },
+    shield: u.shield
+      ? { name: u.shield.name || 'Shield', prot: u.shield.prot ?? 12, parry: u.shield.parry ?? 3 }
+      : null,
+    basePaths: { ...(u.basePaths || {}) },
+    paths: { ...(u.paths || {}) },
+    baseTraits: [...(u.baseTraits || [])],
+    items: [...(u.equippedItemNames || [])],
+    startModifiers: [...(u.startModifiers || [])],
+  };
+}
+
+function collectUnitDynamicStats(u, round, activeBattleEnchantments) {
+  const attFatiguePen = Math.floor(u.fatigue / 20);
+  const defFatiguePen = Math.floor(u.fatigue / 10);
+  const wedgeBonus = u.formation === 'wedge' && round >= 1 && round <= 4 ? 2 : 0;
+  const ambushBonus = u.ambushBonus && round >= 1 && round <= 3 ? 2 : 0;
+  const chillPen = Math.max(u.chillPenalty || 0, u.chilledThisRound || 0);
+
+  const effAtt = Math.max(0, u.att + wedgeBonus + ambushBonus - chillPen - attFatiguePen);
+  const effDef = u.unconscious ? 0 : Math.max(0, u.def - defFatiguePen);
+  const effProt = Math.max(0, u.prot - (u.protPenalty || 0));
+  const effAp = u.unconscious || u.webTurns > 0 || u.stunTurns > 0 ? 0 : u.ap;
+
+  const mods = [];
+  const seen = new Set();
+  const pushMod = (label) => {
+    if (!label || seen.has(label)) return;
+    seen.add(label);
+    mods.push(label);
+  };
+
+  if (u.startModifiers) {
+    for (const m of u.startModifiers) pushMod(m);
+  }
+  if (u.activeBuffs) {
+    for (const key of u.activeBuffs) {
+      if (key === 'bless') {
+        pushMod('+Blessed');
+      } else if (key === 'prot_buff' && u.buffValues?.prot_buff) {
+        pushMod(`+Armor (+${u.buffValues.prot_buff} Prot)`);
+      } else if (key === 'att_buff' && u.buffValues?.att_buff) {
+        pushMod(`+Battle Might (+${u.buffValues.att_buff} Str/Att)`);
+      } else if (key === 'antimagic' && u.buffValues?.antimagic) {
+        pushMod(`+Antimagic (+${u.buffValues.antimagic} MR)`);
+      } else if (key === 'wind_guide' && u.buffValues?.wind_guide) {
+        pushMod(`+Wind Guide (+${u.buffValues.wind_guide} Prec)`);
+      } else if (key === 'regen_buff' && u.buffValues?.regen_buff) {
+        pushMod(`+Regeneration (${Math.min(15, u.regenPct)}%)`);
+      } else if (key === 'fire_shield' && u.fireShieldPower > 0) {
+        pushMod(`+Fire Shield (${u.fireShieldPower})`);
+      } else {
+        pushMod(BUFF_DISPLAY_LABELS[key] || `+${key}`);
+      }
+    }
+  }
+  if (u.berserkActive) pushMod('+Berserk (+3 Str/Att, -2 Def)');
+  if (u.inCommunion) {
+    pushMod(
+      u.communionRole === 'master'
+        ? `+Communion Master (+${u.communionBoost || 1} Path)`
+        : '+Communion Slave'
+    );
+  }
+  if (wedgeBonus > 0) pushMod('+Wedge Charge (+2 Att)');
+  if (ambushBonus > 0) pushMod('+Ambush (+2 Att)');
+  if (u.solarWeapons) pushMod('+Solar Weapons');
+
+  // Active debuffs & penalties
+  if (u.unconscious) {
+    pushMod(attFatiguePen > 0 ? `-Unconscious (0 Def, -${attFatiguePen} Att)` : '-Unconscious (0 Def)');
+  } else if (defFatiguePen > 0 || attFatiguePen > 0) {
+    const parts = [];
+    if (attFatiguePen > 0) parts.push(`-${attFatiguePen} Att`);
+    if (defFatiguePen > 0) parts.push(`-${defFatiguePen} Def`);
+    pushMod(`-Fatigue (${parts.join(', ')})`);
+  }
+  if (u.webTurns > 0) pushMod(`-Webbed (${u.webTurns}r, -3 Def, 0 AP)`);
+  if (u.stunTurns > 0) pushMod(`-Stunned (${u.stunTurns}r)`);
+  if (chillPen > 0) pushMod(`-Chilled (-${chillPen} Att)`);
+  if (u.protPenalty > 0 && !u.blightPoisonAura) pushMod(`-Shattered Armor (-${u.protPenalty} Prot)`);
+  else if (u.protPenalty > 2 && u.blightPoisonAura) pushMod(`-Armor Cracked (-${u.protPenalty} Prot)`);
+  if (u.bloodRainDebuffed) pushMod('-Blood Rain (-2 Morale)');
+  if (u.groundedByStorm) pushMod('-Grounded (Tempest)');
+
+  if (activeBattleEnchantments && activeBattleEnchantments.size > 0) {
+    for (const ench of activeBattleEnchantments.values()) {
+      if (!ench.isGlobal || ench.casterSide === u.side) continue;
+      if ((ench.spell.id === 'rigor_mortis' || ench.spell.id === 'foul_vapors' || ench.spell.id === 'blood_rain') && isInanimateUnit(u)) {
+        continue;
+      }
+      if (ench.spell.id === 'heat_from_hell' && getElementalResistance(u, 'fire') >= 100) {
+        continue;
+      }
+      pushMod(`-${ench.spell.name}`);
+    }
+  }
+
+  return {
+    att: effAtt,
+    def: effDef,
+    str: u.str,
+    prot: effProt,
+    mr: u.mr,
+    prec: u.prec,
+    ap: effAp,
+    dmg: u.weapon?.dmg ?? 8,
+    ammo: u.weapon?.range > 0 ? Math.max(0, u.ammo ?? 0) : null,
+    reloadCd: u.weapon?.reload > 0 ? Math.max(0, u.reloadCd ?? 0) : 0,
+    regenPct: Math.min(15, u.regenPct || 0),
+    fireRes: getElementalResistance(u, 'fire'),
+    coldRes: getElementalResistance(u, 'cold'),
+    shockRes: getElementalResistance(u, 'shock'),
+    poisonRes: getElementalResistance(u, 'poison'),
+    communionBoost: u.communionBoost || 0,
+    damageDealt: Math.round(u.damageDealt || 0),
+    mods,
+  };
+}
+
+function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantments = null) {
   let attackerAlive = 0;
   let defenderAlive = 0;
   let attackerSummonsAlive = 0;
@@ -2669,6 +3695,7 @@ function snapshotFrame(round, combatants, effects, logs) {
         else defenderAlive += heads;
       }
     }
+    const dyn = collectUnitDynamicStats(u, round, activeBattleEnchantments);
     units[i] = {
       id: u.id,
       side: u.side,
@@ -2688,6 +3715,25 @@ function snapshotFrame(round, combatants, effects, logs) {
       maxHp: Math.round(u.maxHp),
       fatigue: Math.round(u.fatigue),
       morale: u.morale,
+      att: dyn.att,
+      def: dyn.def,
+      str: dyn.str,
+      prot: dyn.prot,
+      mr: dyn.mr,
+      prec: dyn.prec,
+      ap: dyn.ap,
+      dmg: dyn.dmg,
+      ammo: dyn.ammo,
+      reloadCd: dyn.reloadCd,
+      regenPct: dyn.regenPct,
+      fireRes: dyn.fireRes,
+      coldRes: dyn.coldRes,
+      shockRes: dyn.shockRes,
+      poisonRes: dyn.poisonRes,
+      communionBoost: dyn.communionBoost,
+      damageDealt: dyn.damageDealt,
+      mods: dyn.mods,
+      kills: u.kills || 0,
       routing: u.routing,
       alive: u.alive,
       dead: !u.alive,
@@ -2702,8 +3748,14 @@ function snapshotFrame(round, combatants, effects, logs) {
       action: u.alive ? u.action : 'dead',
       animSeed: u.animSeed,
     };
+    if (u.deathKind) units[i].deathKind = u.deathKind;
     if (!isActive) u.finalFrame = units[i];
   }
+  const activeEnchantments = activeBattleEnchantments
+    ? Array.from(activeBattleEnchantments.values())
+        .filter((e) => e.isGlobal)
+        .map((e) => e.spell.name)
+    : [];
   return {
     round,
     attackerAlive,
@@ -2712,6 +3764,7 @@ function snapshotFrame(round, combatants, effects, logs) {
     defenderSummonsAlive,
     attackerTotalAlive: attackerAlive + attackerSummonsAlive,
     defenderTotalAlive: defenderAlive + defenderSummonsAlive,
+    activeEnchantments,
     units,
     effects: compactFrameEffects(effects),
     logs,
@@ -2753,10 +3806,12 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
   for (const u of combatants) {
     if (u.side !== side || u.isSummon || !u.alive) continue;
 
-    // Routing units from the losing side suffer 25% pursuit casualties
+    // Real pursuit happens on the battlefield until fleeing units exit the map;
+    // only apply fallback 25% pursuit loss if MAX_ROUNDS ended a battle mid-pursuit.
+    const truncatedPursuit = !sideWon && u.routing && !u.fled;
     let survivingHeads = 0;
     if (u.headCount === 1) {
-      if (!sideWon && u.routing && !u.isPretender && rng.chance(0.25)) {
+      if (truncatedPursuit && !u.isPretender && rng.chance(0.25)) {
         survivingHeads = 0;
       } else {
         survivingHeads = 1;
@@ -2764,7 +3819,7 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
     } else {
       const hpFrac = clamp(u.hp / Math.max(1, u.maxHp), 0.1, 1);
       survivingHeads = Math.max(1, Math.min(u.headCount, Math.ceil(u.headCount * hpFrac)));
-      if (!sideWon && u.routing) {
+      if (truncatedPursuit) {
         survivingHeads = Math.max(0, Math.floor(survivingHeads * 0.75));
       }
     }
@@ -2924,6 +3979,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     }
   }
   const cmdShockApplied = { attacker: false, defender: false };
+  let pursuitAnnounced = false;
 
   const atkKnownSpells = getKnownCombatSpells(attackerSpec);
   const defKnownSpells = getKnownCombatSpells(defenderSpec);
@@ -2935,7 +3991,20 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
 
   const frames = [];
   const allLogs = [];
+  const unitLogs = {};
+  const recordUnit = (ids, entry) => {
+    if (!ids) return;
+    const list = Array.isArray(ids) ? ids : [ids];
+    for (let i = 0; i < list.length; i++) {
+      const uid = list[i];
+      if (uid == null) continue;
+      let bucket = unitLogs[uid];
+      if (!bucket) unitLogs[uid] = bucket = [];
+      if (bucket.length < 48) bucket.push(entry);
+    }
+  };
   const summonCounterRef = { next: 1 };
+  const activeBattleEnchantments = new Map();
 
   // Frame 0: Opening Deployment
   const openingLog = {
@@ -2944,7 +4013,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     text: `Battle of ${context.provinceName || 'the Ashlands'}: ${attackerSpec.nationName || 'Attackers'} (${atkBuilt.startCount}) assault ${defenderSpec.nationName || 'Defenders'} (${defBuilt.startCount})!`,
   };
   allLogs.push(openingLog);
-  frames.push(snapshotFrame(0, combatants, [], [openingLog]));
+  frames.push(snapshotFrame(0, combatants, [], [openingLog], activeBattleEnchantments));
 
   let roundsExecuted = 0;
   // Main Round-by-Round Loop
@@ -2953,6 +4022,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     roundsExecuted = round;
     const effects = [];
     const logs = [];
+    logs.recordUnit = recordUnit;
 
     // --- PHASE 1: Status, Fatigue KO BEFORE Recovery, Regeneration & Berserk ---
     for (const u of combatants) {
@@ -2961,6 +4031,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       u.attacksTakenThisRound = 0;
       u.repelUsesThisRound = 0;
       u.roundStartHp = u.hp;
+      u.chilledThisRound = u.chillPenalty || 0;
       if (u.webTurns > 0) u.webTurns--;
       if (u.webImmuneTurns > 0) u.webImmuneTurns--;
       if (u.stunTurns > 0) u.stunTurns--;
@@ -2970,9 +4041,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         const overDmg = Math.max(1, Math.floor((u.fatigue - 190) / 10));
         u.hp -= overDmg;
         if (u.hp <= 0) {
-          u.hp = 0;
-          field.remove(u);
-          effects.push({ type: 'death', x1: u.x, y1: u.y, x2: u.x, y2: u.y });
+          slay(field, u, effects);
+          recordUnit(u.id, { round, category: 'morale', unitIds: [u.id], text: `${u.name} collapses from extreme exhaustion! [SLAIN]` });
           continue;
         }
       }
@@ -2982,6 +4052,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       if (hitThreshold && !u.unconscious) {
         u.unconscious = true;
         u.koThisRound = true;
+        recordUnit(u.id, { round, category: 'morale', unitIds: [u.id], text: `${u.name} falls UNCONSCIOUS from fatigue (${Math.round(u.fatigue)})!` });
       }
 
       // 1b. Passive fatigue recovery: if newly knocked KO at >= 100, STAY unconscious for at least this full round
@@ -2993,6 +4064,11 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         u.koThisRound = false;
       } else {
         u.fatigue = Math.max(0, u.fatigue - 3);
+      }
+
+      // 1c. Heavy artillery / weapon reload cooldown tick (only while crew is conscious & not routing/stunned)
+      if (!u.unconscious && !u.routing && u.stunTurns === 0 && u.reloadCd > 0) {
+        u.reloadCd--;
       }
 
       // Blightmoor toxic battlefield miasma aura (slow poison attrition on non-resistant foes)
@@ -3022,12 +4098,17 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         }
       }
 
-      // Regeneration tick
+      // Regeneration tick (Dom6 cap: 15% max; halved while unconscious; protracted battle wear tapers regen after round 60)
       if (u.regenPct > 0 && u.hp < u.maxHp) {
-        const heal = Math.max(1, Math.round((u.maxHp * u.regenPct) / 100));
-        u.hp = Math.min(u.maxHp, u.hp + heal);
-        if (heal >= 4 && (u.isCommander || u.isPretender || u.maxHp >= 40)) {
-          effects.push({ type: 'heal', x1: u.x, y1: u.y, x2: u.x, y2: u.y, color: '#7ce886', text: `+${heal}` });
+        const cappedRegen = Math.min(15, u.regenPct);
+        const wearScale = round <= 60 ? 1 : Math.max(0, 1 - (round - 60) * 0.016);
+        const effRegenPct = cappedRegen * wearScale * (u.unconscious ? 0.5 : 1);
+        const heal = effRegenPct > 0 ? Math.max(1, Math.round((u.maxHp * effRegenPct) / 100)) : 0;
+        if (heal > 0) {
+          u.hp = Math.min(u.maxHp, u.hp + heal);
+          if (heal >= 4 && (u.isCommander || u.isPretender || u.maxHp >= 40)) {
+            effects.push({ type: 'heal', x1: u.x, y1: u.y, x2: u.x, y2: u.y, color: '#7ce886', text: `+${heal}` });
+          }
         }
       }
 
@@ -3038,9 +4119,21 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         u.att += 3;
         u.def = Math.max(2, u.def - 2);
         if (u.morale < 40) u.morale += 5;
-        logs.push({ round, category: 'morale', text: `${u.name} erupts into BERSERK fury (+3 Str, +3 Att)!` });
+        const berserkEntry = { round, category: 'morale', unitIds: [u.id], text: `${u.name} erupts into BERSERK fury (+3 Str, +3 Att)!` };
+        logs.push(berserkEntry);
+        recordUnit(u.id, berserkEntry);
       }
     }
+
+    // Tick active non-stacking battlefield enchantments (Rigor Mortis, Foul Vapors, Heat from Hell, Blood Rain, Tempest of Wrath)
+    tickActiveBattleEnchantments(activeBattleEnchantments, {
+      field,
+      combatants,
+      round,
+      rng,
+      effects,
+      logs,
+    });
 
     // --- PHASE 2: Spellcasting Phase (Mages & Pretenders, with dead/KO/rout guard!) ---
     const casters = [];
@@ -3051,6 +4144,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       }
     }
     const castThisRound = new Set();
+    const roundCataclysmCasts = new Set();
     let castingSide = null;
     const allies = [];
     let enemies = [];
@@ -3086,7 +4180,9 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         allies,
         enemies,
         sideSummonCount,
-        field
+        field,
+        activeBattleEnchantments,
+        roundCataclysmCasts
       );
       if (!spell) continue;
 
@@ -3110,6 +4206,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         logs,
         summonCounterRef,
         sideSummonCount,
+        activeBattleEnchantments,
+        roundCataclysmCasts,
       });
       if (didCast) castThisRound.add(caster.id);
       for (let i = beforeCast; i < combatants.length; i++) {
@@ -3121,76 +4219,131 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       }
     }
 
-    // --- PHASE 3: Each successful step claims space before the next unit moves. ---
+    // --- PHASE 3: Front-to-back rank-ordered movement (front ranks vacate before rear ranks step in). ---
+    field.beginMovementRound();
     const livingAtk = [];
     const livingDef = [];
+    let onMapAtk = 0, onMapDef = 0;
     let backlineAtk = false, backlineDef = false;
+    const atkMovers = [];
+    const defMovers = [];
     for (let i = 0; i < combatants.length; i++) {
       const u = combatants[i];
-      if (!u.alive || u.routing || u.fled) continue;
-      if (u.side === 'attacker') {
-        livingAtk.push(u);
-        if (u.backline) backlineAtk = true;
-      } else {
-        livingDef.push(u);
-        if (u.backline) backlineDef = true;
+      if (!u.alive || u.fled) continue;
+      if (u.side === 'attacker') onMapAtk++;
+      else onMapDef++;
+      if (!u.routing) {
+        if (u.side === 'attacker') {
+          livingAtk.push(u);
+          if (u.backline) backlineAtk = true;
+        } else {
+          livingDef.push(u);
+          if (u.backline) backlineDef = true;
+        }
       }
+      if (u.unconscious || u.stunTurns > 0) continue;
+      if (u.side === 'attacker') atkMovers.push(u);
+      else defMovers.push(u);
     }
 
-    for (let i = 0; i < combatants.length; i++) {
-      const u = combatants[i];
-      if (!u.alive || u.fled || u.unconscious || u.stunTurns > 0) continue;
+    const atkPursuing = livingAtk.length > 0 && livingDef.length === 0 && onMapDef > 0;
+    const defPursuing = livingDef.length > 0 && livingAtk.length === 0 && onMapAtk > 0;
+    const isFullRout = atkPursuing || defPursuing || (livingAtk.length === 0 && livingDef.length === 0);
+    if ((atkPursuing || defPursuing) && !pursuitAnnounced) {
+      pursuitAnnounced = true;
+      const atkLabel = attackerSpec.nationName || attackerSpec.name || 'Attacker';
+      const defLabel = defenderSpec.nationName || defenderSpec.name || 'Defender';
+      const victorName = atkPursuing ? atkLabel : defLabel;
+      const brokenName = atkPursuing ? defLabel : atkLabel;
+      const brokenPossessive = brokenName.endsWith('s') ? `${brokenName}'` : `${brokenName}'s`;
+      logs.push({
+        round,
+        category: 'morale',
+        text: `${brokenPossessive} host breaks completely — ${victorName} gives pursuit!`,
+      });
+    }
 
+    // Sort front-to-back: advancing front ranks first; routing units nearest their retreat edge first.
+    atkMovers.sort((a, b) => {
+      if (a.routing !== b.routing) return a.routing ? -1 : 1;
+      if (a.routing) return (a.tx - b.tx) || (a.ty - b.ty) || (a.tileSlot - b.tileSlot) || (a.id - b.id);
+      return (b.tx - a.tx) || (a.ty - b.ty) || (a.tileSlot - b.tileSlot) || (a.id - b.id);
+    });
+    defMovers.sort((a, b) => {
+      if (a.routing !== b.routing) return a.routing ? -1 : 1;
+      if (a.routing) return (b.tx - a.tx) || (a.ty - b.ty) || (a.tileSlot - b.tileSlot) || (a.id - b.id);
+      return (a.tx - b.tx) || (a.ty - b.ty) || (a.tileSlot - b.tileSlot) || (a.id - b.id);
+    });
+
+    const moveUnit = (u) => {
+      if (!u.alive || u.fled || u.unconscious || u.stunTurns > 0) return;
       if (u.routing) {
-        field.retreat(u);
-        continue;
+        field.retreat(u, isFullRout);
+        return;
       }
+      if (u.webTurns > 0 || castThisRound.has(u.id)) return;
+      const uPursuing = u.side === 'attacker' ? atkPursuing : defPursuing;
+      const enemiesCount = u.side === 'attacker' ? (uPursuing ? onMapDef : livingDef.length) : (uPursuing ? onMapAtk : livingAtk.length);
+      if (enemiesCount === 0) return;
 
-      if (u.webTurns > 0 || castThisRound.has(u.id)) continue;
-
-      const enemies = u.side === 'attacker' ? livingDef : livingAtk;
-      if (enemies.length === 0) continue;
-
-      const flank = u.traits.has('flying') && !u.weapon.range &&
+      const flank = !uPursuing && u.traits.has('flying') && !u.weapon.range &&
         (u.side === 'attacker' ? backlineDef : backlineAtk);
       // A distant cavalry wing should not pull both infantry lines off the road.
-      const holdLane = !flank && u.role !== 'cavalry' && !u.weapon.range &&
+      const holdLane = !uPursuing && !flank && u.role !== 'cavalry' && !u.weapon.range &&
         (u.side === 'attacker' ? u.tx < TILES_W / 2 - 6 : u.tx >= TILES_W / 2 + 6);
-      const target = field.findNearestEnemy(u, flank, holdLane ? 9 : 1);
-      if (!target) continue;
+      const target = field.findNearestEnemy(u, flank, holdLane ? 9 : 1, uPursuing);
+      if (!target) return;
       setUnitHeading(u, target.x - u.x, target.y - u.y);
-      const rangeSq = u.weapon.range && u.ammo ? (missileReach(u) * .85) ** 2 : 0;
-      field.advance(u, target.tx, target.ty, rangeSq, target);
+      const rangeSq = u.weapon.range && u.ammo ? (missileReach(u) * .96) ** 2 : 0;
+      field.advance(u, target.tx, target.ty, rangeSq, target, uPursuing);
+    };
+
+    const maxMovers = Math.max(atkMovers.length, defMovers.length);
+    const atkFirst = (round & 1) === 1;
+    for (let i = 0; i < maxMovers; i++) {
+      if (atkFirst) {
+        if (i < atkMovers.length) moveUnit(atkMovers[i]);
+        if (i < defMovers.length) moveUnit(defMovers[i]);
+      } else {
+        if (i < defMovers.length) moveUnit(defMovers[i]);
+        if (i < atkMovers.length) moveUnit(atkMovers[i]);
+      }
     }
 
-    // --- PHASE 4: Ranged & Siege Volleys (with dead/KO/rout guard!) ---
+    // --- PHASE 4: Ranged & Siege Volleys (Dominions 6 Move-OR-Shoot + reload guard!) ---
     const rangedLogRef = { count: 0 };
     const rangedShooters = [];
     for (let i = 0; i < combatants.length; i++) {
       const u = combatants[i];
-      if (u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 && !castThisRound.has(u.id) && u.weapon.range > 0 && u.ammo > 0) {
+      if (
+        u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 &&
+        !castThisRound.has(u.id) && u.action !== 'walk' &&
+        u.weapon.range > 0 && u.ammo > 0 && u.reloadCd === 0
+      ) {
         rangedShooters.push(u);
       }
     }
 
     for (let sIdx = 0; sIdx < rangedShooters.length; sIdx++) {
       const shooter = rangedShooters[sIdx];
-      // Re-check alive/conscious/non-routing RIGHT before firing
-      if (!shooter.alive || shooter.fled || shooter.unconscious || shooter.routing || shooter.stunTurns > 0 || shooter.ammo <= 0) {
+      // Re-check alive/conscious/non-routing/reload RIGHT before firing
+      if (!shooter.alive || shooter.fled || shooter.unconscious || shooter.routing || shooter.stunTurns > 0 || shooter.ammo <= 0 || shooter.reloadCd > 0) {
         continue;
       }
+      const uPursuing = shooter.side === 'attacker' ? atkPursuing : defPursuing;
       const maxReach = missileReach(shooter);
-      if (shooter.size < 4 && !shooter.isPretender && field.adjacentEnemy(shooter)) continue;
-      const nearest = field.findNearestEnemy(shooter);
+      if (shooter.size < 4 && !shooter.isPretender && field.adjacentEnemy(shooter, uPursuing)) continue;
+      const nearest = field.findNearestEnemy(shooter, false, 1, uPursuing);
       if (!nearest || distanceSqInPaces(shooter, nearest) > maxReach * maxReach) continue;
 
       // Loose along the shooter's lane rather than focusing every volley
       // on the first roster entry in the much larger firing envelope.
-      const target = rng.chance(0.65) ? nearest : rng.pick(field.inRadius(shooter, nearest.side, maxReach));
+      const pool = field.inRadius(shooter, nearest.side, maxReach, uPursuing);
+      const target = rng.chance(0.65) || pool.length === 0 ? nearest : rng.pick(pool);
       resolveRangedAttack(shooter, target, field, round, context, rng, effects, logs, rangedLogRef);
     }
 
-    // --- PHASE 5: Melee Clash (Sorted by AP / Swiftness, squared distance!) ---
+    // --- PHASE 5: Melee Clash (Sorted by AP / Swiftness, includes cutting down adjacent/fleeing foes!) ---
     const meleeLogRef = { count: 0 };
     const meleeOrder = [];
     for (let i = 0; i < combatants.length; i++) {
@@ -3204,10 +4357,10 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     for (let mIdx = 0; mIdx < meleeOrder.length; mIdx++) {
       const atk = meleeOrder[mIdx];
       if (!atk.alive || atk.fled || atk.unconscious || atk.routing || atk.stunTurns > 0) continue;
-      const enemies = atk.side === 'attacker' ? livingDef : livingAtk;
-      if (enemies.length === 0) continue;
+      const onMapEnemies = atk.side === 'attacker' ? onMapDef : onMapAtk;
+      if (onMapEnemies === 0) continue;
 
-      let target = field.adjacentEnemy(atk);
+      let target = field.adjacentEnemy(atk, true);
       if (!target) continue;
 
       const numAttacks = Math.max(1, atk.weapon.attacks || 1);
@@ -3215,13 +4368,13 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         if (!atk.alive || atk.unconscious || atk.routing || !target.alive) break;
         resolveMeleeStrike(atk, target, field, round, rng, effects, logs, meleeLogRef);
         if (!target.alive && swing + 1 < numAttacks) {
-          target = field.adjacentEnemy(atk);
+          target = field.adjacentEnemy(atk, true);
           if (!target) break;
         }
       }
       // Dominions 6 Dual-Wield Off-Hand Strike (-2 Attack penalty)
       if (atk.offhandWeapon && atk.alive && !atk.unconscious && !atk.routing) {
-        if (!target || !target.alive) target = field.adjacentEnemy(atk);
+        if (!target || !target.alive) target = field.adjacentEnemy(atk, true);
         if (target && target.alive) {
           resolveMeleeStrike(atk, target, field, round, rng, effects, logs, meleeLogRef, atk.offhandWeapon, 2);
         }
@@ -3273,9 +4426,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
             const crumbleDmg = Math.max(2, Math.round(u.maxHp * 0.22));
             u.hp -= crumbleDmg;
             if (u.hp <= 0) {
-              u.hp = 0;
-              field.remove(u);
-              effects.push({ type: 'death', x1: u.x, y1: u.y, x2: u.x, y2: u.y });
+              slay(field, u, effects, 'death');
             }
           }
         }
@@ -3360,39 +4511,39 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         if (mRoll < dc) {
           u.routing = true;
           effects.push({ type: 'rout', x1: u.x, y1: u.y, x2: u.x, y2: u.y, text: 'ROUT!' });
-          logs.push({
+          const routEntry = {
             round,
             category: 'morale',
+            unitIds: [u.id],
             text: `${u.name} breaks morale and ROUTS!`,
             detail: `Morale roll ${mRoll} vs DC ${dc}${cmdJustDied ? ' (Commander slain -3)' : armyBreaking ? ' (Army breaking)' : squadHeavyLoss ? ' (Squad >50% lost)' : nearFear ? ' (Fear)' : ' (Heavy wound)'}`,
-          });
+          };
+          logs.push(routEntry);
+          recordUnit(u.id, routEntry);
         }
       }
     }
 
     for (const l of logs) allLogs.push(l);
-    frames.push(snapshotFrame(round, combatants, effects, logs));
+    frames.push(snapshotFrame(round, combatants, effects, logs, activeBattleEnchantments));
 
-    // Immediate victory check when all enemies dead or routed off-field
-    const remAtkFight = livingAtk.some((u) => u.alive && !u.routing);
-    const remDefFight = livingDef.some((u) => u.alive && !u.routing);
-    if (!remAtkFight || !remDefFight) {
-      break;
-    }
-  }
-
-  // Finish the retreat visually without simulating extra attacks or casualties.
-  const retreating = combatants.filter((u) => u.alive && u.routing && !u.fled);
-  if (retreating.length && roundsExecuted < MAX_ROUNDS) {
-    for (const u of combatants) u.action = 'idle';
-    for (let left = Math.min(2, MAX_ROUNDS - roundsExecuted); left > 0; left--) {
-      for (const u of retreating) {
-        if (u.fled) continue;
-        field.retreat(u);
-        // Fade stragglers at their last legal position rather than teleporting through a line.
-        if (!u.fled && left === 1) field.remove(u, true);
+    // Continue fighting and pursuing until every opposing unit is either slain
+    // or has physically retreated off the edge of the battlefield.
+    let remAtkOnMap = false, remDefOnMap = false;
+    let remAtkActive = false, remDefActive = false;
+    for (let i = 0; i < combatants.length; i++) {
+      const u = combatants[i];
+      if (!u.alive || u.fled) continue;
+      if (u.side === 'attacker') {
+        remAtkOnMap = true;
+        if (!u.unconscious) remAtkActive = true;
+      } else {
+        remDefOnMap = true;
+        if (!u.unconscious) remDefActive = true;
       }
-      frames.push(snapshotFrame(++roundsExecuted, combatants, [], []));
+    }
+    if (!remAtkOnMap || !remDefOnMap || (!remAtkActive && !remDefActive)) {
+      break;
     }
   }
 
@@ -3492,6 +4643,11 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     .filter((u) => u.side === 'defender' && u.isSummon && u.alive && !u.fled)
     .reduce((s, u) => s + (u.headCount || 1), 0);
 
+  const unitMeta = {};
+  for (const u of combatants) {
+    unitMeta[u.id] = buildUnitCardMeta(u);
+  }
+
   return {
     id: context.battleId || `battle_${seed}`,
     tileSize: TILE_SIZE,
@@ -3551,6 +4707,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     reanimatedUnits,
     frames,
     allLogs,
+    unitLogs,
+    unitMeta,
     mvp,
     survivorSummary: {
       attacker: atkSummary.armySummaries,

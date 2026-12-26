@@ -1,7 +1,9 @@
 import { UNITS } from '../data/units.js';
 import { createCanvas, drawFrame, glow } from './paintKit.js';
 import { NON_HUMANOID_ARCHETYPES, heraldicFrame, paintUnit } from './unitBodies.js';
-import { paintSpire } from './spireArt.js';
+import { clearDeathCache, getCorpseSprite } from './deathEffects.js';
+import { paintSpire, paintLandmark } from './spireArt.js';
+import { POI_TYPES } from '../data/constants.js';
 
 export { SPRITE_BASELINE } from './paintKit.js';
 
@@ -16,20 +18,20 @@ const aliases = new Map([
 ]);
 const poses = new Set([
   'idle',
-  'walk_0', 'walk_1',
+  'walk_0', 'walk_1', 'walk_2',
   'attack', 'attack_0',
   'shoot', 'shoot_0',
   'cast', 'cast_0',
-  'hit', 'dead',
+  'hit',
 ]);
 const poseAliases = new Map([
   ['walk', 'walk_0'],
-  ['walk_2', 'walk_0'],
   ['attack_1', 'attack'],
   ['attack_2', 'attack'],
   ['ranged', 'shoot'],
   ['shoot_1', 'shoot'],
   ['cast_1', 'cast'],
+  ['dead', 'dead_0'],
 ]);
 const raisedWeapons = new Set([
   'lich', 'elf_mage', 'mind_flayer', 'druid', 'dryad', 'matriarch', 'hierophant',
@@ -74,6 +76,9 @@ async function loadAtlases() {
     unit.attackFrame = attacks.get(name) ?? null;
   }
   const spires = frames(manifest.spires);
+  for (const name of Object.keys(POI_TYPES)) {
+    if (!spires.has(name)) spires.set(name, { name, procedural: true, colors: new Map() });
+  }
   if (!units.has('halberd') || !spires.has('citadel')) throw new Error('Missing fallback artwork');
   SPRITE_ARCHETYPES.splice(0, SPRITE_ARCHETYPES.length, ...units.keys());
   atlas = { units, attacks, spires };
@@ -143,12 +148,16 @@ function silhouette(spire) {
 
 export function getUnitSprite(archetype, factionColor = '#8c2d2d', accentColor = '#d4aa58',
                               pose = 'idle', size = 2, flipXArg = false) {
-  if (!atlas) return unitPlaceholder ??= silhouette(false);
   const flip = typeof size === 'boolean' ? size : flipXArg;
+  pose = poseAliases.get(pose) ?? pose;
+  if (pose === 'dead_0' || pose === 'dead_1' || pose === 'dead_2') {
+    const name = archetype === 'cavalry' || archetype === 'zombie' ? archetype : aliases.get(archetype) ?? archetype;
+    return getCorpseSprite(name, factionColor, accentColor, Number(pose[5]), flip);
+  }
+  if (!atlas) return unitPlaceholder ??= silhouette(false);
   const frame = unitFrame(archetype);
   const entry = variant(frame, factionColor, accentColor);
   const cache = flip ? entry.left : entry.right;
-  pose = poseAliases.get(pose) ?? pose;
   if (!poses.has(pose)) pose = 'idle';
   let sprite = cache.get(pose);
   if (!sprite) {
@@ -165,7 +174,7 @@ export function getSpireSprite(spireType = 'citadel', ownerColor = neutral, seco
   const owner = owned ? ownerColor : null;
   const trim = owned && typeof secondaryColor === 'string' ? secondaryColor : '#d4b26a';
   const entry = variant(frame, owner, trim);
-  return entry.spire ??= paintSpire(frame, owner, trim);
+  return entry.spire ??= frame.procedural ? paintLandmark(frame.name, owner, trim) : paintSpire(frame, owner, trim);
 }
 
 export function getPortraitDataURL(archetype, factionColor = '#8c2d2d', accentColor = '#d4aa58') {
@@ -227,6 +236,7 @@ export function getSpireArtDataURL(spireType = 'citadel', ownerColor = neutral, 
 }
 
 export function clearSpriteCache() {
+  clearDeathCache();
   for (const entry of recent) entry.frame.colors.clear();
   recent.clear();
   unitPlaceholder = spirePlaceholder = undefined;

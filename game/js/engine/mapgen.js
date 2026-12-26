@@ -1,11 +1,8 @@
-// Procedural Dark-Fantasy Realm Map Generator for Thrones of Ash
-// Generates Lloyd-relaxed, strictly-clipped Voronoi provinces on an organic continent,
-// connected road graph, balanced starting capitals, contested Ascension Thrones,
-// hidden Magic Sites, and distance-scaled independent garrisons.
-
+// Seeded terrain, kingdoms, landmarks and independent warbands.
 import { SeededRNG } from '../rng.js';
-import { MAP_PRESETS, TERRAIN_TYPES, SPIRE_TYPES } from '../data/constants.js';
+import { MAP_PRESETS, TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, TILE_SIZE } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
+import { connectGrid, gridPath } from './grid.js';
 import { getUnitDef } from '../data/units.js';
 
 // ---------------------------------------------------------------------------
@@ -60,500 +57,6 @@ const THRONE_KEYS = [
   'throne_blood',
   'throne_verdant',
 ];
-
-const ALL_TERRAINS = Object.keys(TERRAIN_TYPES);
-
-// ---------------------------------------------------------------------------
-// 2D Computational Geometry: Organic Concave Continent & Exact Clipped Voronoi
-// ---------------------------------------------------------------------------
-
-function cross2D(o, a, b) {
-  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-}
-
-function pointInPolygon(x, y, poly) {
-  if (!poly || poly.length < 3) return false;
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i].x;
-    const yi = poly[i].y;
-    const xj = poly[j].x;
-    const yj = poly[j].y;
-    const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-9) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-function pointToSegmentDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const len2 = dx * dx + dy * dy || 1;
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-function distToPolygonBoundary(px, py, poly) {
-  let minD = Infinity;
-  const n = poly.length;
-  for (let i = 0; i < n; i++) {
-    const a = poly[i];
-    const b = poly[(i + 1) % n];
-    const d = pointToSegmentDist(px, py, a.x, a.y, b.x, b.y);
-    if (d < minD) minD = d;
-  }
-  return minD;
-}
-
-function angleDiff(a, b) {
-  let d = a - b;
-  while (d > Math.PI) d -= Math.PI * 2;
-  while (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
-
-/**
- * Generates an organic CONCAVE dark-fantasy continent perimeter with multi-octave
- * angular radial noise, dramatic coastal bays, jutting peninsulas, and subtle fjord crags.
- * Star-shaped around (cx, cy) so it is guaranteed simple (non-self-intersecting) while
- * cleanly breaking the smooth convex-hull egg shape.
- */
-function buildContinentBoundary(width, height, rng) {
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-  const rx = width * 0.5 - 48;
-  const ry = height * 0.5 - 48;
-
-  const p1 = rng.range(0, Math.PI * 2);
-  const p2 = rng.range(0, Math.PI * 2);
-  const p3 = rng.range(0, Math.PI * 2);
-  const p4 = rng.range(0, Math.PI * 2);
-  const p5 = rng.range(0, Math.PI * 2);
-
-  // Carve 3-5 distinct deep coastal bays & bold jutting peninsulas at well-separated azimuths
-  const bayCount = rng.int(3, 5);
-  const baseAngle = rng.range(0, Math.PI * 2);
-  const bays = [];
-  for (let b = 0; b < bayCount; b++) {
-    const angle = baseAngle + (b / bayCount) * Math.PI * 2 + rng.range(-0.28, 0.28);
-    bays.push({
-      angle,
-      depth: rng.range(0.24, 0.35),
-      width: rng.range(0.26, 0.40),
-    });
-  }
-
-  const peninsulas = [];
-  for (let p = 0; p < bayCount; p++) {
-    const angle = baseAngle + ((p + 0.5) / bayCount) * Math.PI * 2 + rng.range(-0.22, 0.22);
-    peninsulas.push({
-      angle,
-      reach: rng.range(0.09, 0.16),
-      width: rng.range(0.28, 0.44),
-    });
-  }
-
-  const pts = [];
-  const samples = 156;
-  for (let i = 0; i < samples; i++) {
-    const a = (i / samples) * Math.PI * 2;
-    const cosA = Math.cos(a);
-    const sinA = Math.sin(a);
-
-    // Sculpted dark-fantasy continent silhouette with multi-octave angular harmonics
-    const sqBlend = 1 / Math.pow(Math.pow(Math.abs(cosA), 2.8) + Math.pow(Math.abs(sinA), 2.8), 1 / 2.8);
-    let r = (0.81 + 0.08 * Math.min(1.15, sqBlend)) * (
-      1 +
-      0.085 * Math.cos(2 * a + p1) +
-      0.068 * Math.sin(3 * a + p2) +
-      0.046 * Math.cos(5 * a + p3) +
-      0.028 * Math.sin(7 * a + p4) +
-      0.018 * Math.cos(11 * a + p5)
-    );
-
-    // Apply dramatic concave bays & fjords
-    for (const bay of bays) {
-      const da = angleDiff(a, bay.angle);
-      r -= bay.depth * Math.exp(-(da * da) / (2 * bay.width * bay.width));
-    }
-    // Apply rugged peninsulas
-    for (const pen of peninsulas) {
-      const da = angleDiff(a, pen.angle);
-      r += pen.reach * Math.exp(-(da * da) / (2 * pen.width * pen.width));
-    }
-
-    // Gentle fjord crag jitter along coastal segments
-    r += rng.range(-0.016, 0.016);
-    r = Math.max(0.46, Math.min(1.01, r));
-
-    const x = Math.max(30, Math.min(width - 30, cx + cosA * rx * r));
-    const y = Math.max(30, Math.min(height - 30, cy + sinA * ry * r));
-    pts.push({ x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 });
-  }
-  return pts;
-}
-
-/**
- * Clips a polygon (convex or simple concave) against the half-plane:
- * (p - mid) . normal <= 0   (keeps the side closer to site A than site B).
- */
-function clipPolygonHalfPlane(poly, ax, ay, bx, by) {
-  if (!poly || poly.length < 3) return [];
-  const mx = (ax + bx) * 0.5;
-  const my = (ay + by) * 0.5;
-  const nx = bx - ax;
-  const ny = by - ay;
-
-  const out = [];
-  const n = poly.length;
-  for (let i = 0; i < n; i++) {
-    const curr = poly[i];
-    const next = poly[(i + 1) % n];
-    const dCurr = (curr.x - mx) * nx + (curr.y - my) * ny;
-    const dNext = (next.x - mx) * nx + (next.y - my) * ny;
-    const currIn = dCurr <= 1e-6;
-    const nextIn = dNext <= 1e-6;
-
-    if (currIn && nextIn) {
-      out.push(next);
-    } else if (currIn && !nextIn) {
-      const t = dCurr / (dCurr - dNext);
-      out.push({ x: curr.x + t * (next.x - curr.x), y: curr.y + t * (next.y - curr.y) });
-    } else if (!currIn && nextIn) {
-      const t = dCurr / (dCurr - dNext);
-      out.push({ x: curr.x + t * (next.x - curr.x), y: curr.y + t * (next.y - curr.y) });
-      out.push(next);
-    }
-  }
-  return out;
-}
-
-function cleanPolygon(poly) {
-  if (!poly || poly.length < 3) return poly || [];
-  const cleaned = [];
-  for (let i = 0; i < poly.length; i++) {
-    const p = poly[i];
-    const prev = cleaned[cleaned.length - 1];
-    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 0.75) {
-      cleaned.push({ x: Math.round(p.x * 10) / 10, y: Math.round(p.y * 10) / 10 });
-    }
-  }
-  if (cleaned.length > 2) {
-    const first = cleaned[0];
-    const last = cleaned[cleaned.length - 1];
-    if (Math.hypot(first.x - last.x, first.y - last.y) <= 0.75) {
-      cleaned.pop();
-    }
-  }
-  return cleaned;
-}
-
-function computeVoronoiCells(sites, boundaryPoly) {
-  const cells = new Array(sites.length);
-  for (let i = 0; i < sites.length; i++) {
-    let poly = boundaryPoly.slice();
-    const si = sites[i];
-    // Sort other sites by distance for faster early clipping
-    const order = [];
-    for (let j = 0; j < sites.length; j++) {
-      if (i === j) continue;
-      const dx = sites[j].x - si.x;
-      const dy = sites[j].y - si.y;
-      order.push({ j, d2: dx * dx + dy * dy });
-    }
-    order.sort((a, b) => a.d2 - b.d2);
-    for (let k = 0; k < order.length; k++) {
-      const sj = sites[order[k].j];
-      poly = clipPolygonHalfPlane(poly, si.x, si.y, sj.x, sj.y);
-      if (poly.length < 3) break;
-    }
-    cells[i] = cleanPolygon(poly);
-  }
-  return cells;
-}
-
-function polygonCentroid(poly, fallback) {
-  if (!poly || poly.length < 3) return fallback;
-  let area2 = 0;
-  let cx = 0;
-  let cy = 0;
-  const n = poly.length;
-  for (let i = 0; i < n; i++) {
-    const p0 = poly[i];
-    const p1 = poly[(i + 1) % n];
-    const c = p0.x * p1.y - p1.x * p0.y;
-    area2 += c;
-    cx += (p0.x + p1.x) * c;
-    cy += (p0.y + p1.y) * c;
-  }
-  if (Math.abs(area2) < 1e-4) return fallback;
-  return { x: cx / (3 * area2), y: cy / (3 * area2) };
-}
-
-/**
- * Checks whether two clipped Voronoi polygons share an actual border edge
- * (at least 2 vertices matching within epsilon, separated by > minEdgeLen).
- */
-function sharedVoronoiEdgeLength(polyA, polyB) {
-  if (!polyA || !polyB || polyA.length < 3 || polyB.length < 3) return 0;
-  const matches = [];
-  const eps = 2.4;
-  for (let i = 0; i < polyA.length; i++) {
-    const a = polyA[i];
-    for (let j = 0; j < polyB.length; j++) {
-      const b = polyB[j];
-      if (Math.abs(a.x - b.x) <= eps && Math.abs(a.y - b.y) <= eps) {
-        matches.push(a);
-        break;
-      }
-    }
-  }
-  if (matches.length < 2) return 0;
-  let maxDist = 0;
-  for (let i = 0; i < matches.length; i++) {
-    for (let j = i + 1; j < matches.length; j++) {
-      const d = Math.hypot(matches[i].x - matches[j].x, matches[i].y - matches[j].y);
-      if (d > maxDist) maxDist = d;
-    }
-  }
-  return maxDist;
-}
-
-function touchesContinentHull(poly, boundaryPoly) {
-  const eps = 4.0;
-  for (const p of poly) {
-    if (distToPolygonBoundary(p.x, p.y, boundaryPoly) <= eps) return true;
-  }
-  return false;
-}
-
-// ---------------------------------------------------------------------------
-// Scenic River Generation Along Voronoi Province Borders
-// ---------------------------------------------------------------------------
-
-/**
- * Generates 2-4 scenic rivers flowing along Voronoi province borders from
- * interior highlands/mountains down to the organic coastline.
- */
-function generateRivers(cells, terrains, boundaryPoly, presetId, rng) {
-  const eps = 3.2;
-  const nodes = []; // { id, x, y, provs: Set, adj: Set, isCoast, elevation, coastHops }
-
-  const findOrCreateNode = (x, y, provId) => {
-    for (let i = 0; i < nodes.length; i++) {
-      const n = nodes[i];
-      if (Math.abs(n.x - x) <= eps && Math.abs(n.y - y) <= eps) {
-        n.provs.add(provId);
-        return n.id;
-      }
-    }
-    const id = nodes.length;
-    const coastDist = distToPolygonBoundary(x, y, boundaryPoly);
-    nodes.push({
-      id,
-      x,
-      y,
-      provs: new Set([provId]),
-      adj: new Set(),
-      isCoast: coastDist <= 4.5,
-      coastDist,
-      elevation: coastDist,
-      coastHops: Infinity,
-    });
-    return id;
-  };
-
-  // Track which node pairs form shared interior borders (seen in >=2 cells)
-  const edgeCellCount = new Map();
-  for (let pIdx = 0; pIdx < cells.length; pIdx++) {
-    const poly = cells[pIdx];
-    if (!poly || poly.length < 3) continue;
-    const ids = poly.map((pt) => findOrCreateNode(pt.x, pt.y, pIdx));
-    for (let i = 0; i < ids.length; i++) {
-      const a = ids[i];
-      const b = ids[(i + 1) % ids.length];
-      if (a === b) continue;
-      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
-      edgeCellCount.set(key, (edgeCellCount.get(key) || 0) + 1);
-    }
-  }
-
-  // Only connect edges that are genuine province borders (shared by >= 2 provinces)
-  for (const [key, cnt] of edgeCellCount.entries()) {
-    if (cnt >= 2) {
-      const [aStr, bStr] = key.split('_');
-      const a = Number(aStr);
-      const b = Number(bStr);
-      nodes[a].adj.add(b);
-      nodes[b].adj.add(a);
-    }
-  }
-
-  // Compute node elevations (coastal = 0, higher for interior + highlands/mountains)
-  const bfsQueue = [];
-  for (const n of nodes) {
-    if (n.isCoast) {
-      n.elevation = 0;
-      n.coastHops = 0;
-      bfsQueue.push(n.id);
-    } else {
-      let terrainBonus = 0;
-      for (const pid of n.provs) {
-        const t = terrains[pid];
-        if (t === 'highlands') terrainBonus = Math.max(terrainBonus, 95);
-        else if (t === 'tundra' || t === 'wastes') terrainBonus = Math.max(terrainBonus, 50);
-        else if (t === 'forest') terrainBonus = Math.max(terrainBonus, 20);
-      }
-      n.elevation = n.coastDist + terrainBonus;
-    }
-  }
-
-  // Multi-source BFS from coast along province borders so rivers always reach the sea
-  while (bfsQueue.length > 0) {
-    const u = bfsQueue.shift();
-    const nextHops = nodes[u].coastHops + 1;
-    for (const v of nodes[u].adj) {
-      if (nextHops < nodes[v].coastHops) {
-        nodes[v].coastHops = nextHops;
-        bfsQueue.push(v);
-      }
-    }
-  }
-
-  const targetRivers = presetId === 'grand' ? 6 : presetId === 'skirmish' ? 3 : 4;
-  const candidates = nodes
-    .filter((n) => !n.isCoast && Number.isFinite(n.coastHops) && n.coastHops >= 2 && n.adj.size >= 2)
-    .sort((a, b) => (b.elevation + b.coastHops * 35) - (a.elevation + a.coastHops * 35));
-
-  const fallbackCandidates = nodes
-    .filter((n) => !n.isCoast && Number.isFinite(n.coastHops) && n.coastHops >= 1 && n.adj.size >= 1)
-    .sort((a, b) => (b.elevation + b.coastHops * 35) - (a.elevation + a.coastHops * 35));
-
-  const sourcePool = candidates.length >= targetRivers ? candidates : [...candidates, ...fallbackCandidates];
-  const chosenSources = [];
-  const usedEdges = new Set();
-  const rivers = [];
-
-  for (const minSpacing of [260, 160, 80, 0]) {
-    for (const src of sourcePool) {
-      if (rivers.length >= targetRivers) break;
-      if (chosenSources.some((s) => s.id === src.id || Math.hypot(s.x - src.x, s.y - src.y) < minSpacing)) {
-        continue;
-      }
-
-      const pathIds = [src.id];
-      const visited = new Set([src.id]);
-      let cur = src;
-      let steps = 0;
-
-      while (!cur.isCoast && steps < 28) {
-        steps++;
-        const nextOptions = [...cur.adj]
-          .map((id) => nodes[id])
-          .filter((nb) => !visited.has(nb.id) && Number.isFinite(nb.coastHops));
-        if (nextOptions.length === 0) break;
-
-        // Strongly prefer moving closer to the coast (strictly lower coastHops), with slight elevation meander
-        nextOptions.sort((a, b) => {
-          const hopDiff = a.coastHops - b.coastHops;
-          if (hopDiff !== 0) return hopDiff;
-          const aUsed = usedEdges.has(cur.id < a.id ? `${cur.id}_${a.id}` : `${a.id}_${cur.id}`) ? 1 : 0;
-          const bUsed = usedEdges.has(cur.id < b.id ? `${cur.id}_${b.id}` : `${b.id}_${cur.id}`) ? 1 : 0;
-          if (aUsed !== bUsed) return aUsed - bUsed;
-          return a.elevation - b.elevation;
-        });
-
-        const bestHop = nextOptions[0].coastHops;
-        const topTier = nextOptions.filter((nb) => nb.coastHops <= bestHop);
-        const chosen = topTier.length > 1 && rng.chance(0.35) ? topTier[1] : topTier[0];
-
-        const eKey = cur.id < chosen.id ? `${cur.id}_${chosen.id}` : `${chosen.id}_${cur.id}`;
-        usedEdges.add(eKey);
-        visited.add(chosen.id);
-        pathIds.push(chosen.id);
-        cur = chosen;
-      }
-
-      if (pathIds.length >= 2 && cur.isCoast) {
-        chosenSources.push(src);
-        // Subdivide each border segment gently so rivers look scenic while following borders
-        const polyPts = [];
-        for (let i = 0; i < pathIds.length - 1; i++) {
-          const a = nodes[pathIds[i]];
-          const b = nodes[pathIds[i + 1]];
-          if (i === 0) polyPts.push({ x: Math.round(a.x * 10) / 10, y: Math.round(a.y * 10) / 10 });
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const len = Math.hypot(dx, dy) || 1;
-          const nx = -dy / len;
-          const ny = dx / len;
-          const sway1 = rng.range(-1, 1) * Math.min(5.5, len * 0.08);
-          const sway2 = -sway1 * rng.range(0.4, 0.9);
-          polyPts.push({
-            x: Math.round((a.x + dx * 0.34 + nx * sway1) * 10) / 10,
-            y: Math.round((a.y + dy * 0.34 + ny * sway1) * 10) / 10,
-          });
-          polyPts.push({
-            x: Math.round((a.x + dx * 0.68 + nx * sway2) * 10) / 10,
-            y: Math.round((a.y + dy * 0.68 + ny * sway2) * 10) / 10,
-          });
-          polyPts.push({ x: Math.round(b.x * 10) / 10, y: Math.round(b.y * 10) / 10 });
-        }
-        rivers.push(polyPts);
-      }
-    }
-    if (rivers.length >= targetRivers) break;
-  }
-
-  return rivers;
-}
-
-// ---------------------------------------------------------------------------
-// Graph Utilities (Connectivity & BFS Distances)
-// ---------------------------------------------------------------------------
-
-function isGraphConnected(n, adj) {
-  if (n <= 1) return true;
-  const visited = new Uint8Array(n);
-  const queue = [0];
-  visited[0] = 1;
-  let count = 1;
-  while (queue.length > 0) {
-    const u = queue.shift();
-    for (const v of adj[u]) {
-      if (!visited[v]) {
-        visited[v] = 1;
-        count++;
-        queue.push(v);
-      }
-    }
-  }
-  return count === n;
-}
-
-function bfsDistancesFrom(startIds, n, adj) {
-  const dist = new Array(n).fill(Infinity);
-  const queue = [];
-  for (const s of startIds) {
-    dist[s] = 0;
-    queue.push(s);
-  }
-  while (queue.length > 0) {
-    const u = queue.shift();
-    const dNext = dist[u] + 1;
-    for (const v of adj[u]) {
-      if (dNext < dist[v]) {
-        dist[v] = dNext;
-        queue.push(v);
-      }
-    }
-  }
-  return dist;
-}
-
-// ---------------------------------------------------------------------------
-// Independent Garrison & Indie Region Metadata
-// ---------------------------------------------------------------------------
 
 const INDIE_SHORT_LABELS = {
   ind_militia: 'Militia',
@@ -744,120 +247,7 @@ function buildIndependentGarrison(terrain, distFromCap, spireKey, rng) {
     ];
   }
 
-  // Ring 1 (adjacent to capitals — inviting early expansion: 10-22 troops)
-  if (distFromCap <= 1) {
-    const roll = rng.next();
-    if (terrain === 'forest' && roll < 0.6) {
-      return roll < 0.35
-        ? [{ unitId: 'ind_wolf', count: rng.int(10, 16) }]
-        : [
-            { unitId: 'ind_wolf', count: rng.int(8, 11) },
-            { unitId: 'ind_archer', count: rng.int(3, 5) },
-          ];
-    }
-    if (terrain === 'swamp' && roll < 0.65) {
-      return [{ unitId: 'ind_lizard', count: rng.int(10, 16) }];
-    }
-    if ((terrain === 'wastes' || terrain === 'highlands' || terrain === 'desert') && roll < 0.5) {
-      return [
-        { unitId: 'ind_bandit', count: rng.int(9, 13) },
-        { unitId: 'ind_archer', count: rng.int(3, 5) },
-      ];
-    }
-    if (roll < 0.38) {
-      return [
-        { unitId: 'ind_militia', count: rng.int(11, 16) },
-        { unitId: 'ind_archer', count: rng.int(3, 6) },
-      ];
-    }
-    if (roll < 0.68) {
-      return [
-        { unitId: 'ind_spearman', count: rng.int(8, 12) },
-        { unitId: 'ind_archer', count: rng.int(4, 6) },
-      ];
-    }
-    return [
-      { unitId: 'ind_bandit', count: rng.int(9, 13) },
-      { unitId: 'ind_militia', count: rng.int(3, 5) },
-    ];
-  }
-
-  // Ring 2 (mid-frontier: 10-28 troops with rich regional variety)
-  if (distFromCap === 2) {
-    const roll = rng.next();
-    if (terrain === 'swamp') {
-      return [
-        { unitId: 'ind_shaman', count: 1 },
-        { unitId: 'ind_lizard', count: rng.int(15, 23) },
-      ];
-    }
-    if (terrain === 'highlands' || terrain === 'tundra' || terrain === 'wastes') {
-      return [
-        { unitId: 'ind_shaman', count: 1 },
-        { unitId: 'ind_barbarian', count: rng.int(13, 21) },
-      ];
-    }
-    if (terrain === 'forest') {
-      return roll < 0.55
-        ? [
-            { unitId: 'ind_shaman', count: 1 },
-            { unitId: 'ind_wolf', count: rng.int(10, 14) },
-            { unitId: 'ind_archer', count: rng.int(6, 9) },
-          ]
-        : [
-            { unitId: 'ind_shaman', count: 1 },
-            { unitId: 'ind_barbarian', count: rng.int(13, 19) },
-          ];
-    }
-    if (roll < 0.36) {
-      return [
-        { unitId: 'ind_captain', count: 1 },
-        { unitId: 'ind_spearman', count: rng.int(11, 17) },
-        { unitId: 'ind_archer', count: rng.int(6, 10) },
-      ];
-    }
-    if (roll < 0.68) {
-      return [
-        { unitId: 'ind_captain', count: 1 },
-        { unitId: 'ind_heavy_inf', count: rng.int(13, 19) },
-      ];
-    }
-    return [
-      { unitId: 'ind_captain', count: 1 },
-      { unitId: 'ind_knight', count: rng.int(5, 8) },
-      { unitId: 'ind_archer', count: rng.int(4, 7) },
-    ];
-  }
-
-  // Ring 3+ (veteran independent strongholds: 14-34 troops)
-  const roll = rng.next();
-  if (terrain === 'highlands' || terrain === 'wastes' || terrain === 'tundra') {
-    return [
-      { unitId: 'ind_captain', count: 1 },
-      { unitId: 'ind_barbarian', count: rng.int(12, 16) },
-      { unitId: 'ind_heavy_inf', count: rng.int(6, 9) },
-      { unitId: 'ind_archer', count: rng.int(5, 8) },
-    ];
-  }
-  if (terrain === 'swamp') {
-    return [
-      { unitId: 'ind_shaman', count: 2 },
-      { unitId: 'ind_lizard', count: rng.int(16, 22) },
-      { unitId: 'ind_archer', count: rng.int(5, 8) },
-    ];
-  }
-  if (roll < 0.55) {
-    return [
-      { unitId: 'ind_captain', count: 1 },
-      { unitId: 'ind_heavy_inf', count: rng.int(13, 20) },
-      { unitId: 'ind_archer', count: rng.int(8, 13) },
-    ];
-  }
-  return [
-    { unitId: 'ind_captain', count: 1 },
-    { unitId: 'ind_knight', count: rng.int(6, 9) },
-    { unitId: 'ind_heavy_inf', count: rng.int(7, 12) },
-  ];
+  return regionalGuard(terrain, distFromCap, spireKey, rng);
 }
 
 function createMagicSite(idCounter, path, rng, discoveredBy = [], minYield = 1, maxYield = 2) {
@@ -906,481 +296,249 @@ export function generateMap(presetId = 'standard', nationIdsOrFactions = [], fac
   const finalSeed = ((seed ?? Date.now()) >>> 0) || 0xA54E7091;
   const rng = new SeededRNG(finalSeed);
   const preset = MAP_PRESETS[presetId] || MAP_PRESETS.standard;
-  const { width, height } = preset;
-  const count = preset.provinces;
-  const padX = Math.max(110, Math.round(width * 0.045));
-  const padY = Math.max(110, Math.round(height * 0.05));
+  return buildGrid(preset, nationIds, factionMap, finalSeed, rng);
+}
 
-  // 1. Build organic CONCAVE continental landmass boundary (bays, peninsulas, fjords)
-  const boundaryPoly = buildContinentBoundary(width, height, rng);
+const GUARDS = {
+  hamlet: ['ind_militia', 'ind_bandit'], village: ['ind_militia', 'ind_archer'],
+  town: ['ind_spearman', 'ind_archer'], city: ['ind_heavy_inf', 'ind_knight'],
+  watchtower: ['ind_archer', 'ind_spearman'], border_keep: ['ind_heavy_inf', 'ind_archer'],
+  iron_mine: ['khaz_ironclad', 'khaz_hammerer'], deep_quarry: ['khaz_hammerer', 'khaz_rune_golem'],
+  gold_mine: ['khaz_ironclad', 'khaz_rune_golem'], ancient_library: ['ind_spearman', 'vael_arcane_golem'],
+  fire_forge: ['moloch_cinder_archer', 'moloch_hellhound'], storm_cairn: ['ind_barbarian', 'summon_air_elem'],
+  tidal_shrine: ['ind_lizard', 'summon_water_elem'], earth_cavern: ['khaz_hammerer', 'summon_earth_elem'],
+  star_obelisk: ['ind_archer', 'vael_arcane_golem'], bone_barrow: ['shroud_skeleton', 'shroud_wraith'],
+  sacred_grove: ['thorn_dire_wolf', 'thorn_dryad'], blood_altar: ['moloch_cultist', 'moloch_horned_fiend'],
+  monster_lair: ['krag_troll_breaker', 'nifl_frost_giant'], ancient_ruins: ['shroud_grave_guard', 'shroud_bone_giant'],
+  forest: ['ind_wolf', 'ind_archer'], swamp: ['ind_lizard', 'ind_wolf'],
+  highlands: ['ind_barbarian', 'ind_bandit'], tundra: ['ind_wolf', 'ind_barbarian'],
+  wastes: ['ind_bandit', 'moloch_imp'], desert: ['ind_bandit', 'ind_archer'],
+  coast: ['ind_spearman', 'ind_bandit'], plains: ['ind_bandit', 'ind_militia'],
+};
 
-  // 2. Distribute province centers using jittered grid + min-spacing inside landmass
-  const innerW = width - padX * 2;
-  const innerH = height - padY * 2;
-  const aspect = innerW / innerH;
-  const cols = Math.max(3, Math.round(Math.sqrt(count * aspect)));
-  const rows = Math.max(3, Math.ceil(count / cols));
-  const cellW = innerW / cols;
-  const cellH = innerH / rows;
-  const minDist = Math.min(cellW, cellH) * 0.52;
+function regionalGuard(terrain, distance, poi, rng) {
+  const [first, second] = GUARDS[poi || terrain];
+  const elite = ['city', 'border_keep', 'monster_lair', 'ancient_ruins'].includes(poi);
+  const strength = rng.int(5, 8) + Math.min(7, Math.max(0, distance - 2) * 2) + (poi ? 3 : 0) + (elite ? 6 : 0);
+  const defenders = [first, second].map((unitId, i) => ({
+    unitId, count: Math.max(1, Math.ceil(strength * (i ? .48 : 1) * Math.min(1, 22 / getUnitDef(unitId).hp))),
+  }));
+  if (elite || distance >= 4 || POI_TYPES[poi]?.path) {
+    defenders.push({ unitId: POI_TYPES[poi]?.path ? 'ind_shaman' : 'ind_captain', count: 1 });
+  }
+  return defenders;
+}
 
-  const candidates = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const x = padX + (c + 0.5 + rng.range(-0.34, 0.34)) * cellW;
-      const y = padY + (r + 0.5 + rng.range(-0.34, 0.34)) * cellH;
-      if (pointInPolygon(x, y, boundaryPoly) && distToPolygonBoundary(x, y, boundaryPoly) >= 24) {
-        candidates.push({ x, y });
+const elevation = { ocean: -34, peak: 126, highlands: 62, plains: 23, coast: 16, forest: 32, desert: 22, swamp: 12, wastes: 45, tundra: 41 };
+
+function sculpt(map, rng) {
+  const { cols, rows, provinces } = map;
+  const phases = Array.from({ length: 8 }, () => rng.range(0, 2 * Math.PI));
+  const lakeX = rng.range(.39, .61) * cols, lakeY = rng.range(.37, .63) * rows;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      const u = (col + .5) / cols, v = (row + .5) / rows;
+      const x = (u - .5) * 2.12, y = (v - .5) * 2.18;
+      const a = Math.atan2(y, x);
+      const rim = 1 + .084 * Math.sin(5 * a + phases[0]) + .057 * Math.sin(9 * a + phases[1]) +
+        .047 * Math.cos(13 * a + phases[2]) + rng.range(-.04, .04);
+      const lake = Math.hypot((col - lakeX) / cols, 1.2 * (row - lakeY) / rows) < .058;
+      const sea = !col || !row || col === cols - 1 || row === rows - 1 || lake ||
+        (Math.abs(x) ** 2.45 + Math.abs(y) ** 2.45) ** (1 / 2.45) > rim;
+      const ridge = Math.min(...[.31, .68].map((c, i) => Math.abs(col - cols * c -
+        1.5 * Math.sin(row * .49 + phases[3 + i]) - (i ? 1 : -1) * y * 2)));
+      const peak = ridge < .62 && (row + Math.floor(phases[3])) % 5 !== 0 && rng.chance(.91);
+      const wet = Math.sin(col * .73 + phases[5]) + Math.cos(row * .84 + phases[6]) + rng.range(-.43, .43);
+      const cold = v + .08 * Math.sin(col * .65 + phases[7]);
+      const terrain = sea ? 'ocean' : peak ? 'peak' : ridge < 1.38 ? 'highlands' :
+        cold < .235 ? 'tundra' : cold > .69 && wet < .45 ? (wet < -.68 ? 'wastes' : 'desert') :
+        wet > 1.44 ? 'swamp' : wet > .25 ? 'forest' : wet < -1.48 ? 'wastes' : 'plains';
+      provinces.push({
+        id: row * cols + col, col, row, x: (col + .5) * TILE_SIZE, y: (row + .5) * TILE_SIZE,
+        terrain, passable: !sea && !peak, road: false, ownerId: null, poi: null, spire: null,
+        throneClaimedBy: null, siegeTurns: 0, population: 0, goldIncome: 0, ironIncome: 0,
+        dominion: {}, dominantNationId: null, sites: [], searchedBy: [], searchedPaths: {},
+        garrison: [], recruitQueue: [], rallyTargetProvinceId: null, rallyTargetArmyId: null, corpses: 0,
+      });
+    }
+  }
+  connectGrid(map);
+  // Keep one traversable mainland. A severed spit sinks rather than trapping a kingdom.
+  const unseen = new Set(provinces.filter(p => p.passable).map(p => p.id));
+  const components = [];
+  while (unseen.size) {
+    const group = [unseen.values().next().value];
+    unseen.delete(group[0]);
+    for (const id of group) for (const n of provinces[id].neighbors) if (unseen.delete(n)) group.push(n);
+    components.push(group);
+  }
+  for (const group of components.sort((a, b) => b.length - a.length).slice(1)) {
+    for (const id of group) Object.assign(provinces[id], { passable: false, terrain: 'ocean', neighbors: [] });
+  }
+  for (const p of provinces) {
+    p.isSea = p.terrain === 'ocean';
+    if (!p.passable || p.terrain === 'highlands') continue;
+    if ([1, -1, cols, -cols].some(d => provinces[p.id + d]?.terrain === 'ocean') && rng.chance(.68)) p.terrain = 'coast';
+  }
+}
+
+function distances(land, sources, tiles) {
+  const hops = new Int32Array(tiles.length).fill(-1);
+  const queue = sources.map(p => p.id);
+  for (const id of queue) hops[id] = 0;
+  for (const id of queue) {
+    for (const n of tiles[id].neighbors) {
+      if (hops[n] !== -1) continue;
+      hops[n] = hops[id] + 1;
+      queue.push(n);
+    }
+  }
+  for (const p of land) if (hops[p.id] < 0) hops[p.id] = 4;
+  return hops;
+}
+
+const distance = (p, q) => Math.hypot(p.col - q.col, p.row - q.row);
+
+function highest(pool, score) {
+  let pick = null, top = -Infinity;
+  for (const p of pool) {
+    const value = score(p);
+    if (value > top) { top = value; pick = p; }
+  }
+  return pick;
+}
+
+function settle(map, land, ids, factions, rng) {
+  const tiles = map.provinces, capitals = [];
+  const candidates = rng.shuffle(land);
+  for (const owner of ids) {
+    const capital = highest(candidates, p => {
+      if (p.ownerId || p.neighbors.filter(i => !tiles[i].ownerId).length < 4) return -Infinity;
+      const separation = capitals.length ? Math.min(...capitals.map(c => distance(p, c))) :
+        -Math.abs(distance(p, { col: map.cols * .5, row: map.rows * .5 }) - map.rows * .31);
+      return separation + .52 * p.neighbors.length;
+    });
+    if (!capital) throw new Error('Not enough space for another kingdom');
+    capitals.push(capital);
+    const home = factions[owner]?.homeTerrain || 'plains';
+    Object.assign(capital, { poi: 'great_spire', terrain: home, ownerId: owner, road: true });
+    const nearby = rng.shuffle(capital.neighbors.map(i => tiles[i]).filter(q => !q.ownerId))
+      .sort((a, b) => distance(a, capital) - distance(b, capital));
+    for (const [i, q] of nearby.slice(0, ids.length > 10 ? 4 : 6).entries()) {
+      q.ownerId = owner;
+      if (i < 2) {
+        q.poi = i ? 'iron_mine' : 'village';
+        q.road = true;
       }
+      if (rng.chance(.28)) q.terrain = home;
     }
   }
+  return capitals;
+}
 
-  let sites = rng.shuffle(candidates).slice(0, count);
-  let safety = 0;
-  while (sites.length < count && safety < 4000) {
-    safety++;
-    const x = rng.range(padX * 0.72, width - padX * 0.72);
-    const y = rng.range(padY * 0.72, height - padY * 0.72);
-    if (!pointInPolygon(x, y, boundaryPoly) || distToPolygonBoundary(x, y, boundaryPoly) < 20) continue;
-    let ok = true;
-    for (const s of sites) {
-      if (Math.hypot(s.x - x, s.y - y) < minDist * 0.78) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) sites.push({ x, y });
-  }
-  while (sites.length < count) {
-    const x = rng.range(padX, width - padX);
-    const y = rng.range(padY, height - padY);
-    if (pointInPolygon(x, y, boundaryPoly)) sites.push({ x, y });
-  }
+const preferences = {
+  iron_mine: 'highlands', gold_mine: 'highlands', deep_quarry: 'highlands', earth_cavern: 'highlands',
+  tidal_shrine: 'coast', sacred_grove: 'forest', fire_forge: 'wastes', storm_cairn: 'tundra',
+  bone_barrow: 'swamp', monster_lair: 'highlands', town: 'plains', city: 'plains',
+};
 
-  // 3. Run 4 iterations of Lloyd relaxation for spacious, well-proportioned Voronoi cells
-  let cells = [];
-  for (let iter = 0; iter < 4; iter++) {
-    cells = computeVoronoiCells(sites, boundaryPoly);
-    for (let i = 0; i < sites.length; i++) {
-      const c = polygonCentroid(cells[i], sites[i]);
-      const nextX = Math.max(padX * 0.7, Math.min(width - padX * 0.7, c.x));
-      const nextY = Math.max(padY * 0.7, Math.min(height - padY * 0.7, c.y));
-      if (pointInPolygon(nextX, nextY, boundaryPoly) && distToPolygonBoundary(nextX, nextY, boundaryPoly) >= 14) {
-        sites[i] = { x: nextX, y: nextY };
-      } else {
-        const blendX = sites[i].x * 0.6 + nextX * 0.4;
-        const blendY = sites[i].y * 0.6 + nextY * 0.4;
-        if (pointInPolygon(blendX, blendY, boundaryPoly)) {
-          sites[i] = { x: blendX, y: blendY };
-        }
-      }
+function placeLandmarks(map, land, capitals, preset, rng) {
+  const tiles = map.provinces;
+  const hops = distances(land, capitals, tiles);
+  const pool = rng.shuffle(land.filter(p => !p.ownerId));
+  const thrones = [], keys = rng.shuffle(THRONE_KEYS);
+  for (let i = 0; i < preset.throneCount; i++) {
+    const throne = highest(pool, p => p.poi ? -Infinity :
+      Math.min(5, hops[p.id]) + Math.min(6, ...thrones.map(t => distance(t, p))) * 1.4 -
+      .24 * Math.hypot(p.col - map.cols / 2, p.row - map.rows / 2));
+    throne.poi = keys[i % keys.length];
+    thrones.push(throne);
+  }
+  // Each kingdom opens onto a winnable, guarded objective within one march.
+  for (const c of capitals) {
+    const choices = pool.filter(p => !p.poi && hops[p.id] === 2 &&
+      p.neighbors.some(n => tiles[n].ownerId === c.ownerId && c.neighbors.includes(n)));
+    const outpost = highest(choices, p => -distance(c, p) - p.neighbors.filter(n => tiles[n].poi).length);
+    if (outpost) {
+      outpost.poi = rng.pick(['hamlet', 'village', 'hamlet']);
+      outpost.road = true;
+      const approach = outpost.neighbors.find(n => tiles[n].ownerId === c.ownerId && c.neighbors.includes(n));
+      tiles[approach].road = true;
     }
   }
-  cells = computeVoronoiCells(sites, boundaryPoly);
-
-  // Align province anchor centers neatly inside their clipped polygons
-  for (let i = 0; i < sites.length; i++) {
-    const c = polygonCentroid(cells[i], sites[i]);
-    if (pointInPolygon(c.x, c.y, cells[i])) {
-      sites[i] = { x: Math.round(c.x), y: Math.round(c.y) };
-    } else {
-      sites[i] = { x: Math.round(sites[i].x), y: Math.round(sites[i].y) };
-    }
-  }
-
-  // 4. Build Voronoi adjacency graph
-  const adj = Array.from({ length: count }, () => new Set());
-  const rawEdges = [];
+  const types = Object.keys(GUARDS).filter(k => !TERRAIN_TYPES[k]).concat('citadel', 'ancient_tower');
+  const deck = [...rng.shuffle(types), ...rng.shuffle([...types, 'hamlet', 'village', 'town', 'iron_mine', 'citadel'])];
+  const count = Math.max(types.length, Math.round(pool.length * .18));
   for (let i = 0; i < count; i++) {
-    for (let j = i + 1; j < count; j++) {
-      const sharedLen = sharedVoronoiEdgeLength(cells[i], cells[j]);
-      if (sharedLen >= 8) {
-        adj[i].add(j);
-        adj[j].add(i);
-        rawEdges.push({
-          a: i,
-          b: j,
-          dist: Math.hypot(sites[i].x - sites[j].x, sites[i].y - sites[j].y),
-          sharedLen,
-        });
-      }
-    }
+    const type = deck[i % deck.length];
+    const p = highest(pool, t => {
+      if (t.poi) return -Infinity;
+      const occupied = t.neighbors.filter(n => tiles[n].poi).length;
+      const pass = type === 'border_keep' || type === 'watchtower';
+      return -occupied * 2.4 + (preferences[type] === t.terrain ? 3 : 0) +
+        (pass ? (8 - t.neighbors.length) * .7 : 0) + (POI_TYPES[type]?.loot ? Math.min(hops[t.id], 5) : 0) + rng.next();
+    });
+    p.poi = type;
   }
-
-  // Ensure 100% connected graph before pruning
-  while (!isGraphConnected(count, adj)) {
-    const visited = new Uint8Array(count);
-    const q = [0];
-    visited[0] = 1;
-    while (q.length) {
-      const u = q.shift();
-      for (const v of adj[u]) {
-        if (!visited[v]) {
-          visited[v] = 1;
-          q.push(v);
-        }
-      }
-    }
-    let bestU = -1;
-    let bestV = -1;
-    let bestD = Infinity;
-    for (let u = 0; u < count; u++) {
-      if (!visited[u]) continue;
-      for (let v = 0; v < count; v++) {
-        if (visited[v]) continue;
-        const d = Math.hypot(sites[u].x - sites[v].x, sites[u].y - sites[v].y);
-        if (d < bestD) {
-          bestD = d;
-          bestU = u;
-          bestV = v;
-        }
-      }
-    }
-    if (bestU !== -1 && bestV !== -1) {
-      adj[bestU].add(bestV);
-      adj[bestV].add(bestU);
-      rawEdges.push({ a: bestU, b: bestV, dist: bestD, sharedLen: 20 });
-    } else {
-      break;
-    }
+  for (const p of land) p.moveCost = p.road ? 1 : TERRAIN_TYPES[p.terrain].moveCost;
+  for (const c of capitals) {
+    const link = highest(pool.filter(p => p.poi && hops[p.id] > 2), p => -distance(c, p) + (p.poi === 'citadel' ? 1 : 0));
+    if (!link) continue;
+    for (const id of gridPath(map, c.id, link.id)) Object.assign(tiles[id], { road: true, moveCost: 1 });
   }
-
-  // Cap extreme long/glancing edges to create crisp tactical chokepoints while keeping connectivity
-  const avgDist = rawEdges.length > 0 ? rawEdges.reduce((s, e) => s + e.dist, 0) / rawEdges.length : 260;
-  rawEdges.sort((a, b) => b.dist - a.dist);
-  for (const e of rawEdges) {
-    if (e.dist > avgDist * 1.48 || e.sharedLen < 18) {
-      if (adj[e.a].size >= 4 && adj[e.b].size >= 4) {
-        adj[e.a].delete(e.b);
-        adj[e.b].delete(e.a);
-        if (!isGraphConnected(count, adj)) {
-          adj[e.a].add(e.b);
-          adj[e.b].add(e.a);
-        }
-      }
-    }
+  const wild = pool.filter(p => !p.poi);
+  const risk = new Map(wild.map(p => [p.id, rng.next() + (8 - p.neighbors.length) * .055 - (p.road ? .4 : 0)]));
+  wild.sort((p, q) => risk.get(q.id) - risk.get(p.id));
+  for (const p of [...pool.filter(p => p.poi), ...wild.slice(0, Math.round(wild.length * .3))]) {
+    p.garrison = buildIndependentGarrison(p.terrain, hops[p.id], p.poi, rng);
   }
+}
 
-  // Build final sorted edges list
-  const edges = [];
-  for (let i = 0; i < count; i++) {
-    for (const j of adj[i]) {
-      if (i < j) edges.push({ from: i, to: j });
-    }
-  }
-
-  // 5. Place Starting Capitals at generous spacing (prefer >= 3-4 graph hops apart!)
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-  const isCoastal = cells.map((poly) => touchesContinentHull(poly, boundaryPoly));
-  const distFromCenter = sites.map((s) => Math.hypot((s.x - cx) / (width * 0.5), (s.y - cy) / (height * 0.5)));
-
-  const capitalProvIds = [];
-  const capitalSet = new Set();
-
-  if (nationIds.length > 0) {
-    // Pick first capital firmly on outer rim so every nation gets a rich expansion frontier
-    const outerIndices = [];
-    for (let i = 0; i < count; i++) {
-      if (distFromCenter[i] >= 0.58) outerIndices.push(i);
-    }
-    const fallbackOuter = [];
-    if (outerIndices.length === 0) {
-      for (let i = 0; i < count; i++) {
-        if (distFromCenter[i] >= 0.42) fallbackOuter.push(i);
-      }
-    }
-    const firstPool = outerIndices.length > 0 ? outerIndices : (fallbackOuter.length > 0 ? fallbackOuter : [0]);
-    const firstCap = rng.pick(firstPool);
-    capitalProvIds.push(firstCap);
-    capitalSet.add(firstCap);
-
-    // Greedy farthest-point sampling using true graph-hop distances + Euclidean spread
-    for (let k = 1; k < nationIds.length; k++) {
-      const hopsFromPlaced = bfsDistancesFrom(capitalProvIds, count, adj);
-      let bestIdx = -1;
-      let bestScore = -Infinity;
-      for (let i = 0; i < count; i++) {
-        if (capitalSet.has(i)) continue;
-        let minCapDist = Infinity;
-        for (const cId of capitalProvIds) {
-          const d = Math.hypot(sites[i].x - sites[cId].x, sites[i].y - sites[cId].y);
-          if (d < minCapDist) minCapDist = d;
-        }
-        const minHop = hopsFromPlaced[i];
-        // Heavily penalize <= 2 hops so nations never collide on Turn 2-3; reward >= 3-4 hops!
-        let hopScore = 0;
-        if (minHop <= 1) hopScore = -12000;
-        else if (minHop === 2) hopScore = -5500;
-        else if (minHop === 3) hopScore = 500;
-        else hopScore = 1000 + Math.min(4, minHop - 4) * 220;
-
-        const score = hopScore + minCapDist * 1.1 + distFromCenter[i] * 240;
-        if (score > bestScore) {
-          bestScore = score;
-          bestIdx = i;
-        }
-      }
-      if (bestIdx !== -1) {
-        capitalProvIds.push(bestIdx);
-        capitalSet.add(bestIdx);
-      }
-    }
-  }
-
-  // Compute graph distance from capitals to every province
-  const capGraphDist = capitalProvIds.length > 0
-    ? bfsDistancesFrom(capitalProvIds, count, adj)
-    : new Array(count).fill(2);
-
-  // 6. Place Ascension Thrones near contested center / mid-ring (cycle 7 known THRONE_KEYS cleanly for up to 9+ thrones)
-  const throneCount = Math.min(preset.throneCount || 5, Math.max(1, count - capitalProvIds.length - 4));
-  const shuffledThronePool = rng.shuffle(THRONE_KEYS);
-  const chosenThroneKeys = [];
-  for (let t = 0; t < throneCount; t++) {
-    chosenThroneKeys.push(shuffledThronePool[t % shuffledThronePool.length]);
-  }
-  const throneAssignments = new Map(); // provId -> throneKey
-  const throneSet = new Set();
-
-  for (let t = 0; t < throneCount; t++) {
-    let bestIdx = -1;
-    let bestScore = -Infinity;
-    for (let i = 0; i < count; i++) {
-      if (capitalSet.has(i) || throneSet.has(i)) continue;
-
-      // Measure balance across all capitals
-      let minCapD = Infinity;
-      let maxCapD = 0;
-      for (const cId of capitalProvIds) {
-        const d = Math.hypot(sites[i].x - sites[cId].x, sites[i].y - sites[cId].y);
-        if (d < minCapD) minCapD = d;
-        if (d > maxCapD) maxCapD = d;
-      }
-
-      let minThroneD = Infinity;
-      let adjToThrone = false;
-      for (const tId of throneSet) {
-        const d = Math.hypot(sites[i].x - sites[tId].x, sites[i].y - sites[tId].y);
-        if (d < minThroneD) minThroneD = d;
-        if (adj[i].has(tId)) adjToThrone = true;
-      }
-
-      const centerBonus = (1 - Math.min(1, distFromCenter[i])) * 260;
-      const capAdjPenalty = capGraphDist[i] <= 1 ? -950 : capGraphDist[i] === 2 ? -90 : 120;
-      const throneSpread = throneSet.size > 0 ? Math.min(480, minThroneD * 0.72) : 0;
-      const balanceBonus = -Math.abs(maxCapD - minCapD) * 0.16 + Math.min(360, minCapD * 0.35);
-      const score = centerBonus + balanceBonus + throneSpread + capAdjPenalty - (adjToThrone ? 520 : 0);
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
-    }
-    if (bestIdx !== -1) {
-      throneSet.add(bestIdx);
-      throneAssignments.set(bestIdx, chosenThroneKeys[t]);
-    }
-  }
-
-  // 7. Place neutral Ancient Towers (4-7) & Iron Citadels (3-5) scaled proportionally for larger realms
-  const towerTarget = presetId === 'grand' ? 7 : presetId === 'skirmish' ? 4 : 6;
-  const citadelTarget = presetId === 'grand' ? 5 : presetId === 'skirmish' ? 3 : 4;
-  const spireAssignments = new Map(throneAssignments); // provId -> spireKey
-
-  const strategicPool = [];
-  for (let i = 0; i < count; i++) {
-    if (capitalSet.has(i) || spireAssignments.has(i)) continue;
-    strategicPool.push(i);
-  }
-  const shuffledStrategic = rng.shuffle(strategicPool).sort((a, b) => adj[b].size - adj[a].size);
-
-  let placedCitadels = 0;
-  for (const allowAdj of [false, true]) {
-    for (const idx of shuffledStrategic) {
-      if (placedCitadels >= citadelTarget) break;
-      if (spireAssignments.has(idx) || capGraphDist[idx] < 2) continue;
-      if (!allowAdj) {
-        let tooClose = false;
-        for (const sId of spireAssignments.keys()) {
-          if (adj[idx].has(sId)) {
-            tooClose = true;
-            break;
-          }
-        }
-        if (tooClose) continue;
-      }
-      spireAssignments.set(idx, 'citadel');
-      placedCitadels++;
-    }
-  }
-
-  let placedTowers = 0;
-  for (const allowAdj of [false, true]) {
-    for (const idx of shuffledStrategic) {
-      if (placedTowers >= towerTarget) break;
-      if (spireAssignments.has(idx)) continue;
-      if (!allowAdj) {
-        let tooClose = false;
-        for (const sId of spireAssignments.keys()) {
-          if (adj[idx].has(sId)) {
-            tooClose = true;
-            break;
-          }
-        }
-        if (tooClose) continue;
-      }
-      spireAssignments.set(idx, 'ancient_tower');
-      placedTowers++;
-    }
-  }
-
-  // 8. Assign Terrain Types (Capitals get faction homeTerrain; others get organic biome clusters)
-  const terrains = new Array(count).fill(null);
-  const capitalOwnerByProv = new Map();
-  for (let k = 0; k < nationIds.length; k++) {
-    const provId = capitalProvIds[k];
-    const nationId = nationIds[k];
-    const faction = factionMap[nationId] || FACTIONS_BY_ID[nationId];
-    capitalOwnerByProv.set(provId, nationId);
-    terrains[provId] = faction?.homeTerrain || 'plains';
-  }
-
-  // Seed non-capital terrains with regional geographic flavor
-  for (let i = 0; i < count; i++) {
-    if (terrains[i]) continue;
-    const ny = sites[i].y / height; // 0 = north, 1 = south
-
-    // 32% chance to echo an adjacent capital's homeland terrain for cohesive borders
-    let inherited = null;
-    for (const nb of adj[i]) {
-      if (capitalSet.has(nb) && rng.chance(0.35)) {
-        inherited = terrains[nb];
-        break;
-      }
-    }
-    if (inherited) {
-      terrains[i] = inherited;
+function buildGrid(preset, nationIds, factions, seed, rng) {
+  const { cols, rows } = preset;
+  const map = {
+    isGrid: true, cols, rows, seed, tileSize: TILE_SIZE, width: cols * TILE_SIZE, height: rows * TILE_SIZE,
+    grid: Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => r * cols + c)),
+    provinces: [],
+  };
+  sculpt(map, rng);
+  const land = map.provinces.filter(p => p.passable);
+  const capitals = settle(map, land, nationIds, factions, rng);
+  placeLandmarks(map, land, capitals, preset, rng);
+  const names = rng.shuffle(PROVINCE_NAMES);
+  const prefixes = ['', 'Old ', 'New ', 'High ', 'Low ', 'Far ', 'Outer '];
+  let index = 0, site = 1;
+  for (const p of map.provinces) {
+    const biome = TERRAIN_TYPES[p.terrain];
+    p.elevation = elevation[p.terrain];
+    p.spire = SPIRE_TYPES[p.poi]?.id || null;
+    const def = POI_TYPES[p.poi];
+    p.fortHp = p.wallHp = p.fortMaxHp = p.maxWallHp = (def?.fortLevel || 0) * 100;
+    if (!p.passable) {
+      p.name = biome.name;
+      p.moveCost = null;
       continue;
     }
-
-    if (isCoastal[i] && rng.chance(0.42)) {
-      terrains[i] = 'coast';
-    } else if (ny < 0.28 && rng.chance(0.55)) {
-      terrains[i] = rng.chance(0.65) ? 'tundra' : 'highlands';
-    } else if (ny > 0.74 && rng.chance(0.5)) {
-      terrains[i] = rng.chance(0.55) ? 'desert' : 'wastes';
-    } else {
-      const midPool = ['plains', 'forest', 'highlands', 'swamp', 'wastes', 'plains', 'forest'];
-      terrains[i] = rng.pick(midPool);
+    p.name = prefixes[Math.floor(index / names.length)] + names[index % names.length];
+    index++;
+    p.population = (def?.population || (p.spire ? 3600 : 0)) + rng.int(90, 450);
+    p.goldIncome = biome.goldBase + (def?.goldBonus || 0);
+    p.ironIncome = biome.ironBase + (def?.ironBonus || 0);
+    const capital = p.spire === 'great_spire';
+    if (p.ownerId) {
+      p.dominantNationId = p.ownerId;
+      p.dominion[p.ownerId] = capital ? 5 : 2;
+    }
+    if (capital) {
+      const paths = factions[p.ownerId]?.startingPaths || biome.gemBias;
+      p.searchedBy.push(p.ownerId);
+      p.searchedPaths[p.ownerId] = [...paths];
+      p.sites.push(createMagicSite(site++, paths[0], rng, [p.ownerId]));
+    } else if (def?.path && !def.isThrone) {
+      p.sites.push({ id: `site_${site++}`, name: def.name, path: def.path, gemIncome: def.gemYield[def.path], landmark: true, discoveredBy: [] });
+    } else if (rng.chance(.21)) {
+      p.sites.push(createMagicSite(site++, rng.pick(biome.gemBias), rng));
     }
   }
-
-  // Ensure every terrain type has presence on medium/grand maps where space allows
-  const presentTerrains = new Set(terrains);
-  for (const tKey of ALL_TERRAINS) {
-    if (!presentTerrains.has(tKey)) {
-      const swapCandidate = rng.pick(
-        Array.from({ length: count }, (_, idx) => idx).filter((idx) => !capitalSet.has(idx))
-      );
-      if (swapCandidate !== null && swapCandidate !== undefined) {
-        terrains[swapCandidate] = tKey;
-        presentTerrains.add(tKey);
-      }
-    }
-  }
-
-  // 9. Assemble Final Provinces with Names, Economy, Sites, Dominion, & Garrisons
-  const names = rng.shuffle(PROVINCE_NAMES);
-  let siteCounter = 1;
-  const provinces = [];
-
-  for (let i = 0; i < count; i++) {
-    const ownerId = capitalOwnerByProv.get(i) || null;
-    const isCap = ownerId !== null;
-    const spire = isCap ? 'great_spire' : (spireAssignments.get(i) || null);
-    const spireDef = spire ? SPIRE_TYPES[spire] : null;
-    const terrain = terrains[i] || 'plains';
-    const tDef = TERRAIN_TYPES[terrain] || TERRAIN_TYPES.plains;
-
-    const baseFortMaxHp = spireDef ? spireDef.fortLevel * 100 : 0;
-    const isKhazCap = isCap && (factionMap[ownerId]?.id === 'khaz' || ownerId === 'khaz');
-    const fortMaxHp = isKhazCap && baseFortMaxHp > 0 ? Math.round(baseFortMaxHp * 1.4) : baseFortMaxHp;
-    const baseGold = Math.round(tDef.goldBase * rng.range(0.88, 1.18)) + (spireDef?.goldBonus || 0);
-    const baseIron = Math.round(tDef.ironBase * rng.range(0.88, 1.18)) + (spireDef?.ironBonus || 0);
-    const population =
-      3200 +
-      rng.int(0, 4800) +
-      (spire === 'great_spire' ? 4500 : spire === 'citadel' ? 2200 : spireDef?.isThrone ? 1500 : 0);
-
-    // Seed Magic Sites
-    const sitesList = [];
-    if (isCap) {
-      const faction = factionMap[ownerId] || FACTIONS_BY_ID[ownerId];
-      const primaryPath = faction?.startingPaths?.[0] || tDef.gemBias[0] || 'E';
-      sitesList.push(createMagicSite(siteCounter++, primaryPath, rng, [ownerId], 1, 2));
-    } else if (rng.chance(0.68)) {
-      const siteCount = rng.chance(0.28) ? 2 : 1;
-      const bias = tDef.gemBias || ['E', 'F', 'A'];
-      for (let s = 0; s < siteCount; s++) {
-        const path = rng.chance(0.78) ? rng.pick(bias) : rng.pick(['F', 'A', 'W', 'E', 'S', 'D', 'N', 'B']);
-        sitesList.push(createMagicSite(siteCounter++, path, rng, [], 1, 2));
-      }
-    }
-
-    // Build Garrison
-    const garrison = isCap ? [] : buildIndependentGarrison(terrain, capGraphDist[i], spire, rng);
-
-    const dominion = {};
-    if (isCap) dominion[ownerId] = 5;
-
-    const searchedPaths = {};
-    if (isCap) {
-      const faction = factionMap[ownerId] || FACTIONS_BY_ID[ownerId];
-      searchedPaths[ownerId] = [...new Set(faction?.startingPaths || ['E'])];
-    }
-
-    provinces.push({
-      id: i,
-      name: names[i % names.length] + (i >= names.length ? ` ${Math.floor(i / names.length) + 1}` : ''),
-      x: sites[i].x,
-      y: sites[i].y,
-      polygon: cells[i],
-      terrain,
-      neighbors: Array.from(adj[i]).sort((a, b) => a - b),
-      ownerId,
-      spire,
-      throneClaimedBy: null,
-      fortHp: fortMaxHp,
-      fortMaxHp,
-      wallHp: fortMaxHp,
-      maxWallHp: fortMaxHp,
-      siegeTurns: 0,
-      population,
-      goldIncome: baseGold,
-      ironIncome: baseIron,
-      dominion,
-      dominantNationId: isCap ? ownerId : null,
-      sites: sitesList,
-      searchedBy: isCap ? [ownerId] : [],
-      searchedPaths,
-      garrison,
-      recruitQueue: [],
-      rallyTargetProvinceId: null,
-      rallyTargetArmyId: null,
-      corpses: 0,
-    });
-  }
-
-  // 10. Generate 2-4 scenic rivers along province borders from highlands toward the coast
-  const rivers = generateRivers(cells, terrains, boundaryPoly, presetId, rng);
-
-  return {
-    width,
-    height,
-    provinces,
-    edges,
-    rivers,
-    boundaryPoly,
-    seed: finalSeed,
-  };
+  return map;
 }

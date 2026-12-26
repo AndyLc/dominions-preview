@@ -9,16 +9,18 @@
 //  - Back-to-front depth-sorted 2.5D upright sprites grounded on real 3D elevation
 //  - Unmistakable Indie Defender figures & threat-accented badges in neutral regions
 //  - Upright Player & Rival army cohorts with flanking troops, fluttering banners & shields
-//  - Elevated 3D parabolic marching arcs, reachable highlights & battle odds pills
+//  - Segmented marches, reachable highlights & battle odds pills
 //  - Instant obsidian floating hover tooltip with full indie/garrison roster
 //  - Clean clutter-free viewport (no floating minimap or decorative compass rose)
 
-import { TERRAIN_TYPES, SPIRE_TYPES, MAGIC_PATHS, ARMY_STANCES } from '../data/constants.js';
+import { TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, MAGIC_PATHS, ARMY_STANCES } from '../data/constants.js';
+import { floodGrid, gridPath, hostileStops, tileAt, tileCorners } from '../engine/grid.js';
 import { getUnitDef } from '../data/units.js';
 import { getProvinceIndieInfo, getArmyPower, getArmyTotalCount, getProvinceDefensePower } from '../engine/gameState.js';
 import { estimateBattleOdds } from '../engine/combat.js';
 import { getUnitSprite, getSpireSprite, SPRITE_BASELINE } from './sprites.js';
-import { Map3D, STRATEGIC_PITCH, TILTED_PITCH } from './map3d.js';
+import { NON_HUMANOID_ARCHETYPES } from './unitBodies.js';
+import { Map3D, SHADOW_AZIMUTH, STRATEGIC_PITCH, TILTED_PITCH } from './map3d.js';
 
 // ---------------------------------------------------------------------------
 // Utility Helpers
@@ -47,20 +49,6 @@ function rgba(hex, alpha, fallback) {
   return `rgba(${r},${g},${b},${alpha})`;
 }
 
-function pointInPolygon(px, py, poly) {
-  if (!poly || poly.length < 3) return false;
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i].x;
-    const yi = poly[i].y;
-    const xj = poly[j].x;
-    const yj = poly[j].y;
-    const intersect = (yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-8) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
 function roundedRectPath(ctx, x, y, w, h, r) {
   const rr = Math.min(r, w * 0.5, h * 0.5);
   ctx.beginPath();
@@ -82,13 +70,28 @@ function overlaps(a, b, gap = 2) {
 }
 
 const shadows = new WeakMap();
+const spireBaseAO = new WeakMap();
 
-function paintSprite(ctx, sprite, x, y, height, flip = false, yaw = 0) {
-  if (!sprite) return;
-  const h = Math.round(height);
-  const w = h * sprite.width / sprite.height;
-  const left = -w / 2;
-  const top = -h * SPRITE_BASELINE;
+const TERRAIN_GROUND_PALETTES = {
+  plains:    { earth: [118, 112, 72], rim: [158, 150, 98], ao: [34, 33, 24], tuft: [98, 108, 62] },
+  forest:    { earth: [74, 88, 56],   rim: [106, 122, 76], ao: [22, 29, 20], tuft: [64, 84, 48] },
+  highlands: { earth: [102, 100, 96], rim: [142, 140, 134], ao: [30, 32, 34], tuft: [118, 116, 112] },
+  desert:    { earth: [170, 138, 92], rim: [208, 174, 120], ao: [56, 44, 28], tuft: [154, 124, 82] },
+  tundra:    { earth: [134, 144, 152], rim: [184, 194, 202], ao: [36, 44, 52], tuft: [172, 182, 190] },
+  swamp:     { earth: [70, 82, 62],   rim: [98, 112, 84],  ao: [20, 26, 20], tuft: [66, 82, 54] },
+  coast:     { earth: [94, 106, 66],  rim: [128, 142, 88], ao: [28, 34, 24], tuft: [88, 102, 60] },
+  wastes:    { earth: [82, 70, 66],   rim: [116, 98, 92],  ao: [24, 20, 20], tuft: [96, 82, 76] },
+};
+
+const SPIRE_GROUND_TINTS = {
+  throne_fire:    { earth: [68, 52, 46],   ao: [22, 14, 12], tuft: [92, 62, 48] },
+  throne_frost:   { earth: [132, 150, 166], ao: [30, 42, 54], tuft: [178, 196, 210] },
+  throne_verdant: { earth: [66, 90, 52],   ao: [18, 28, 18], tuft: [78, 110, 56] },
+  throne_death:   { earth: [72, 74, 68],   ao: [20, 22, 20], tuft: [88, 90, 82] },
+  throne_blood:   { earth: [76, 52, 50],   ao: [26, 14, 14], tuft: [96, 60, 56] },
+};
+
+function getSpriteShadowCanvas(sprite) {
   let shadow = shadows.get(sprite);
   if (!shadow) {
     shadow = document.createElement('canvas');
@@ -99,18 +102,60 @@ function paintSprite(ctx, sprite, x, y, height, flip = false, yaw = 0) {
     sc.imageSmoothingQuality = 'high';
     sc.drawImage(sprite, 0, 0);
     sc.globalCompositeOperation = 'source-in';
-    sc.fillStyle = '#080a0b';
+    sc.fillStyle = '#12171d';
     sc.fillRect(0, 0, shadow.width, shadow.height);
     shadows.set(sprite, shadow);
   }
+  return shadow;
+}
+
+function getSpireBaseAOCanvas(sprite) {
+  let base = spireBaseAO.get(sprite);
+  if (!base) {
+    base = document.createElement('canvas');
+    base.width = sprite.width;
+    base.height = sprite.height;
+    const bc = base.getContext('2d');
+    bc.imageSmoothingEnabled = true;
+    bc.imageSmoothingQuality = 'high';
+    // Extract the silhouette of the lower masonry band so contact AO hugs every wall, turret and stair.
+    const bandTop = Math.floor(sprite.height * 0.72);
+    bc.drawImage(sprite, 0, bandTop, sprite.width, sprite.height - bandTop, 0, bandTop, sprite.width, sprite.height - bandTop);
+    bc.globalCompositeOperation = 'source-in';
+    const g = bc.createLinearGradient(0, bandTop, 0, sprite.height);
+    g.addColorStop(0, 'rgba(14, 17, 20, 0)');
+    g.addColorStop(0.35, 'rgba(14, 17, 20, 0.55)');
+    g.addColorStop(0.82, 'rgba(12, 15, 18, 0.95)');
+    g.addColorStop(1, 'rgba(12, 15, 18, 1)');
+    bc.fillStyle = g;
+    bc.fillRect(0, bandTop, sprite.width, sprite.height - bandTop);
+    spireBaseAO.set(sprite, base);
+  }
+  return base;
+}
+
+function rgbStr(rgb, a) {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${a})`;
+}
+
+function paintSprite(ctx, sprite, x, y, height, flip = false, yaw = 0, roll = 0, shadowScale = 1) {
+  if (!sprite) return;
+  const h = Math.round(height);
+  const w = h * sprite.width / sprite.height;
+  const left = -w / 2;
+  const top = -h * SPRITE_BASELINE;
+  const shadow = getSpriteShadowCanvas(sprite);
   ctx.save();
   ctx.translate(Math.round(x), Math.round(y));
   ctx.save();
-  ctx.globalAlpha *= 0.4;
-  const angle = (45 + yaw) * Math.PI / 180;
-  ctx.transform(flip ? -1 : 1, 0, -0.56 * Math.cos(angle), -0.32 * Math.sin(angle), 0, 0);
+  ctx.globalAlpha *= 0.28;
+  const sunAngle = SHADOW_AZIMUTH + yaw * Math.PI / 180;
+  const sx = Math.cos(sunAngle) * 0.42 * shadowScale;
+  const sy = Math.sin(sunAngle) * 0.20 * shadowScale;
+  ctx.transform((flip ? -1 : 1) * shadowScale, 0, -sx, -sy, 0, -h * 0.015);
   ctx.drawImage(shadow, left, top, w, h);
   ctx.restore();
+  if (roll) ctx.rotate(roll);
   if (flip) ctx.scale(-1, 1);
   ctx.drawImage(sprite, left, top, w, h);
   ctx.restore();
@@ -160,18 +205,71 @@ function summarizeIndies(prov) {
   const entries = info.units.map((entry) => ({
     ...entry, size: getUnitDef(entry.unitId)?.size || 2,
   }));
-  const lead = entries.find(e => e.unitId === info.leadUnitId);
-  const secondary = entries.find((e) => e.archetype !== lead.archetype) || entries[1] || null;
-  const label = lead.unitId === 'ind_lizard' ? 'Fen Lizards' : info.shortLabel;
-  const mixed = entries.length >= 2 && info.totalCount - lead.count >= info.totalCount * .25;
   return {
     totalCount: info.totalCount,
     style: THREAT_STYLE[info.threatLevel],
-    lead,
-    secondary,
+    lead: entries.find(e => e.isCommander) || entries.find(e => e.unitId === info.leadUnitId),
     entries,
-    badgeText: `${label}${mixed ? '+' : ''} · ${info.totalCount}`,
   };
+}
+
+// Pick real soldiers by squad weight, without expanding a giant stack into
+// individual units or drawing a unique monster twice. Ranks run front to back.
+export function musterFormation(army, indie) {
+  const count = indie?.totalCount ?? getArmyTotalCount(army);
+  const tier = count <= 5 ? 0 : count <= 18 ? 1 : count <= 45 ? 2 : 3;
+  const retinue = [Math.floor(count / 2), count < 12 ? 3 : 4,
+    count < 29 ? 5 : 7, count < 65 ? 9 : 11][tier];
+  const leader = army?.commanderUnitId || indie?.lead.unitId;
+  const roster = new Map();
+  const add = (id, n) => { if (id && n > 0) roster.set(id, (roster.get(id) || 0) + n); };
+  for (const sq of indie?.entries || army.squads) add(sq.unitId, sq.count);
+  for (const sub of army?.subCommanders || []) add(sub.unitId, 1);
+  if (indie) roster.set(leader, roster.get(leader) - 1);
+  const pool = [...roster].map(([id, n]) => ({id, n, used: 0}));
+  const drawn = [];
+  for (let i = 0; i < retinue; i++) {
+    let next = null, best = 0;
+    for (const sq of pool) {
+      if (sq.n <= sq.used) continue;
+      const priority = sq.n / (sq.used + .5);
+      if (priority > best) { next = sq; best = priority; }
+    }
+    if (!next) break;
+    next.used++;
+    drawn.push(getUnitDef(next.id));
+  }
+  const rows = [[1], [2], [1,2], [2,2], [3,2], [3,3], [3,4], [3,2,3],
+    [3,3,3], [3,4,3], [3,4,4], [5,4,3]][drawn.length];
+  const commander = leader && getUnitDef(leader);
+  const wide = [commander, ...drawn].some(u => u && NON_HUMANOID_ARCHETYPES.has(u.spriteArchetype));
+  const file = wide ? 23 : drawn.some(u => u.size >= 4) ? 18 : 15;
+  const spacing = wide ? 16 : 13;
+  const depth = (rows.length - 1) * spacing;
+  const width = (Math.max(...rows) - 1) * file + 25;
+  const slots = [];
+  const figures = [];
+  for (const [row, n] of rows.entries()) {
+    for (let i = 0; i < n; i++) {
+      const slot = {x: (i - (n - 1) / 2) * file, z: depth / 2 - row * spacing};
+      if (row === 0 && i === Math.floor(n / 2)) {
+        if (commander) figures.push({...slot, unit: commander, leader: true});
+      } else slots.push(slot);
+    }
+  }
+  // Reserve paired wing files first, then fill the back ranks with bows and casters.
+  const rank = unit => ['archer','mage','siege'].includes(unit.role) ? 1 :
+    ['cavalry','monster','flyer'].includes(unit.role) || unit.size >= 4 ? 0 : 2;
+  drawn.sort((a,b) => rank(a) - rank(b));
+  for (const unit of drawn) {
+    const role = rank(unit);
+    const score = slot => role === 0 ? -Math.abs(slot.x) * 4 + Math.abs(slot.z) :
+      (role === 1 ? slot.z : -slot.z) * 4 + Math.abs(slot.x);
+    slots.sort((a,b) => score(a) - score(b));
+    figures.push({...slots.shift(), unit});
+  }
+  figures.sort((a,b) => a.z - b.z || (a.leader ? 1 : b.leader ? -1 : a.x - b.x));
+  return {count, tier, width, depth, figures};
 }
 
 const ODDS_LABELS = {
@@ -188,6 +286,7 @@ function computeBattleOdds(attackerArmy, targetProv, state) {
   const atkPow = getArmyPower(attackerArmy, state.nations[playerId]);
   const defPow = getProvinceDefensePower(state, targetProv.id, playerId);
 
+  if (defPow <= 0) return { label: 'Claim', color: '#e7c481', isHostile: false };
   const odds = estimateBattleOdds(atkPow, defPow);
   return { label: ODDS_LABELS[odds.short], color: odds.color, isHostile: true };
 }
@@ -238,6 +337,10 @@ export class MapRenderer {
     this.dragMoved = false;
     this.dragStartScreen = { x: 0, y: 0 };
     this.dragLastWorld = null;
+    this._activePointerId = null;
+    this._pointers = new Map();
+    this._pinch = null;
+    this._touchOrbit = false;
     this.keysDown = new Set();
 
     // Per-frame interactive hitboxes
@@ -269,11 +372,18 @@ export class MapRenderer {
     this._onPointerMove = this._handlePointerMove.bind(this);
     this._onPointerUp = this._handlePointerUp.bind(this);
     this._onPointerLeave = this._handlePointerLeave.bind(this);
+    this._onGesture = (e) => e.preventDefault();
     this._onWheel = this._handleWheel.bind(this);
     this._onContextMenu = this._handleContextMenu.bind(this);
     this._onKeyDown = this._handleKeyDown.bind(this);
     this._onKeyUp = this._handleKeyUp.bind(this);
-    this._onBlur = () => this.keysDown.clear();
+    this._onBlur = () => {
+      this.keysDown.clear();
+      this._pointers.clear();
+      this._pinch = null;
+      this.isDragging = false;
+      this._activePointerId = null;
+    };
     this._onResize = () => this.resize();
 
     this._bindEvents();
@@ -309,10 +419,14 @@ export class MapRenderer {
 
   _bindEvents() {
     if (!this.canvas) return;
+    if (this.canvas.style) this.canvas.style.touchAction = 'none';
     this.canvas.addEventListener('pointerdown', this._onPointerDown);
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onPointerUp);
     this.canvas.addEventListener('pointerleave', this._onPointerLeave);
+    this.canvas.addEventListener('gesturestart', this._onGesture, { passive: false });
+    this.canvas.addEventListener('gesturechange', this._onGesture, { passive: false });
     this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', this._onContextMenu);
     window.addEventListener('keydown', this._onKeyDown);
@@ -329,7 +443,9 @@ export class MapRenderer {
     const prevMap = this._getMap();
     this.state = state;
     this.armyHitboxes.length = this.provinceHitboxes.length = this._provinceCenters.length = 0;
+    this._reach = null;
     this._indies.clear();
+    this._formations = new WeakMap();
     this._byId.clear();
     this._hoverAnchor = null;
     if (!state) return;
@@ -426,8 +542,8 @@ export class MapRenderer {
   _minZoom() {
     const map = this._getMap();
     if (!map?.width) return 0.32;
-    if (this.map3d?.ready && map.boundaryPoly) {
-      return this.map3d.overviewZoom(map.boundaryPoly, this.cam.targetPitchDeg, this.cam.targetYawDeg);
+    if (this.map3d?.ready) {
+      return this.map3d.overviewZoom(map.provinces.filter(t => !t.isSea), this.cam.targetPitchDeg, this.cam.targetYawDeg);
     }
     return Math.min(0.54, 0.8 * this.width / map.width, 0.8 * this.height / map.height);
   }
@@ -464,6 +580,14 @@ export class MapRenderer {
   rotateBy(deltaDeg) {
     if (!Number.isFinite(deltaDeg)) return;
     this._cam.targetYawDeg = clamp(this._cam.targetYawDeg + deltaDeg, -42, 42);
+  }
+
+  setTouchOrbit(enabled) {
+    this._touchOrbit = Boolean(enabled);
+  }
+
+  getTouchOrbit() {
+    return this._touchOrbit;
   }
 
   resize() {
@@ -503,11 +627,14 @@ export class MapRenderer {
       this.canvas.style.position = this._oldPosition || '';
       this.canvas.removeEventListener('pointerdown', this._onPointerDown);
       this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
+      this.canvas.removeEventListener('gesturestart', this._onGesture);
+      this.canvas.removeEventListener('gesturechange', this._onGesture);
       this.canvas.removeEventListener('wheel', this._onWheel);
       this.canvas.removeEventListener('contextmenu', this._onContextMenu);
     }
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
+    window.removeEventListener('pointercancel', this._onPointerUp);
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
     window.removeEventListener('blur', this._onBlur);
@@ -558,17 +685,14 @@ export class MapRenderer {
     const army = this._getActivePlayerArmy();
     if (!army) return { army: null, friendlyIds, hostileIds };
 
-    const playerId = this.state?.playerNationId;
-    const origin = provinces.find((p) => p.id === army.provinceId);
-    if (!origin || !Array.isArray(origin.neighbors)) return { army, friendlyIds, hostileIds };
-
-    for (const nid of origin.neighbors) {
-      const nb = this._byId.get(nid);
-      if (!nb) continue;
-      if (nb.ownerId === playerId) friendlyIds.add(nid);
-      else hostileIds.add(nid);
+    if (this._reach?.army === army && this._reach.origin === army.provinceId && this._reach.mp === army.movePoints) return this._reach;
+    const stops = hostileStops(this.state, army.nationId);
+    const { cost } = floodGrid(this.state.map, army.provinceId, { stops, budget: army.movePoints });
+    for (const p of provinces) {
+      if (p.id === army.provinceId || !Number.isFinite(cost[p.id])) continue;
+      (stops.has(p.id) ? hostileIds : friendlyIds).add(p.id);
     }
-    return { army, friendlyIds, hostileIds };
+    return this._reach = { army, origin: army.provinceId, mp: army.movePoints, friendlyIds, hostileIds, stops };
   }
 
   _clampCameraTargets() {
@@ -648,26 +772,9 @@ export class MapRenderer {
     }
     const hit = this._unprojectTerrain(sx, sy);
     if (!hit || hit.water) return null;
-
-    for (let i = 0; i < provinces.length; i++) {
-      const p = provinces[i];
-      const poly = this.map3d?.ready ? this.map3d.borders.get(p.id) : p.polygon;
-      if (poly && pointInPolygon(hit.x, hit.y, poly)) {
-        return p;
-      }
-    }
-
-    let best = null;
-    let bestD = this.map3d?.ready ? Infinity : 54;
-    for (let i = 0; i < provinces.length; i++) {
-      const p = provinces[i];
-      const d = Math.hypot(hit.x - p.x, hit.y - p.y);
-      if (d < bestD) {
-        bestD = d;
-        best = p;
-      }
-    }
-    return best;
+    const map = this.state.map;
+    const p = tileAt(map, Math.floor(hit.x / map.tileSize), Math.floor(hit.y / map.tileSize));
+    return p?.passable ? p : null;
   }
 
   _pickCenter(sx, sy) {
@@ -698,6 +805,18 @@ export class MapRenderer {
     };
   }
 
+  _pinchMetrics() {
+    const pts = [...this._pointers.values()];
+    if (pts.length < 2) return null;
+    const [a, b] = pts;
+    return {
+      dist: Math.max(12, Math.hypot(b.x - a.x, b.y - a.y)),
+      ang: Math.atan2(b.y - a.y, b.x - a.x),
+      midX: (a.x + b.x) * 0.5,
+      midY: (a.y + b.y) * 0.5,
+    };
+  }
+
   _handlePointerDown(e) {
     if (e.button === 2) return;
     this._zoomAnchor = null;
@@ -706,9 +825,28 @@ export class MapRenderer {
     this.mouseY = y;
     this.pointerInside = true;
 
-    if (e.button === 0 || e.button === 1) {
+    const isTouch = e.pointerType === 'touch';
+    if (isTouch) e.preventDefault();
+    this._pointers.set(e.pointerId, { x, y, type: e.pointerType || 'mouse' });
+    if (this.canvas?.setPointerCapture && e.isTrusted && isTouch) {
+      try { this.canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+
+    if (this._pointers.size >= 2) {
+      this.isDragging = false;
+      this.dragMoved = true;
+      this._activePointerId = null;
+      const m = this._pinchMetrics();
+      this._pinch = m ? { ...m, twistUnlocked: false, twistAccum: 0 } : null;
+      if (this.canvas) this.canvas.style.cursor = 'grabbing';
+      return;
+    }
+
+    if (e.button === 0 || e.button === 1 || isTouch) {
       this.isDragging = true;
-      this.dragOrbit = e.button === 1 || (e.button === 0 && e.shiftKey);
+      this._activePointerId = e.pointerId;
+      this.dragOrbit = isTouch ? this._touchOrbit : (e.button === 1 || (e.button === 0 && e.shiftKey));
+      this.dragIsTouch = isTouch;
       this.dragMoved = false;
       this.dragStartScreen = { x, y };
       this.dragLastScreen = { x, y };
@@ -722,9 +860,53 @@ export class MapRenderer {
     const { x, y } = this._getCanvasCoords(e);
     const inside = e.target === this.canvas && x >= 0 && x <= this.width && y >= 0 && y <= this.height;
 
+    if (this._pointers.has(e.pointerId)) {
+      this._pointers.set(e.pointerId, { x, y, type: e.pointerType || 'mouse' });
+    }
+
+    if (this._pinch && this._pointers.size >= 2) {
+      const cur = this._pinchMetrics();
+      if (!cur) return;
+      const prev = this._pinch;
+      this._hoverAnchor = null;
+
+      // 1. Pinch zoom anchored at finger midpoint
+      const scale = clamp(cur.dist / Math.max(12, prev.dist), 0.72, 1.38);
+      const beforeMid = this._unprojectTerrain(cur.midX, cur.midY);
+      if (Math.abs(scale - 1) > 0.002) {
+        this.zoomBy(scale, beforeMid ? { ...beforeMid, sx: cur.midX, sy: cur.midY } : null);
+      }
+
+      // 2. Two-finger twist yaw rotation (clockwise twist = positive dAng = positive yawDeg)
+      const rawAng = cur.ang - prev.ang;
+      const dAng = Math.atan2(Math.sin(rawAng), Math.cos(rawAng));
+      prev.twistAccum += dAng;
+      if (!prev.twistUnlocked && Math.abs(prev.twistAccum) > 0.045) {
+        prev.twistUnlocked = true;
+        this.rotateBy(prev.twistAccum * 180 / Math.PI);
+      } else if (prev.twistUnlocked) {
+        this.rotateBy(dAng * 180 / Math.PI);
+      }
+
+      // 3. Two-finger vertical drag tilts pitch smoothly when not zooming rapidly
+      const dmy = cur.midY - prev.midY;
+      if (Math.abs(Math.log(scale)) < 0.045 && Math.abs(dmy) > 0.25) {
+        this._cam.targetPitchDeg = clamp(this._cam.targetPitchDeg + dmy * 0.16, TILTED_PITCH, STRATEGIC_PITCH);
+      }
+
+      prev.dist = cur.dist;
+      prev.ang = cur.ang;
+      prev.midX = cur.midX;
+      prev.midY = cur.midY;
+      this.mouseX = cur.midX;
+      this.mouseY = cur.midY;
+      return;
+    }
+
     if (this.isDragging) {
+      if (this._activePointerId !== null && e.pointerId !== this._activePointerId) return;
       const dist = Math.hypot(x - this.dragStartScreen.x, y - this.dragStartScreen.y);
-      if (dist > 5) this.dragMoved = true;
+      if (dist > (this.dragIsTouch ? 7 : 5)) this.dragMoved = true;
 
       if (this.dragMoved) {
         this._hoverAnchor = null;
@@ -759,6 +941,7 @@ export class MapRenderer {
       return;
     }
 
+    if (e.pointerType === 'touch') return;
     this.pointerInside = inside;
     if (!inside) {
       if (this.hoveredProvinceId !== null) {
@@ -807,10 +990,46 @@ export class MapRenderer {
   }
 
   _handlePointerUp(e) {
+    this._pointers.delete(e.pointerId);
+    if (this.canvas?.hasPointerCapture?.(e.pointerId)) {
+      try { this.canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+    }
+
+    if (this._pinch) {
+      if (this._pointers.size >= 2) {
+        const m = this._pinchMetrics();
+        this._pinch = m ? { ...m, twistUnlocked: this._pinch.twistUnlocked, twistAccum: 0 } : null;
+        return;
+      }
+      this._pinch = null;
+      if (this._pointers.size === 1) {
+        // Seamless 2→1 handoff with dragMoved=true so lifting a finger never snaps or selects.
+        const [remId, rem] = this._pointers.entries().next().value;
+        this.isDragging = true;
+        this._activePointerId = remId;
+        this.dragIsTouch = rem.type === 'touch';
+        this.dragOrbit = this.dragIsTouch ? this._touchOrbit : false;
+        this.dragMoved = true;
+        this.dragStartScreen = { x: rem.x, y: rem.y };
+        this.dragLastScreen = { x: rem.x, y: rem.y };
+        this.dragLastWorld = this._unprojectDragPlane(rem.x, rem.y);
+        return;
+      }
+      if (this.canvas) {
+        this.canvas.style.cursor =
+          this.moveModeArmyId !== null || this.rallyPreviewFromProvId !== null ? 'crosshair' : 'grab';
+      }
+      return;
+    }
+
     if (!this.isDragging) return;
+    if (this._activePointerId !== null && e.pointerId !== this._activePointerId) return;
     const wasMoved = this.dragMoved;
+    const wasTouch = this.dragIsTouch;
     this.isDragging = false;
+    this._activePointerId = null;
     this.dragOrbit = false;
+    this.dragIsTouch = false;
     this.dragMoved = false;
     this.dragLastScreen = null;
     this.dragLastWorld = null;
@@ -820,7 +1039,7 @@ export class MapRenderer {
         this.moveModeArmyId !== null || this.rallyPreviewFromProvId !== null ? 'crosshair' : 'grab';
     }
 
-    if (wasMoved || e.button !== 0) return;
+    if (wasMoved || e.type === 'pointercancel' || (!wasTouch && e.button !== 0)) return;
     const { x, y } = this._getCanvasCoords(e);
     if (x < 0 || x > this.width || y < 0 || y > this.height) return;
 
@@ -1053,22 +1272,18 @@ export class MapRenderer {
     const byId = this._byId;
     if (!rendered3D) this._drawEdgeVignette(ctx);
 
-    // 3. Draw 3D Projected Reachable Target Rim Accents
-    if (!rendered3D && (friendlyIds.size > 0 || hostileIds.size > 0)) {
-      this._drawReachableRimAccents(ctx, byId, friendlyIds, hostileIds, timeSec);
-    }
 
     // 4. Draw Logistics Auto-Reinforce Rally Routes
     if (this.lens === 'logistics' || this.rallyPreviewFromProvId !== null) {
       this._drawRallyRoutes(ctx, provinces, byId, timeSec);
     }
 
-    // 5. Draw 3D Parabolic Marching Arrows (Existing Orders + Hover Attack/March Preview)
+    // 5. Draw Planned movement and next-turn continuation
     this._drawMarchOrders(ctx, byId, activeArmy, friendlyIds, hostileIds, timeSec);
 
     // 6. Build & Depth-Sort Back-to-Front 2.5D Upright Billboards (Spires, Indies, Armies, Labels)
     this.armyHitboxes.length = this.provinceHitboxes.length = this._provinceCenters.length = 0;
-    this._renderDepthSortedBillboards(ctx, provinces, timeSec);
+    this._renderDepthSortedBillboards(ctx, provinces, timeSec, rendered3D);
 
     if (this.pointerInside && !this.isDragging) this._refreshHover();
 
@@ -1099,13 +1314,13 @@ export class MapRenderer {
     const terrainColors = {
       plains: '#5a583f', forest: '#344732', highlands: '#5b5856',
       swamp: '#354034', wastes: '#4b362e', tundra: '#6b7780',
-      desert: '#89734f', coast: '#525b52',
+      desert: '#89734f', coast: '#525b52', peak: '#85837f',
     };
 
     const sorted = [...provinces].sort((a, b) => a.y - b.y);
     for (const p of sorted) {
-      if (!p.polygon || p.polygon.length < 3) continue;
-      const pts = p.polygon.map((pt) => this._project(pt.x, pt.y, 0));
+      if (p.isSea) continue;
+      const pts = tileCorners(p, map.tileSize).map((pt) => this._project(pt.x, pt.y, 0));
       ctx.beginPath();
       pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
       ctx.closePath();
@@ -1116,9 +1331,7 @@ export class MapRenderer {
       if (owner) {
         ctx.fillStyle = rgba(owner.color, 0.16);
         ctx.fill();
-        ctx.strokeStyle = rgba(owner.color, 0.65);
-        ctx.lineWidth = 3.5;
-        ctx.stroke();
+
       }
       ctx.strokeStyle = 'rgba(18, 15, 12, 0.65)';
       ctx.lineWidth = 1.2;
@@ -1136,59 +1349,19 @@ export class MapRenderer {
       }
     }
 
-    if (map?.edges) {
-      const byId = new Map(provinces.map((p) => [p.id, p]));
-      ctx.strokeStyle = 'rgba(162, 144, 108, 0.34)';
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([5, 4]);
-      for (const e of map.edges) {
-        const a = byId.get(e.from);
-        const b = byId.get(e.to);
-        if (!a || !b) continue;
-        const pa = this._project(a.x, a.y, 1);
-        const pb = this._project(b.x, b.y, 1);
+    for (const p of provinces) {
+      if (!p.ownerId) continue;
+      const corners = tileCorners(p, map.tileSize).map(pt => this._project(pt.x, pt.y));
+      for (const [i, d] of [-map.cols, 1, map.cols, -1].entries()) {
+        if (provinces[p.id + d]?.ownerId === p.ownerId) continue;
+        const a = corners[i], b = corners[(i + 1) % 4];
         ctx.beginPath();
-        ctx.moveTo(pa.x, pa.y);
-        ctx.lineTo(pb.x, pb.y);
+        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+        ctx.strokeStyle = this._getNation(p.ownerId).color;
+        ctx.lineWidth = 4;
         ctx.stroke();
       }
-      ctx.setLineDash([]);
     }
-  }
-
-  // -------------------------------------------------------------------------
-  // Reachable Province 3D Rim Outlines & Rally Routes
-  // -------------------------------------------------------------------------
-
-  _drawReachableRimAccents(ctx, byId, friendlyIds, hostileIds, timeSec) {
-    const pulse = 0.58 + 0.28 * Math.sin(timeSec * 3.8);
-    const drawPolyRim = (prov, strokeStyle, lineWidth) => {
-      if (!prov || !prov.polygon || prov.polygon.length < 3) return;
-      ctx.beginPath();
-      let anyVis = false;
-      for (let i = 0; i < prov.polygon.length; i++) {
-        const pt = prov.polygon[i];
-        const pr = this._project(pt.x, pt.y, 1.5);
-        if (pr.visible) anyVis = true;
-        if (i === 0) ctx.moveTo(pr.x, pr.y);
-        else ctx.lineTo(pr.x, pr.y);
-      }
-      if (!anyVis) return;
-      ctx.closePath();
-      ctx.strokeStyle = strokeStyle;
-      ctx.lineWidth = lineWidth;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-    };
-
-    ctx.save();
-    for (const id of friendlyIds) {
-      drawPolyRim(byId.get(id), `rgba(218, 184, 92, ${0.42 * pulse})`, 1.8);
-    }
-    for (const id of hostileIds) {
-      drawPolyRim(byId.get(id), `rgba(222, 66, 56, ${0.55 * pulse})`, 2.2);
-    }
-    ctx.restore();
   }
 
   _drawRallyRoutes(ctx, provinces, byId, timeSec) {
@@ -1228,65 +1401,120 @@ export class MapRenderer {
   }
 
   // -------------------------------------------------------------------------
-  // 3D Parabolic Marching Arcs & Hover Attack/Move Preview
-  // -------------------------------------------------------------------------
-
-  _drawMarchOrders(ctx, byId, activeArmy, friendlyIds, hostileIds, timeSec) {
-    const armies = this.state?.armies || [];
-    const playerId = this.state?.playerNationId;
-
-    for (const a of armies) {
-      const ownerId = a.nationId ?? a.ownerId;
-      if (ownerId !== playerId || a.alive === false) continue;
-      const targetId = a.targetProvinceId ?? a.orders?.moveTarget ?? a.orders?.targetProvinceId;
-      if (targetId === null || targetId === undefined || targetId === a.provinceId) continue;
-      const fromProv = byId.get(a.provinceId);
-      const toProv = byId.get(targetId);
-      if (!fromProv || !toProv) continue;
-
-      if (a === activeArmy && a.movePath?.length > 1) {
-        for (let step = 1; step < a.movePath.length; step++) {
-          const start = byId.get(a.movePath[step - 1]), end = byId.get(a.movePath[step]);
-          if (!start || !end) break;
-          this._draw3DParabolicArc(ctx, start, end, {
-            color: '#c8ad78', glow: 'rgba(30,23,16,.36)', width: 1.7, arcHeight: 36, dashed: true, timeSec,
-          });
+  // Solid chevrons are this turn; a dotted track continues beyond contact or exhaustion.
+  _drawMarchOrders(ctx, byId, activeArmy, friendlyIds, hostileIds) {
+    this._turnMarkers = [];
+    for (const army of this.state.armies) {
+      if (!army.alive || army.nationId !== this.state.playerNationId) continue;
+      const selected = activeArmy === army;
+      let path = army.movePath;
+      const hover = selected && !path.length &&
+        (friendlyIds.has(this.hoveredProvinceId) || hostileIds.has(this.hoveredProvinceId));
+      if (hover) path = gridPath(this.state.map, army.provinceId, this.hoveredProvinceId, { stops: this._reach.stops, budget: army.movePoints });
+      if (!path?.length) continue;
+      const end = hover ? path.length : army.plannedTurnPath.length;
+      const stop = byId.get(path[end - 1]);
+      if (!stop) continue;
+      const odds = computeBattleOdds(army, stop, this.state);
+      const color = odds.isHostile ? '#dd896d' : '#dfbf7c';
+      let start = byId.get(army.provinceId);
+      ctx.save();
+      ctx.lineCap = ctx.lineJoin = 'round';
+      for (const [index, id] of path.entries()) {
+        const dest = byId.get(id);
+        const future = index >= end;
+        const p = this._project(start.x, start.y, 4), q = this._project(dest.x, dest.y, 4);
+        start = dest;
+        if (!p.visible && !q.visible) continue;
+        ctx.globalAlpha = (selected ? 1 : .58) * (hover ? .72 : 1);
+        ctx.beginPath(); ctx.moveTo(p.x,p.y); ctx.lineTo(q.x,q.y);
+        ctx.setLineDash(future ? [7, 7] : []);
+        ctx.strokeStyle = 'rgba(23,16,12,.86)';
+        ctx.lineWidth = future ? 3.5 : 5.2;
+        ctx.stroke();
+        ctx.strokeStyle = future ? '#efe2bc' : color;
+        ctx.lineWidth = future ? 1.6 : 2.7;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.save();
+        ctx.translate((p.x+q.x)/2, (p.y+q.y)/2);
+        ctx.rotate(Math.atan2(q.y-p.y, q.x-p.x));
+        ctx.beginPath(); ctx.moveTo(-4,-5); ctx.lineTo(3,0); ctx.lineTo(-4,5);
+        ctx.strokeStyle = '#21180f'; ctx.lineWidth = 5; ctx.stroke();
+        ctx.strokeStyle = future ? '#dcc99b' : '#eedaaf'; ctx.lineWidth = 2; ctx.stroke();
+        ctx.restore();
+        if (index < end - 1) {
+          ctx.beginPath(); ctx.arc(q.x,q.y,4,0,Math.PI*2);
+          ctx.fillStyle = '#2d2419'; ctx.fill(); ctx.stroke();
         }
       }
-      if (activeArmy === a && this.hoveredProvinceId === targetId) continue;
-      const isHostile = toProv.ownerId !== playerId;
-      const isSelected = a.id === this.selectedArmyId;
-      this._draw3DParabolicArc(ctx, fromProv, toProv, {
-        color: isHostile ? '#e05848' : '#dfc070',
-        glow: isHostile ? 'rgba(224, 88, 72, 0.42)' : 'rgba(223, 192, 112, 0.36)',
-        width: isSelected ? 3.2 : 2.3,
-        arcHeight: isSelected ? 64 : 50,
-        dashed: false,
-        timeSec,
-        animatedFlow: true,
-      });
+      ctx.restore();
+      if (!hover) {
+        this._turnMarkers.push({ tile: stop, selected, odds });
+        if (selected && end < path.length) {
+          const goal = byId.get(path.at(-1));
+          const goalOdds = computeBattleOdds(army, goal, this.state);
+          if (goalOdds.isHostile) this._turnMarkers.push({ tile: goal, selected, odds: goalOdds, future: true });
+        }
+      }
     }
+  }
 
-    if (activeArmy && this.hoveredProvinceId !== null && this.hoveredProvinceId !== activeArmy.provinceId) {
-      const isReachable = friendlyIds.has(this.hoveredProvinceId) || hostileIds.has(this.hoveredProvinceId);
-      if (isReachable) {
-        const fromProv = byId.get(activeArmy.provinceId);
-        const toProv = byId.get(this.hoveredProvinceId);
-        if (fromProv && toProv) {
-          const odds = computeBattleOdds(activeArmy, toProv, this.state);
-          this._draw3DParabolicArc(ctx, fromProv, toProv, {
-            color: odds.isHostile ? '#ef5948' : '#edd07c',
-            glow: odds.isHostile ? 'rgba(239, 89, 72, 0.55)' : 'rgba(237, 208, 124, 0.48)',
-            width: 3.6,
-            arcHeight: 74,
-            dashed: false,
-            timeSec,
-            animatedFlow: true,
-            pillText: odds.isHostile ? `Attack · ${odds.label}` : 'March',
-            pillColor: odds.color,
-          });
-        }
+  _drawTurnMarkers(ctx) {
+    for (const { tile, selected, odds, future } of this._turnMarkers) {
+      const p = this._project(tile.x, tile.y, 4);
+      if (!p.visible) continue;
+      const color = future ? '#e2cfa6' : odds.isHostile ? '#e39a7e' : '#e4c584';
+      ctx.save();
+      ctx.globalAlpha = selected ? 1 : .7;
+      ctx.translate(Math.round(p.x), Math.round(p.y));
+      if (!future) {
+        ctx.beginPath();
+        ctx.ellipse(0, 2, 51*p.scale, 19*p.scale, 0, 0, 2*Math.PI);
+        ctx.strokeStyle = '#241810'; ctx.lineWidth = 4; ctx.stroke();
+        ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
       }
+      const label = (future ? 'Goal' : 'Turn end') + (odds.isHostile ? ` · ${odds.label}` : '');
+      ctx.font = 'bold 11px "Segoe UI", sans-serif';
+      const w = selected ? ctx.measureText(label).width + 35 : 26;
+      const top = this._anchors.get(tile.id)?.top ?? p.y - 12;
+      const above = Math.min(-29, top - p.y - 19);
+      const side = w/2 + Math.max(21, 42*p.scale);
+      const choices = [[0,above], [side,-18], [-side,-18], [0,above-27], [side,12], [-side,12]];
+      const candidates = choices.map(([dx,dy]) => ({x: Math.round(p.x + dx - w/2), y: Math.round(p.y + dy - 12), w, h:24}));
+      const room = candidates.filter(b => b.x > 0 && b.y > 0 && b.x + w < this.width && b.y + 24 < this.height);
+      const box = room.find(b => !this._blocked.some(other => overlaps(b, other))) || room[0] || candidates[0];
+      this._blocked.push(box);
+      this.provinceHitboxes.push({...box, prov:tile});
+      const x = box.x + w/2 - p.x, y = box.y + 12 - p.y;
+      ctx.strokeStyle = color; ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      if (Math.abs(x) > 2) {
+        ctx.moveTo(x, y);
+        ctx.lineTo(Math.sign(x) * 40*p.scale, 0);
+      } else {
+        ctx.moveTo(0,y+10);
+        ctx.lineTo(0,y+18);
+      }
+      ctx.stroke();
+      ctx.translate(x,0);
+      roundedRectPath(ctx,-w/2,y-12,w,24,5);
+      ctx.fillStyle = 'rgba(24,19,16,.97)'; ctx.fill(); ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      if (selected) ctx.fillText(label, -w/2+25, y);
+      ctx.translate(-w/2+13,y);
+      ctx.lineWidth = 2;
+      if (odds.isHostile) {
+        for (const sign of [1,-1]) {
+          ctx.scale(sign,1); ctx.beginPath(); ctx.moveTo(-6,6); ctx.lineTo(6,-6);
+          ctx.moveTo(-6,1); ctx.lineTo(-1,6); ctx.stroke();
+        }
+      } else {
+        ctx.beginPath(); ctx.moveTo(-4,7); ctx.lineTo(-4,-7); ctx.stroke();
+        ctx.lineTo(7,-4); ctx.lineTo(-4,0); ctx.fill();
+      }
+      ctx.restore();
     }
   }
 
@@ -1434,7 +1662,7 @@ export class MapRenderer {
       w: rect.width * sx, h: rect.height * sy };
   }
 
-  _renderDepthSortedBillboards(ctx, provinces, timeSec) {
+  _renderDepthSortedBillboards(ctx, provinces, timeSec, rendered3D) {
     const armies = this.state?.armies || [];
     const armiesByProv = new Map();
     for (const a of armies) {
@@ -1447,9 +1675,11 @@ export class MapRenderer {
     const labelItems = [];
     const yaw = this.cam.yawDeg * Math.PI / 180;
     const cos = Math.cos(yaw), sin = Math.sin(yaw);
+    const stride = Math.max(.62, rendered3D ? -this.map3d.forward[1] : Math.sin(this.cam.pitchDeg * Math.PI / 180));
 
     for (let i = 0; i < provinces.length; i++) {
       const p = provinces[i];
+      if (!p.passable) continue;
       const center = this._project(p.x, p.y);
       if (!center.visible) continue;
       // Protect the shared anchor between a spire and its defenders, including on
@@ -1458,67 +1688,60 @@ export class MapRenderer {
       const provArmies = armiesByProv.get(p.id) || [];
       const hasArmies = provArmies.length > 0;
       const indieInfo = this._indies.get(p.id);
-      const hasSpire = Boolean(p.spire && SPIRE_TYPES[p.spire]);
+      const hasSpire = Boolean(p.poi);
       const offset = (dx, dy) => this._project(p.x + dx * cos + dy * sin, p.y - dx * sin + dy * cos);
       let feet = center.y;
 
-      if (hasSpire) {
-        const proj = offset(hasArmies ? -18 : indieInfo ? -24 : 0, hasArmies ? -32 : -7);
-        feet = Math.max(feet, proj.y + 6 * proj.scale);
-        if (proj.visible) {
-          spriteItems.push({
-            kind: 'spire',
-            depth: proj.depth,
-            proj,
-            prov: p,
-            spireDef: SPIRE_TYPES[p.spire],
-          });
+      if (hasSpire && rendered3D) {
+        const site = this.map3d.sites.get(p.id);
+        const apex = this._project(p.x, p.y, site.height);
+        const radius = site.radius * center.scale;
+        feet = center.y + radius * .67;
+        this.provinceHitboxes.push({prov: p, x: center.x - radius * .8, y: center.y - radius,
+          w: radius * 1.6, h: radius * 1.67});
+        if (apex.y < center.y - radius) {
+          this.provinceHitboxes.push({prov: p, x: apex.x - radius * .43, y: apex.y,
+            w: radius * .86, h: center.y - radius - apex.y});
         }
+        if (p.fortMaxHp > 0 && p.fortHp < p.fortMaxHp) this._drawFortBar(ctx, p, center.x, feet, center.scale);
+      } else if (hasSpire) {
+        const proj = offset(0, -5);
+        spriteItems.push({kind: 'spire', depth: proj.depth, proj, prov: p, spireDef: POI_TYPES[p.poi]});
       }
 
-      if (indieInfo) {
-        const proj = offset(hasSpire ? 26 : 0, hasArmies ? -18 : 4);
-        feet = Math.max(feet, proj.y + 5 * proj.scale);
-        if (proj.visible) {
-          spriteItems.push({
-            kind: 'indies',
-            depth: proj.depth - 0.5,
-            proj,
-            prov: p,
-            indieInfo,
-          });
-        }
-      }
-
-      if (hasArmies) {
-        const count = provArmies.length;
-        const spacing = Math.max(29, 46 * Math.min(center.scale, 2));
-        for (let k = 0; k < count; k++) {
-          const army = provArmies[k];
-          const col = k % 4;
-          const row = Math.floor(k / 4);
-          const cols = Math.min(4, count - row * 4);
-          const dx = (col - (cols - 1) / 2) * spacing + (hasSpire && count === 1 ? 22 * center.scale : 0);
-          const dy = (hasSpire || indieInfo ? 34 : 0) * center.scale + row * (spacing + 18);
-          const proj = offset(dx / center.scale, dy / center.scale);
-          // Keep a stack's separate order targets stable over exceptionally steep slopes.
-          proj.x = center.x + dx;
-          proj.y = Math.max(proj.y, center.y + dy * 0.65);
-          feet = Math.max(feet, proj.y + 21);
-          if (proj.visible) {
-            spriteItems.push({
-              kind: 'army',
-              depth: proj.depth - 1.0,
-              proj,
-              prov: p,
-              army,
-            });
-          }
+      if (hasArmies || indieInfo) {
+        const groups = indieInfo ? [null, ...provArmies] : provArmies;
+        const plans = groups.map(army => {
+          const key = army || indieInfo;
+          if (!this._formations.has(key)) this._formations.set(key, musterFormation(army, army ? null : indieInfo));
+          return this._formations.get(key);
+        });
+        // Fit the whole parade ground at this yaw. Clamping individual soldiers
+        // to the tile edge bends the ranks and scatters them over uneven hills.
+        const gap = 9;
+        const span = plans.reduce((sum, plan) => sum + plan.width + gap, -gap);
+        const depth = Math.max(...plans.map(plan => plan.depth));
+        const setback = hasSpire ? 41 : 0;
+        const reach = hasSpire ? Math.max(26, depth) : depth / 2;
+        const fit = (side, forward) => (72 - setback * forward) / Math.max(1, span * .5 * side + reach * forward);
+        const pack = Math.min(1, fit(cos, Math.abs(sin)), fit(Math.abs(sin), cos));
+        const forecourt = hasSpire ? setback + reach * pack / 2 : 0;
+        let left = -span * pack / 2;
+        for (const [k, plan] of plans.entries()) {
+          const army = groups[k], width = plan.width * pack;
+          const origin = offset(left + width / 2, forecourt);
+          left += width + gap * pack;
+          const scale = clamp(origin.scale, .29, 3.5) * pack;
+          const point = (x, z) => ({x: origin.x + x * scale, y: origin.y + z * scale * stride});
+          const proj = {...origin, ...point(0, plan.depth / 2)};
+          feet = Math.max(feet, proj.y + (army ? 21 : 3));
+          if (proj.visible) spriteItems.push({kind: 'cohort', depth: proj.depth, proj, prov:p,
+            plan, army, indieInfo, point, width, scale});
         }
       }
 
       const lblProj = { ...center, y: feet };
-      if (lblProj.visible) {
+      if (lblProj.visible && (hasArmies || hasSpire || indieInfo || this.lens !== 'political' || p.id === this.hoveredProvinceId || p.id === this.selectedProvinceId)) {
         labelItems.push({
           priority: p.id === this.hoveredProvinceId || p.id === this.selectedProvinceId ? 4 :
             hasArmies || SPIRE_TYPES[p.spire]?.isThrone || p.spire === 'great_spire' ? 3 :
@@ -1532,12 +1755,23 @@ export class MapRenderer {
 
     const armyBadges = [];
     spriteItems.sort((a, b) => b.depth - a.depth);
+    const distance = this.map3d?.ready && this.map3d.camDist;
+    ctx.save();
     for (let i = 0; i < spriteItems.length; i++) {
       const it = spriteItems[i];
+      // Bring distant figures into the landscape haze, leaving the separately
+      // drawn troop badges and province names fully opaque.
+      if (distance) {
+        const mist = clamp((it.proj.depth / distance - 1.12) / .90, 0, 1);
+        ctx.globalAlpha = 1 - .43 * mist * mist * (3 - 2 * mist);
+      }
       if (it.kind === 'spire') this._drawSpireBillboard(ctx, it.proj, it.prov, it.spireDef, timeSec);
-      else if (it.kind === 'indies') this._drawIndieCohortBillboard(ctx, it.proj, it.prov, it.indieInfo);
-      else if (it.kind === 'army') armyBadges.push(this._drawArmyBillboard(ctx, it.proj, it.prov, it.army, timeSec));
+      else {
+        const badge = this._drawFormation(ctx, it, timeSec);
+        if (it.army) armyBadges.push(badge);
+      }
     }
+    ctx.restore();
     // A foreground ridge's defenders may obscure part of a distant commander,
     // but its selectable shield must always remain above the sprite layer.
     for (const badge of armyBadges) this._drawArmyShield(ctx, badge);
@@ -1556,6 +1790,7 @@ export class MapRenderer {
     this._blocked.push(...this._provinceCenters);
     this._inspectorBox = this._inspectorBounds();
     if (this._inspectorBox) this._blocked.push(this._inspectorBox);
+    this._drawTurnMarkers(ctx);
     this._mapLabels = [];
     labelItems.sort((a, b) => b.priority - a.priority || b.proj.scale - a.proj.scale);
     for (let i = 0; i < labelItems.length; i++) {
@@ -1566,49 +1801,162 @@ export class MapRenderer {
 
   _drawGroundShadow(ctx, x, y, rx, ry, alpha = 0.46) {
     ctx.save();
-    const g = ctx.createRadialGradient(x, y, rx * 0.15, x, y, rx);
-    g.addColorStop(0, `rgba(4, 3, 3, ${alpha})`);
-    g.addColorStop(0.65, `rgba(4, 3, 3, ${alpha * 0.55})`);
-    g.addColorStop(1, 'rgba(4, 3, 3, 0)');
+    ctx.translate(x, y);
+    ctx.scale(rx, ry);
+    const g = ctx.createRadialGradient(0, 0, .15, 0, 0, 1);
+    g.addColorStop(0, `rgba(11, 13, 16, ${alpha})`);
+    g.addColorStop(0.65, `rgba(11, 13, 16, ${alpha * 0.55})`);
+    g.addColorStop(1, 'rgba(11, 13, 16, 0)');
     ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(x + rx * 0.18, y, rx, ry, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.fillRect(-1, -1, 2, 2);
     ctx.restore();
   }
 
   _drawSpireBillboard(ctx, proj, prov, spireDef, timeSec) {
     const s = clamp(proj.scale, 0.45, 2.35);
     const owner = this._getNation(spireDef.isThrone ? prov.throneClaimedBy : prov.ownerId);
-    const sprite = getSpireSprite(prov.spire, owner?.color, owner?.secondaryColor);
+    const sprite = getSpireSprite(prov.poi, owner?.color, owner?.secondaryColor);
     const baseSize = spireDef.isThrone ? 84 : prov.spire === 'great_spire' ? 81 : 68;
-    const drawH = baseSize * s;
+    const drawH = Math.round(baseSize * s);
     const drawW = drawH * sprite.width / sprite.height;
 
-    this._drawGroundShadow(ctx, proj.x, proj.y + 2 * s, drawW * 0.40, drawW * 0.16, 0.55);
+    // Seat the isometric base center directly onto the terrain point (proj.x, proj.y)
+    // so front steps and angled side walls rest inside the ground plane instead of hovering above it.
+    const cx = Math.round(proj.x);
+    const cy = Math.round(proj.y);
+    const left = -drawW * 0.5;
+    const top = -drawH * 0.915; // isometric center-of-base sits at y=0, front tip steps down to +0.064*drawH
+    const baseCenterY = cy + drawH * 0.005;
+    const footRx = drawW * 0.56;
+    const footRy = Math.max(drawW * 0.22, drawH * 0.145);
+
+    const biomePal = TERRAIN_GROUND_PALETTES[prov.terrain] || TERRAIN_GROUND_PALETTES.plains;
+    const spireTint = SPIRE_GROUND_TINTS[prov.spire];
+    const earthRgb = spireTint?.earth || biomePal.earth;
+    const rimRgb = biomePal.rim;
+    const aoRgb = spireTint?.ao || biomePal.ao;
+    const tuftRgb = spireTint?.tuft || biomePal.tuft;
+
+    const sunAngle = SHADOW_AZIMUTH + this.cam.yawDeg * Math.PI / 180;
+    const sunDx = Math.cos(sunAngle);
+    const sunDy = Math.sin(sunAngle);
+
+    ctx.save();
+    // 1. Soft feathered biome-matched earthwork / cleared courtyard blending seamlessly into the terrain.
+    ctx.save();
+    ctx.translate(cx, baseCenterY);
+    ctx.scale(footRx * 1.24, footRy * 1.26);
+    const apron = ctx.createRadialGradient(0, 0, 0.18, 0, 0, 1);
+    apron.addColorStop(0, rgbStr(earthRgb, 0.62));
+    apron.addColorStop(0.54, rgbStr(earthRgb, 0.40));
+    apron.addColorStop(0.82, rgbStr(earthRgb, 0.14));
+    apron.addColorStop(1, rgbStr(earthRgb, 0));
+    ctx.fillStyle = apron;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
+
+    // Subtle graded hillside terrace under the walls.
+    ctx.save();
+    ctx.translate(cx, baseCenterY);
+    ctx.scale(footRx * 0.96, footRy * 0.96);
+    const terrace = ctx.createLinearGradient(-sunDx, -sunDy, sunDx, sunDy);
+    terrace.addColorStop(0, rgbStr(rimRgb, 0.24));
+    terrace.addColorStop(0.46, rgbStr(earthRgb, 0.30));
+    terrace.addColorStop(1, rgbStr(aoRgb, 0.48));
+    ctx.fillStyle = terrace;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 2. Grounded ambient-occlusion basin directly under the entire isometric foundation (left, center & right walls).
+    ctx.save();
+    ctx.translate(cx + sunDx * drawW * 0.06, baseCenterY + drawH * 0.014);
+    ctx.scale(footRx * 0.92, footRy * 0.80);
+    const basin = ctx.createRadialGradient(0, 0, 0.15, 0, 0, 1);
+    basin.addColorStop(0, rgbStr(aoRgb, 0.66));
+    basin.addColorStop(0.62, rgbStr(aoRgb, 0.38));
+    basin.addColorStop(1, rgbStr(aoRgb, 0));
+    ctx.fillStyle = basin;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
 
     if (spireDef.isThrone) {
       const pulse = 0.65 + 0.35 * Math.sin(timeSec * 2.4 + prov.id);
-      const rg = ctx.createRadialGradient(proj.x, proj.y, 2, proj.x, proj.y, drawW * 0.65);
-      rg.addColorStop(0, rgba(spireDef.color, 0.38 * pulse));
+      const rg = ctx.createRadialGradient(cx, baseCenterY, 2, cx, baseCenterY, drawW * 0.65);
+      rg.addColorStop(0, rgba(spireDef.color, 0.32 * pulse));
       rg.addColorStop(1, rgba(spireDef.color, 0));
       ctx.fillStyle = rg;
       ctx.beginPath();
-      ctx.ellipse(proj.x, proj.y, drawW * 0.62, drawW * 0.25, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx, baseCenterY, drawW * 0.62, drawW * 0.25, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    paintSprite(ctx, sprite, proj.x, proj.y, drawH, false, this.cam.yawDeg);
-    this.provinceHitboxes.push({ prov, x: proj.x - drawW * 0.4, y: proj.y - drawH * 0.86,
-      w: drawW * 0.8, h: drawH * 0.93 });
+    // 3. Tight, high-overhead directional cast shadow + exact silhouette-hugging masonry contact crease.
+    ctx.translate(cx, cy);
+    const shadow = getSpriteShadowCanvas(sprite);
+    ctx.save();
+    ctx.globalAlpha *= 0.25;
+    ctx.transform(1, 0, -sunDx * .34, -sunDy * .14, sunDx * drawW * .03, -drawH * .035);
+    ctx.drawImage(shadow, left, top, drawW, drawH);
+    ctx.restore();
+
+    const baseAO = getSpireBaseAOCanvas(sprite);
+    ctx.save();
+    ctx.globalAlpha *= 0.72;
+    ctx.drawImage(baseAO, left - 1.4 * s, top + 2.2 * s, drawW + 2.8 * s, drawH + 1.2 * s);
+    ctx.globalAlpha *= 0.65;
+    ctx.drawImage(baseAO, left + sunDx * 2.4 * s, top + 3.2 * s, drawW, drawH);
+    ctx.restore();
+
+    // 4. Crisp spire architecture itself.
+    ctx.drawImage(sprite, left, top, drawW, drawH);
+
+    // 5. Delicate foreground terrain lip & dust/turf overlap along the bottom masonry edge so walls feel rooted in the earth.
+    const lipY = drawH * 0.038;
+    ctx.save();
+    ctx.translate(0, lipY);
+    ctx.scale(footRx * 0.80, Math.max(2.2, footRy * 0.36));
+    const lip = ctx.createRadialGradient(0, 0, 0.12, 0, 0, 1);
+    lip.addColorStop(0, rgbStr(earthRgb, 0.28));
+    lip.addColorStop(0.65, rgbStr(earthRgb, 0.16));
+    lip.addColorStop(1, rgbStr(earthRgb, 0));
+    ctx.fillStyle = lip;
+    ctx.fillRect(-1, -1, 2, 2);
+    ctx.restore();
+
+    // Subtle deterministic terrain-hugging tufts/pebbles right along the base seam.
+    if (s >= 0.62) {
+      const seed = (prov.id * 2654435761) >>> 0;
+      const tuftCount = drawW > 52 ? 5 : 3;
+      ctx.fillStyle = rgbStr(tuftRgb, 0.42);
+      for (let t = 0; t < tuftCount; t++) {
+        const frac = (t + 0.5) / tuftCount;
+        const h1 = ((seed ^ (t * 2246822519)) >>> 0) / 4294967295;
+        const h2 = ((seed ^ (t * 3266489917 + 17)) >>> 0) / 4294967295;
+        const tx = (frac - 0.5) * drawW * 0.72 + (h1 - 0.5) * 4 * s;
+        // Follow the curved V-shaped isometric base profile (slightly higher at left/right corners, lower at center).
+        const edgeLift = Math.pow(Math.abs(frac - 0.5) * 2, 1.45) * drawH * 0.055;
+        const ty = drawH * 0.048 - edgeLift + (h2 - 0.5) * 2.2 * s;
+        const rxT = (2.8 + h1 * 2.4) * s;
+        const ryT = (1.1 + h2 * 0.8) * s;
+        ctx.beginPath();
+        ctx.ellipse(tx, ty, rxT, ryT, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    this.provinceHitboxes.push({ prov, x: cx - drawW * 0.42, y: cy - drawH * 0.88,
+      w: drawW * 0.84, h: drawH * 0.96 });
 
     if (spireDef.isThrone) {
       const col = spireDef.color || '#e5b855';
       ctx.save();
       for (let k = 0; k < 5; k++) {
         const phase = (timeSec * 0.42 + k * 0.21 + prov.id * 0.13) % 1;
-        const px = proj.x + Math.sin(timeSec * 1.9 + k * 2.3 + prov.id) * (drawW * 0.24);
-        const py = proj.y - drawH * (0.18 + phase * 0.82);
+        const px = cx + Math.sin(timeSec * 1.9 + k * 2.3 + prov.id) * (drawW * 0.24);
+        const py = cy - drawH * (0.14 + phase * 0.82);
         const alpha = Math.sin(phase * Math.PI) * 0.78;
         ctx.fillStyle = rgba(col, alpha);
         ctx.beginPath();
@@ -1619,172 +1967,93 @@ export class MapRenderer {
     }
 
     if ((prov.siegeTurns || 0) > 0 || (prov.fortMaxHp > 0 && prov.fortHp < prov.fortMaxHp)) {
-      const ratio = clamp((prov.fortHp || 0) / Math.max(1, prov.fortMaxHp || 1), 0, 1);
-      const barW = 30 * s;
-      const barH = 3.5;
-      const bx = proj.x - barW * 0.5;
-      const by = proj.y + 4 * s;
-      ctx.fillStyle = 'rgba(12, 10, 9, 0.85)';
-      ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-      ctx.fillStyle = ratio > 0.5 ? '#c99b44' : '#c94336';
-      ctx.fillRect(bx, by, barW * ratio, barH);
+      this._drawFortBar(ctx, prov, cx, cy + drawH * .08 + 3 * s, s);
     }
   }
 
-  _drawIndieCohortBillboard(ctx, proj, prov, indieInfo) {
-    const s = clamp(proj.scale, 0.48, 2.35);
-    const lead = indieInfo.lead;
-    const sec = indieInfo.secondary;
-    const primaryCol = '#706451';
-    const accentCol = '#d3ad73';
-
-    const count = indieInfo.totalCount;
-    const figureCount = proj.scale < 0.48 ? 1 : count >= 18 ? 3 : count >= 8 ? 2 : 1;
-    const baseDraw = (lead.size >= 4 ? 54 : 48) * s;
-
-    const slots =
-      figureCount === 3
-        ? [
-            { dx: -13 * s, dy: -3 * s, scale: 0.82, unit: sec || lead, flip: false },
-            { dx:  13 * s, dy: -2 * s, scale: 0.82, unit: sec || lead, flip: true },
-            { dx:   0,     dy:  2 * s, scale: 1.00, unit: lead,        flip: false },
-          ]
-        : figureCount === 2
-        ? [
-            { dx: -9 * s,  dy: -2 * s, scale: 0.86, unit: sec || lead, flip: false },
-            { dx:  8 * s,  dy:  2 * s, scale: 0.98, unit: lead,        flip: true },
-          ]
-        : [{ dx: 0, dy: 0, scale: 1.0, unit: lead, flip: false }];
-
-    for (let i = 0; i < slots.length; i++) {
-      const sl = slots[i];
-      const sprite = getUnitSprite(sl.unit.archetype, primaryCol, accentCol, 'idle', sl.unit.size || 2);
-      const dw = baseDraw * sl.scale * (sl.unit.size >= 4 ? 1.15 : 1.0);
-      const fx = proj.x + sl.dx;
-      const fy = proj.y + sl.dy;
-
-      this._drawGroundShadow(ctx, fx, fy + 1 * s, dw * 0.30, dw * 0.12, 0.48);
-
-      paintSprite(ctx, sprite, fx, fy, dw, sl.flip, this.cam.yawDeg);
-      this.provinceHitboxes.push({ prov, x: fx - dw * 0.3, y: fy - dw * 0.82, w: dw * 0.6, h: dw * 0.9 });
-    }
+  _drawFortBar(ctx, prov, x, y, scale) {
+    const ratio = clamp((prov.fortHp || 0) / Math.max(1, prov.fortMaxHp || 1), 0, 1);
+    const w = 30 * scale;
+    ctx.fillStyle = 'rgba(12, 10, 9, 0.85)';
+    ctx.fillRect(x - w/2 - 1, y - 1, w + 2, 5.5);
+    ctx.fillStyle = ratio > .5 ? '#c99b44' : '#c94336';
+    ctx.fillRect(x - w/2, y, w * ratio, 3.5);
   }
 
-  _resolveArmyFacing(army, prov, proj) {
-    const ownerId = army.nationId ?? army.ownerId;
-    const targetId = army.targetProvinceId ?? army.orders?.moveTarget ?? army.orders?.targetProvinceId;
-    const targetProv = targetId != null ? this._byId.get(targetId) : null;
-    let dx = 0;
-    let dy = 0;
-    let marching = false;
-    if (targetProv && targetProv.id !== prov.id) {
-      dx = targetProv.x - prov.x;
-      dy = targetProv.y - prov.y;
-      marching = true;
-    } else if (Array.isArray(prov.neighbors) && prov.neighbors.length) {
-      let front = null;
-      for (const nid of prov.neighbors) {
-        const nb = this._byId.get(nid);
-        if (nb && nb.ownerId !== ownerId) {
-          front = nb;
-          break;
-        }
-      }
-      if (front) {
-        dx = front.x - prov.x;
-        dy = front.y - prov.y;
-      }
-    }
-    const mapObj = this._getMap();
-    if (Math.hypot(dx, dy) < 1e-3 && mapObj) {
-      dx = (mapObj.width || 1200) * 0.5 - prov.x;
-      dy = (mapObj.height || 800) * 0.5 - prov.y;
-    }
-    const len = Math.hypot(dx, dy);
-    if (len < 1e-3) return { flip: false, marching };
-    const pAhead = this._project(prov.x + (dx / len) * 36, prov.y + (dy / len) * 36, 0);
-    return { flip: pAhead.x < proj.x, marching };
+  _facesLeft(army, prov) {
+    const front = army && (this._byId.get(army.movePath?.[0] ?? army.targetProvinceId) ||
+      this._byId.get(prov.neighbors.find(id => this._byId.get(id)?.ownerId !== army.nationId)));
+    const map = this._getMap();
+    const dx = (front?.x ?? map.width/2) - prov.x;
+    const dy = (front?.y ?? map.height/2) - prov.y;
+    const yaw = this.cam.yawDeg * Math.PI / 180;
+    return dx * Math.cos(yaw) - dy * Math.sin(yaw) < 0;
   }
 
-  _drawArmyBillboard(ctx, proj, prov, army, timeSec) {
-    const s = clamp(proj.scale, 0.52, 2.0);
-    const ownerId = army.nationId ?? army.ownerId;
-    const nation = this._getNation(ownerId);
-    const pCol = nation?.color || '#b8483c';
-    const sCol = nation?.secondaryColor || '#dfb868';
-    const isSelected = army.id === this.selectedArmyId || army.id === this.moveModeArmyId;
-    const isPretender = Boolean(army.isPretender ?? army.commander?.isPretender);
-    const troops = getArmyTotalCount(army);
+  _drawFormation(ctx, {proj, prov, army, indieInfo, plan, width, point, scale}, timeSec) {
+    const s = clamp(proj.scale, .29, 3.5);
+    const nation = army && this._getNation(army.nationId);
+    const pCol = nation?.color || '#706451';
+    const sCol = nation?.secondaryColor || indieInfo?.style.accent || '#dfb868';
+    const isSelected = army && (army.id === this.selectedArmyId || army.id === this.moveModeArmyId);
+    const flip = this._facesLeft(army, prov);
+    const {count: troops, tier} = plan;
+    const figures = plan.figures.map(slot => {
+      const unit = slot.unit;
+      const at = point(slot.x, slot.z);
+      const size = slot.leader ? (army?.isPretender ? 37 : 30 + tier) : 22;
+      const h = size * scale * (unit.size >= 4 ? 1.19 : 1);
+      return {at, h, unit};
+    });
 
     if (isSelected) {
       const pulse = 0.72 + 0.28 * Math.sin(timeSec * 4.4);
-      const rx = 25 * s;
-      const ry = 10.5 * s;
+      const rx = (width * .54 + 2) * s;
+      const ry = (6 + plan.depth * .42) * scale;
       ctx.save();
-      const rg = ctx.createRadialGradient(proj.x, proj.y + 1 * s, rx * 0.3, proj.x, proj.y + 1 * s, rx * 1.25);
-      rg.addColorStop(0, `rgba(242, 200, 96, ${0.34 * pulse})`);
-      rg.addColorStop(1, 'rgba(242, 200, 96, 0)');
-      ctx.fillStyle = rg;
+      ctx.fillStyle = `rgba(218, 183, 115, ${0.18 * pulse})`;
       ctx.beginPath();
-      ctx.ellipse(proj.x, proj.y + 1 * s, rx * 1.2, ry * 1.25, 0, 0, Math.PI * 2);
+      ctx.ellipse(proj.x, point(0, 0).y, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
-
-      ctx.strokeStyle = `rgba(246, 212, 114, ${0.88 * pulse})`;
-      ctx.lineWidth = Math.max(1.6, 2.2 * s);
-      ctx.beginPath();
-      ctx.ellipse(proj.x, proj.y + 1 * s, rx, ry, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(235, 203, 138, ${0.82 * pulse})`;
+      ctx.lineWidth = clamp(1.6 * s, 1, 2.5);
       ctx.stroke();
       ctx.restore();
     }
 
-    const cmdId = army.commanderUnitId || army.commander?.unitId;
-    const cmdDef = cmdId ? getUnitDef(cmdId) : null;
-    const cmdArch = army.spriteArchetype || army.commander?.spriteArchetype || cmdDef?.spriteArchetype || inferArchetypeFromId(cmdId);
-    const cmdSize = isPretender ? Math.max(4, cmdDef?.size || 4) : (cmdDef?.size || 2);
-
-    const sq0 = army.squads?.[0];
-    const sq1 = army.squads?.[1] || sq0;
-    const f0Def = sq0 ? getUnitDef(sq0.unitId) : null;
-    const f1Def = sq1 ? getUnitDef(sq1.unitId) : null;
-    const f0Arch = f0Def?.spriteArchetype || (sq0 ? inferArchetypeFromId(sq0.unitId) : null);
-    const f1Arch = f1Def?.spriteArchetype || (sq1 ? inferArchetypeFromId(sq1.unitId) : f0Arch);
-
-    const { flip: armyFlip, marching } = this._resolveArmyFacing(army, prov, proj);
-    const marchCycle = ['walk_0', 'walk_1'];
-    const armyPose = marching ? marchCycle[Math.floor(timeSec * 2.8 + prov.id) & 1] : 'idle';
-    const marchBob = marching ? Math.abs(Math.sin(timeSec * 2.8 * Math.PI + prov.id)) * 0.6 * s : 0;
-
-    const cmdDraw = (isPretender ? 63 : 51) * s;
-    const flankDraw = 37 * s;
-    if (troops >= 4 && f0Arch && proj.scale > 0.5) {
-      const f0Pose = marching ? marchCycle[Math.floor(timeSec * 2.8 + prov.id + 1) & 1] : 'idle';
-      const f0Sprite = getUnitSprite(f0Arch, pCol, sCol, f0Pose, f0Def?.size || 2);
-      const lx = proj.x - 15 * s;
-      const ly = proj.y - 4 * s - marchBob * 0.7;
-      this._drawGroundShadow(ctx, lx, proj.y - 3 * s, flankDraw * 0.30, flankDraw * 0.12, 0.45);
-      paintSprite(ctx, f0Sprite, lx, ly, flankDraw, armyFlip, this.cam.yawDeg);
+    for (const {at, h} of figures) {
+      this._drawGroundShadow(ctx, at.x, at.y, h * .38, h * .12, .62);
     }
-    if (troops >= 10 && f1Arch && proj.scale > 0.5) {
-      const f1Pose = marching ? marchCycle[Math.floor(timeSec * 2.8 + prov.id + 2) & 1] : 'idle';
-      const f1Sprite = getUnitSprite(f1Arch, pCol, sCol, f1Pose, f1Def?.size || 2);
-      const rx = proj.x + 15 * s;
-      const ry = proj.y - 3 * s - marchBob * 0.7;
-      this._drawGroundShadow(ctx, rx, proj.y - 2 * s, flankDraw * 0.30, flankDraw * 0.12, 0.45);
-      paintSprite(ctx, f1Sprite, rx, ry, flankDraw, armyFlip, this.cam.yawDeg);
+    const direction = flip ? -1 : 1;
+    let poleTopY = proj.y - 28 * scale;
+    if (army || tier >= 2) {
+      const pole = point(-direction * plan.width * .43, 0);
+      const bannerSize = (.44 + tier * .11) * scale;
+      poleTopY = pole.y - (26 + tier*3.2) * scale;
+      this._drawBanner(ctx, pole.x, pole.y, poleTopY, bannerSize, direction, pCol, sCol, timeSec + prov.id);
+      if (tier === 3) {
+        const guard = point(direction * plan.width * .43, 0);
+        this._drawBanner(ctx, guard.x, guard.y, guard.y - 32*scale, bannerSize*.7, -direction, pCol, sCol, timeSec);
+      }
     }
+    for (const {at, h, unit} of figures) {
+      const arch = unit.spriteArchetype || inferArchetypeFromId(unit.id);
+      const sprite = getUnitSprite(arch, pCol, sCol, 'idle', unit.size);
+      paintSprite(ctx, sprite, at.x, at.y, h, flip, this.cam.yawDeg);
+      poleTopY = Math.min(poleTopY, at.y - h * .86);
+      if (!army) this.provinceHitboxes.push({prov, x: at.x - h * .37, y: at.y - h * .81, w:h * .74, h:h * .85});
+    }
+    return {army, proj, s, troops, isSelected, pCol, poleTopY, width: width * s};
+  }
 
-    // Fluttering Heraldic Nation War-Banner (anchored behind the army's facing direction)
-    const bannerDir = armyFlip ? -1 : 1;
-    const poleX = proj.x - bannerDir * 16 * s;
-    const poleBaseY = proj.y + 1 * s;
-    const poleTopY = proj.y - cmdDraw * 0.98;
-    const wave = Math.sin(timeSec * 4.2 + prov.id) * 2.6 * s;
-    const bW = 20 * s * bannerDir;
-    const bH = 14 * s;
+  _drawBanner(ctx, poleX, poleBaseY, poleTopY, s, bannerDir, pCol, sCol, timeSec) {
+    const wave = Math.sin(timeSec * 3.1) * 2.1 * s;
+    const bW = 18 * s * bannerDir;
+    const bH = 12 * s;
 
     ctx.save();
     ctx.strokeStyle = '#2c2520';
-    ctx.lineWidth = Math.max(1.4, 2.0 * s);
+    ctx.lineWidth = Math.max(.92, 1.35 * s);
     ctx.beginPath();
     ctx.moveTo(poleX, poleBaseY);
     ctx.lineTo(poleX, poleTopY);
@@ -1798,13 +2067,22 @@ export class MapRenderer {
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = pCol;
+    const cloth = ctx.createLinearGradient(poleX, poleTopY, poleX + bW, poleTopY + wave);
+    cloth.addColorStop(0, '#332b26');
+    cloth.addColorStop(.28, pCol);
+    cloth.addColorStop(.59, '#302d2b');
+    cloth.addColorStop(.86, pCol);
+    cloth.addColorStop(1, '#3b3431');
+    ctx.fillStyle = cloth;
     ctx.strokeStyle = '#181310';
     ctx.lineWidth = 1.0;
     ctx.beginPath();
     ctx.moveTo(poleX, poleTopY + 1 * s);
     ctx.quadraticCurveTo(poleX + bW * 0.55, poleTopY + 1 * s + wave * 0.5, poleX + bW, poleTopY + 2 * s + wave);
-    ctx.lineTo(poleX + bW * 0.78, poleTopY + bH * 0.55 + wave * 0.8);
+    ctx.lineTo(poleX + bW * .78, poleTopY + bH * .38 + wave);
+    ctx.lineTo(poleX + bW * .88, poleTopY + bH * .47 + wave);
+    ctx.lineTo(poleX + bW * .65, poleTopY + bH * .66 + wave);
+    ctx.lineTo(poleX + bW * .91, poleTopY + bH * .73 + wave);
     ctx.lineTo(poleX + bW, poleTopY + bH + wave * 0.9);
     ctx.quadraticCurveTo(poleX + bW * 0.5, poleTopY + bH + wave * 0.3, poleX, poleTopY + bH);
     ctx.closePath();
@@ -1812,39 +2090,30 @@ export class MapRenderer {
     ctx.stroke();
 
     ctx.strokeStyle = sCol;
-    ctx.lineWidth = Math.max(1.0, 1.8 * s);
+    ctx.globalAlpha *= .69;
+    ctx.lineWidth = Math.max(.75, 1.15 * s);
     ctx.beginPath();
     ctx.moveTo(poleX + 1.5 * s * bannerDir, poleTopY + bH * 0.5);
     ctx.quadraticCurveTo(poleX + bW * 0.5, poleTopY + bH * 0.5 + wave * 0.5, poleX + bW * 0.76, poleTopY + bH * 0.54 + wave * 0.75);
     ctx.stroke();
     ctx.restore();
 
-    // Heroic Upright Commander / Pretender Sprite
-    this._drawGroundShadow(ctx, proj.x, proj.y + 2 * s, cmdDraw * 0.34, cmdDraw * 0.14, 0.55);
-    if (isPretender) {
-      const aura = ctx.createRadialGradient(proj.x, proj.y - cmdDraw * 0.42, 2, proj.x, proj.y - cmdDraw * 0.42, cmdDraw * 0.58);
-      aura.addColorStop(0, rgba(sCol, 0.34));
-      aura.addColorStop(1, rgba(sCol, 0));
-      ctx.fillStyle = aura;
-      ctx.beginPath();
-      ctx.arc(proj.x, proj.y - cmdDraw * 0.42, cmdDraw * 0.58, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    const cmdSprite = getUnitSprite(cmdArch, pCol, sCol, armyPose, cmdSize);
-    paintSprite(ctx, cmdSprite, proj.x, proj.y - marchBob, cmdDraw, armyFlip, this.cam.yawDeg);
-    return { army, proj, s, troops, isSelected, pCol, poleTopY };
   }
 
-  _drawArmyShield(ctx, { army, proj, s, troops, isSelected, pCol, poleTopY }) {
+  _drawArmyShield(ctx, { army, proj, s, troops, isSelected, pCol, poleTopY, width }) {
     const countStr = String(troops);
     const fSize = Math.round(clamp(10.5 * s, 11, 13));
     ctx.save();
     ctx.font = `700 ${fSize}px "Alegreya Sans", system-ui, sans-serif`;
     const tw = ctx.measureText(countStr).width;
-    const pw = Math.max(24 * s, tw + 14);
+    const pw = Math.max(Math.min(24 * s, 40), tw + (s < .5 ? 10 : 14));
     const ph = Math.max(16, fSize + 5);
-    const bx = proj.x - pw * 0.5;
+    let bx = proj.x - pw * 0.5;
     const by = proj.y + 2 * s;
+    for (const other of this.armyHitboxes) {
+      if (other.army.provinceId !== army.provinceId || !overlaps({x:bx,y:by,w:pw,h:ph}, other)) continue;
+      bx = proj.x < other.x + other.w/2 ? other.x - pw - 2 : other.x + other.w + 2;
+    }
 
     roundedRectPath(ctx, bx, by, pw, ph, 2);
     ctx.fillStyle = isSelected ? 'rgba(26, 28, 30, 0.96)' : 'rgba(13, 16, 18, 0.90)';
@@ -1874,12 +2143,12 @@ export class MapRenderer {
     }
     ctx.restore();
 
-    const width = Math.max(pw, 44 * s);
+    const left = Math.min(bx, proj.x - width/2);
     this.armyHitboxes.push({
       army,
-      x: proj.x - width / 2,
+      x: left,
       y: poleTopY - 4 * s,
-      w: width,
+      w: Math.max(bx + pw, proj.x + width/2) - left,
       h: by + ph - poleTopY + 4 * s,
     });
   }
@@ -1896,8 +2165,8 @@ export class MapRenderer {
     const isSelected = prov.id === this.selectedProvinceId;
     const isThrone = Boolean(prov.spire && SPIRE_TYPES[prov.spire]?.isThrone);
     const nameFontSize = Math.round(clamp(11.4 * s, 11, 15));
-    const nameAlpha = priority >= 3 ? 1 : clamp((this.cam.zoom - .42) / .09, 0, 1);
-    const name = prov.name || `Province ${prov.id}`;
+    const nameAlpha = priority >= 3 ? 1 : !prov.poi || this.cam.zoom < .72 ? 0 : .94;
+    const name = prov.poi && !isThrone && prov.spire !== 'great_spire' ? POI_TYPES[prov.poi].name : prov.name;
     const nameFont = `600 ${nameFontSize}px "Cinzel", Georgia, serif`;
     const bFont = Math.round(clamp(10.5 * s, 10, 12));
     const badgeFont = `700 ${bFont}px "Alegreya Sans", system-ui, sans-serif`;
@@ -1910,7 +2179,8 @@ export class MapRenderer {
     const crownW = isThrone ? 14 : 0;
     const nameWidth = this._labelWidth(ctx, name) + 8 + crownW;
     ctx.font = badgeFont;
-    const compact = this.cam.zoom < .43 && !focused && priority < 3;
+    const compact = this.cam.zoom < .62 && !focused && priority < 3;
+    if (compact) { ctx.restore(); return; }
     const anchor = this._anchors.get(prov.id);
     const countTxt = indieInfo ? String(indieInfo.totalCount) : '';
     const subW = indieInfo ? 12 + this._labelWidth(ctx, countTxt) + 28 : 0;
@@ -1944,8 +2214,9 @@ export class MapRenderer {
           for (const dx of [0, -16, 16, -32, 32]) shifts.push([dx, dy]);
         }
       }
+      const maxShift = Math.min(88, this.state.map.tileSize * proj.scale * .56);
       if (mode >= 2) {
-        for (let distance = 32; distance <= (priority >= 3 || !compact ? 136 : 88); distance += 8) {
+        for (let distance = 32; distance <= maxShift; distance += 8) {
           for (let k = 0; k < 16; k++) {
             const angle = k * Math.PI / 8;
             shifts.push([distance * Math.cos(angle), distance * Math.sin(angle) - h]);
@@ -1955,6 +2226,9 @@ export class MapRenderer {
       for (const [dx, dy] of shifts) {
         const candidate = { prov, x: Math.round(x + dx), y: Math.round(y + dy), w, h, bw, badge: countTxt, showName };
         if (candidate.x < 0 || candidate.y < 0 || candidate.x + w > this.width || candidate.y + h > this.height) continue;
+        // Omit a crowded label rather than placing it over another tile or at sea.
+        if (!isHovered && Math.hypot(clamp(proj.x, candidate.x, candidate.x + w) - proj.x,
+          clamp(proj.y, candidate.y, candidate.y + h) - proj.y) > maxShift) continue;
         if (this._blocked.some(other => overlaps(candidate, other))) continue;
         plate = candidate;
         break;
@@ -2019,7 +2293,7 @@ export class MapRenderer {
       yCursor += nameFontSize + 3;
     }
 
-    // Typographic 1-line Garrison Readout: tiny skull + numeric count + 4 strength ticks (no pill box)
+    // Keep the threat ticks and exact headcount legible over both snow and rock.
     if (indieInfo && !prov.ownerId) {
       ctx.font = badgeFont;
       const numW = this._labelWidth(ctx, countTxt);
@@ -2027,6 +2301,9 @@ export class MapRenderer {
       const rowW = 10 + 3 + numW + 5 + ticksW;
       let rx = Math.round(proj.x - rowW * 0.5);
       const midY = Math.round(yCursor + bh * 0.5);
+      roundedRectPath(ctx, rx-3, yCursor, rowW+6, bh, 3);
+      ctx.fillStyle = 'rgba(18,17,16,.74)';
+      ctx.fill();
 
       // Tiny bone skull icon
       ctx.fillStyle = 'rgba(7, 9, 11, 0.9)';
@@ -2132,13 +2409,16 @@ export class MapRenderer {
     const playerId = this.state?.playerNationId;
     const owner = this._getNation(prov.ownerId);
     const terrainDef = TERRAIN_TYPES[prov.terrain] || { name: prov.terrain || 'Wilds' };
-    const spireDef = prov.spire ? SPIRE_TYPES[prov.spire] : null;
+    const spireDef = POI_TYPES[prov.poi];
     const indieInfo = this._indies.get(prov.id);
     const armiesHere = (this.state?.armies || []).filter((a) => a.alive !== false && a.provinceId === prov.id);
 
     const lines = [];
 
     const yields = [];
+    lines.push({ text: `Tile ${prov.col+1}, ${prov.row+1}  ·  ${prov.road ? 'Road  ·  ' : ''}${prov.moveCost} MP`, color: '#cdc1aa', size: 11 });
+    if (spireDef?.researchBonus) yields.push(`+${spireDef.researchBonus} Research`);
+    if (spireDef?.loot) lines.push({ text: prov.looted ? 'Treasury plundered' : spireDef.desc, color: '#d7ae66', size: 11 });
     if (prov.goldIncome) yields.push(`+${prov.goldIncome} Gold`);
     if (prov.ironIncome) yields.push(`+${prov.ironIncome} Iron`);
     if (yields.length > 0) {
@@ -2150,7 +2430,7 @@ export class MapRenderer {
     }
 
     const revealedSites = (prov.sites || []).filter(
-      (s) => Array.isArray(s.discoveredBy) && s.discoveredBy.includes(playerId)
+      (s) => s.landmark || s.discoveredBy?.includes(playerId)
     );
     if (revealedSites.length > 0) {
       for (const site of revealedSites) {
@@ -2197,16 +2477,14 @@ export class MapRenderer {
     if (activeArmy && activeArmy.provinceId !== prov.id && (isReachable || prov.ownerId !== playerId)) {
       const odds = computeBattleOdds(activeArmy, prov, this.state);
       const verb = this.moveModeArmyId !== null ? 'Click' : 'Right-click';
-      const actionLine = odds.isHostile
-        ? `${isReachable ? `${verb} to Attack  ·  ` : ''}Battle Odds: ${odds.label}`
-        : `${verb} to March Here`;
+      const actionLine = `${verb} to plan ${isReachable ? 'this turn' : 'a route'}${odds.isHostile ? ` · ${odds.label}` : ''}`;
       lines.push({ text: actionLine, color: odds.color, size: 11.5, bold: true, gapTop: 6 });
     }
 
     ctx.save();
     const padX = 12;
     const padY = 9;
-    const title = prov.name || `Province ${prov.id}`;
+    const title = prov.name || `Tile ${prov.id}`;
     const sub = `${terrainDef.name}  ·  ${owner ? owner.name : 'Independent Region'}`;
 
     ctx.font = '700 13px Georgia, "Times New Roman", serif';

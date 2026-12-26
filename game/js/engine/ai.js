@@ -6,6 +6,7 @@ import { SPIRE_TYPES, SCHOOL_LIST, MAX_RESEARCH_TIER } from '../data/constants.j
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
+import { floodGrid } from './grid.js';
 
 const FACTION_SCHOOL_PREFS = {
   valen: ['enchantment', 'alteration', 'construction', 'evocation', 'conjuration'],
@@ -151,10 +152,7 @@ function manageArtifacts(state, nation, myArmies, helpers) {
       const topArmy = myArmies.find((a) => a.isPretender) || myArmies[0];
       const needed = affordable.find((art) => topArmy && hasOpenSlotForArtifact(topArmy, art)) || affordable[0];
       if (needed) {
-        const forged = helpers.forgeArtifact(state, nation.id, needed.id);
-        if (forged?.ok && topArmy && hasOpenSlotForArtifact(topArmy, needed)) {
-          helpers.equipArtifact(state, nation.id, topArmy.id, needed.id);
-        }
+        helpers.forgeArtifact(state, nation.id, needed.id);
       }
     }
   }
@@ -222,7 +220,7 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
   const citCost = helpers.getCitadelCost
     ? helpers.getCitadelCost(state, nation.id)
     : { gold: 220, iron: 45 };
-  const maxDesiredForts = Math.min(4, Math.max(1, Math.floor(ownedProvs.length / 3)));
+  const maxDesiredForts = Math.min(4, Math.max(1, Math.floor(ownedProvs.length / 7)));
   if (
     forts.length < maxDesiredForts &&
     nation.gold >= citCost.gold + 90 &&
@@ -230,8 +228,8 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
     state.turn >= 4
   ) {
     const candidates = ownedProvs
-      .filter((p) => !p.spire && !isThroneSpire(p.spire))
-      .sort((a, b) => b.goldIncome + b.ironIncome * 2 - (a.goldIncome + a.ironIncome * 2));
+      .filter((p) => !p.poi)
+      .sort((a, b) => Number(b.road) - Number(a.road) || b.ironIncome - a.ironIncome);
     if (candidates.length > 0) {
       helpers.buildCitadel(state, candidates[0].id, nation.id);
     }
@@ -350,7 +348,7 @@ function getHopsBetween(state, fromId, toId, nationId, helpers) {
   const a = state.map.provinces[fromId];
   const b = state.map.provinces[toId];
   if (!a || !b) return 99;
-  return Math.max(1, Math.round(Math.hypot(a.x - b.x, a.y - b.y) / 140));
+  return Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row));
 }
 
 function hasPath2OrPretender(army) {
@@ -400,7 +398,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
       if (bestId === null) {
         // Fallback: march toward the weakest province anywhere on the map!
         const allWeak = state.map.provinces
-          .filter((p) => p.ownerId !== nationId)
+          .filter((p) => p.passable && p.ownerId !== nationId)
           .sort(
             (a, b) =>
               helpers.getProvinceDefensePower(state, a.id, nationId) -
@@ -507,7 +505,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
     }
   }
 
-  // 5. Claim any owned UNCLAIMED Ascension Thrones immediately (or dispatch a claimant!)
+  // 5. Order a claim on an owned throne, or dispatch a claimant.
   const unclaimedOwnedThrones = ownedProvs.filter(
     (p) => isThroneSpire(p.spire) && p.throneClaimedBy !== nationId
   );
@@ -738,6 +736,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
         if (state.nations[target.ownerId]?.capitalProvinceId === target.id) score += 160;
       }
       if (target.spire === 'ancient_tower') score += 28;
+      if (target.poi) score += 60;
       if (isFortSpire(target.spire)) score += 75;
       if (assignedTargets.has(nId) && !isThroneSpire(target.spire)) score -= 45;
 
@@ -749,35 +748,45 @@ export function runAiTurn(state, nationId, rng, helpers) {
       }
     }
 
-    if (bestTargetId !== null) {
+    if (bestTargetId !== null && (state.map.provinces[bestTargetId].poi || bestScore >= 145)) {
       helpers.setArmyStance(state, army.id, 'manual');
       helpers.setArmyMove(state, army.id, bestTargetId);
       assignedTargets.add(bestTargetId);
       continue;
     }
 
-    // 7e. No safe adjacent target — march via BFS toward best conquerable Throne, Rival Capital, or frontier target!
+    // Score a whole frontier with one weighted search per host, not one per candidate.
+    const { cost, prev } = floodGrid(state.map, curProv.id);
     let bestRemoteId = null;
     let bestRemoteScore = -Infinity;
     for (const p of state.map.provinces) {
-      if (p.ownerId === nationId) continue;
+      if (!p.passable || p.ownerId === nationId || (!p.poi && cost[p.id] > 4)) continue;
       const defPower = helpers.getProvinceDefensePower(state, p.id, nationId);
       const rawRatio = armyPower / Math.max(1, defPower);
       const minRemoteRatio = Math.max(0.95, (isThroneSpire(p.spire) ? 1.12 : 1.15) + diffRatioOffset);
       if (rawRatio < minRemoteRatio) continue;
 
-      const hops = getHopsBetween(state, curProv.id, p.id, nationId, helpers);
+      const hops = cost[p.id];
       if (hops >= 90) continue;
+      let blocked = false;
+      for (let i = prev[p.id]; i >= 0 && i !== curProv.id; i = prev[i]) {
+        if (helpers.getProvinceDefensePower(state, i, nationId) * minRemoteRatio > armyPower) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
 
       const cappedRatio = Math.min(2.2, rawRatio);
-      let sc = 140 + cappedRatio * 18 - hops * 26;
+      let sc = 140 + cappedRatio * 18 - hops * 21 + (p.poi ? 68 : 0) +
+        Math.min(36, p.goldIncome * .25 + p.ironIncome);
       const pAscending = Boolean(
         p.ownerId &&
         state.nations[p.ownerId]?.ascensionCountdown !== null &&
         state.nations[p.ownerId]?.ascensionCountdown !== undefined
       );
       if (isThroneSpire(p.spire)) {
-        sc += 500;
+        sc += state.turn < 5 ? 30 : 260;
         if (p.throneClaimedBy && p.throneClaimedBy !== nationId) sc += 120;
         if (pAscending) sc += 350;
       } else if (p.ownerId && state.nations[p.ownerId]?.capitalProvinceId === p.id) {

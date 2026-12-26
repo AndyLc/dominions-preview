@@ -569,7 +569,7 @@ export class SetupView {
             aria-checked="${active ? 'true' : 'false'}"
           >
             <span class="scale-pill-name">${escapeHtml(label)}</span>
-            <span class="scale-pill-meta">${p.provinces} provinces</span>
+            <span class="scale-pill-meta">${p.cols} × ${p.rows} tiles</span>
             <span class="scale-pill-rivals">${p.aiCount} rivals · ${p.throneCount} thrones</span>
           </button>
         `;

@@ -254,7 +254,7 @@ export const FACTIONS = [
     passive: {
       key: 'verdant_ward',
       name: 'Verdant Ward',
-      desc: 'Thorn armies gain +2 Attack & +2 Defence in forest provinces and regenerate 5% HP each round in friendly Dominion.',
+      desc: 'Thorn armies gain +2 Attack & +2 Defence on forest tiles and regenerate 5% HP each round in friendly Dominion.',
     },
     startingGems: { N: 6, W: 2, E: 1 },
     startingPaths: ['N', 'W', 'E'],
@@ -560,7 +560,7 @@ export const FACTIONS = [
     passive: {
       key: 'iron_plunder',
       name: 'Plunder & Carnage',
-      desc: 'Conquering any province yields +120 bonus Gold plunder; Orc troops cost 20% less Gold and Trolls regenerate relentlessly.',
+      desc: 'Seizing a landmark yields +120 bonus Gold plunder; Orc troops cost 20% less Gold and Trolls regenerate relentlessly.',
     },
     startingGems: { N: 4, E: 3, F: 2 },
     startingPaths: ['N', 'E', 'F'],
@@ -713,7 +713,7 @@ export const FACTIONS = [
     passive: {
       key: 'tempest_wings',
       name: 'Tempest Wings',
-      desc: 'Flying Aethel armies traverse +1 province per turn, dive past front lines onto enemy mages, and gain strong Shock Resistance.',
+      desc: 'Fully airborne armies march with 5 MP. Aethel fliers dive past front lines onto enemy mages and gain strong Shock Resistance.',
     },
     startingGems: { A: 6, W: 2, S: 1 },
     startingPaths: ['A', 'W', 'S'],

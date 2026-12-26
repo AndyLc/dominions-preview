@@ -75,8 +75,8 @@ export const TERRAIN_TYPES = {
   plains: {
     id: 'plains',
     name: 'Ashen Plains',
-    goldBase: 88,
-    ironBase: 18,
+    goldBase: 7,
+    ironBase: 1,
     defenseBonus: 0,
     moveCost: 1,
     color: '#5a533e',
@@ -88,10 +88,10 @@ export const TERRAIN_TYPES = {
   forest: {
     id: 'forest',
     name: 'Gnarled Woods',
-    goldBase: 74,
-    ironBase: 14,
+    goldBase: 6,
+    ironBase: 1,
     defenseBonus: 1,
-    moveCost: 1,
+    moveCost: 2,
     color: '#2f4530',
     accent: '#426142',
     battleGround: '#273826',
@@ -101,10 +101,10 @@ export const TERRAIN_TYPES = {
   highlands: {
     id: 'highlands',
     name: 'Iron Crags',
-    goldBase: 65,
-    ironBase: 34,
+    goldBase: 5,
+    ironBase: 3,
     defenseBonus: 2,
-    moveCost: 1,
+    moveCost: 2,
     color: '#4e4948',
     accent: '#6c6562',
     battleGround: '#3d3938',
@@ -114,10 +114,10 @@ export const TERRAIN_TYPES = {
   swamp: {
     id: 'swamp',
     name: 'Blighted Fen',
-    goldBase: 58,
-    ironBase: 16,
+    goldBase: 4,
+    ironBase: 1,
     defenseBonus: 1,
-    moveCost: 1,
+    moveCost: 2,
     color: '#343f35',
     accent: '#4c5c4a',
     battleGround: '#2b3329',
@@ -127,10 +127,10 @@ export const TERRAIN_TYPES = {
   wastes: {
     id: 'wastes',
     name: 'Cinder Wastes',
-    goldBase: 54,
-    ironBase: 30,
+    goldBase: 4,
+    ironBase: 2,
     defenseBonus: 1,
-    moveCost: 1,
+    moveCost: 2,
     color: '#4a352c',
     accent: '#6d4735',
     battleGround: '#3c2a22',
@@ -140,10 +140,10 @@ export const TERRAIN_TYPES = {
   tundra: {
     id: 'tundra',
     name: 'Rime Wastes',
-    goldBase: 60,
-    ironBase: 22,
+    goldBase: 5,
+    ironBase: 1,
     defenseBonus: 1,
-    moveCost: 1,
+    moveCost: 2,
     color: '#48545c',
     accent: '#697c88',
     battleGround: '#434f57',
@@ -153,8 +153,8 @@ export const TERRAIN_TYPES = {
   desert: {
     id: 'desert',
     name: 'Sun-Bleached Dunes',
-    goldBase: 68,
-    ironBase: 20,
+    goldBase: 5,
+    ironBase: 1,
     defenseBonus: 0,
     moveCost: 1,
     color: '#6e5c3c',
@@ -166,8 +166,8 @@ export const TERRAIN_TYPES = {
   coast: {
     id: 'coast',
     name: 'Storm Coast',
-    goldBase: 96,
-    ironBase: 18,
+    goldBase: 8,
+    ironBase: 1,
     defenseBonus: 0,
     moveCost: 1,
     color: '#354b58',
@@ -176,6 +176,8 @@ export const TERRAIN_TYPES = {
     battleSky: '#111921',
     gemBias: ['W', 'A', 'S'],
   },
+  ocean: { id: 'ocean', name: 'Sunless Sea', color: '#21444c', passable: false },
+  peak: { id: 'peak', name: 'Jagged Peaks', color: '#888784', passable: false },
 };
 
 export const SPIRE_TYPES = {
@@ -294,41 +296,77 @@ export const SPIRE_TYPES = {
     goldBonus: 20,
     ironBonus: 5,
     researchBonus: 12,
+    path: 'S',
+    gemYield: { S: 1 },
     color: '#7c9eb8',
     desc: 'Ancient stone spire granting +12 Research/turn and tactical defense.',
   },
+  watchtower: {
+    id: 'watchtower', name: 'Watchtower', fortLevel: 1, goldBonus: 22, ironBonus: 4,
+    color: '#c8b685', desc: 'Stone sentry tower guarding a pass. Its walls shelter the defending host.',
+  },
+  border_keep: {
+    id: 'border_keep', name: 'Border Keep', fortLevel: 2, goldBonus: 28, ironBonus: 8,
+    color: '#bab6a4', desc: 'A walled redoubt. Invaders must breach its double rampart.',
+  },
 };
+
+function landmark(id, name, goldBonus, ironBonus, desc, extras = {}) {
+  return { id, name, goldBonus, ironBonus, desc, ...extras };
+}
+
+function shrine(id, name, path, desc) {
+  return landmark(id, name, 14, 2, desc, { path, color: MAGIC_PATHS[path].color, gemYield: { [path]: 2 } });
+}
+
+export const POI_TYPES = {
+  ...SPIRE_TYPES,
+  hamlet: landmark('hamlet', 'Hamlet', 28, 2, 'A handful of farms pay grain tithes to their liege.', { population: 1100 }),
+  village: landmark('village', 'Village', 46, 4, 'Crofts and a bustling market sustain the war chest.', { population: 2400 }),
+  town: landmark('town', 'Market Town', 70, 7, 'Merchants pay a toll at the town gates.', { population: 5300 }),
+  city: landmark('city', 'Free City', 106, 10, 'A wealthy guild city with a seasoned militia.', { population: 9400 }),
+  iron_mine: landmark('iron_mine', 'Iron Mine', 18, 24, 'Deep iron veins supply the kingdom’s armouries.'),
+  deep_quarry: landmark('deep_quarry', 'Deep Quarry', 30, 17, 'Stonecutters and ore haulers supply your citadels.'),
+  gold_mine: landmark('gold_mine', 'Gold Mine', 86, 6, 'Rich seams beneath the rock fund a standing army.'),
+  ancient_library: landmark('ancient_library', 'Ancient Library', 15, 1, 'Scribes decipher star charts and forgotten grimoires.', { researchBonus: 19, path: 'S', gemYield: { S: 1 } }),
+  fire_forge: shrine('fire_forge', 'Fire Forge', 'F', 'An undying flame beneath the old foundry.'),
+  storm_cairn: shrine('storm_cairn', 'Storm Cairn', 'A', 'Forked lightning strikes these stones each solstice.'),
+  tidal_shrine: shrine('tidal_shrine', 'Tidal Shrine', 'W', 'A stone font that rises and falls with the sea.'),
+  earth_cavern: shrine('earth_cavern', 'Earth Cavern', 'E', 'Crystals bloom in the deep halls.'),
+  star_obelisk: shrine('star_obelisk', 'Star Obelisk', 'S', 'A fallen star caught in a spire of glass.'),
+  bone_barrow: shrine('bone_barrow', 'Bone Barrow', 'D', 'The unquiet dead guard this ancient burial mound.'),
+  sacred_grove: shrine('sacred_grove', 'Sacred Grove', 'N', 'The roots of the elder trees drink from a living spring.'),
+  blood_altar: shrine('blood_altar', 'Blood Altar', 'B', 'A forbidden cult gathers at the red stone.'),
+  ancient_ruins: landmark('ancient_ruins', 'Ancient Ruins', 9, 2, 'Sealed treasury: 125 gold and 4 Astral Pearls on first capture.', { loot: { gold: 125, path: 'S', gems: 4 } }),
+  monster_lair: landmark('monster_lair', 'Monster Lair', 12, 4, 'The beasts’ hoard yields 180 gold and 5 Earth Gems once.', { loot: { gold: 180, path: 'E', gems: 5 } }),
+};
+
+export const TILE_SIZE = 150;
 
 export const MAP_PRESETS = {
   skirmish: {
     id: 'skirmish',
     name: 'Skirmish (Quick)',
-    provinces: 40,
+    cols: 24, rows: 16,
     aiCount: 4,
     throneCount: 5,
     targetTurns: '18–28 turns (~30 min)',
-    width: 2600,
-    height: 1750,
   },
   standard: {
     id: 'standard',
     name: 'Standard Realm',
-    provinces: 64,
+    cols: 30, rows: 20,
     aiCount: 6,
     throneCount: 7,
     targetTurns: '25–40 turns (~60 min)',
-    width: 3400,
-    height: 2300,
   },
   grand: {
     id: 'grand',
     name: 'Grand Pantheon',
-    provinces: 92,
+    cols: 36, rows: 24,
     aiCount: 8,
     throneCount: 9,
-    targetTurns: '35–55 turns (Grand Epic)',
-    width: 4200,
-    height: 2850,
+    targetTurns: '30–40 turns (Grand Epic)',
   },
 };
 
@@ -354,9 +392,9 @@ export const BLESS_EFFECTS = [
 
 export const ARMY_STANCES = {
   manual: { id: 'manual', name: 'Manual Command', icon: '⚔', desc: 'Direct movement and conquest orders.' },
-  auto_expand: { id: 'auto_expand', name: 'Auto-Expand', icon: '🏴', desc: 'Automatically marches into adjacent weaker independent or rival provinces.' },
-  guard: { id: 'guard', name: 'Garrison & Guard', icon: '🛡', desc: 'Holds current province and intercepts invaders with +1 Defence.' },
-  auto_search: { id: 'auto_search', name: 'Auto-Site Search', icon: '✦', desc: 'Mages automatically roam safe provinces discovering hidden Magic Sites & gems.' },
+  auto_expand: { id: 'auto_expand', name: 'Auto-Expand', icon: '🏴', desc: 'Automatically marches into weaker independent or rival territories.' },
+  guard: { id: 'guard', name: 'Garrison & Guard', icon: '🛡', desc: 'Holds this tile and intercepts invaders with +1 Defence.' },
+  auto_search: { id: 'auto_search', name: 'Auto-Site Search', icon: '✦', desc: 'Mages automatically roam safe territory discovering hidden Magic Sites & gems.' },
   auto_research: { id: 'auto_research', name: 'Arcane Study', icon: '📜', desc: 'Stays in friendly Spire/Citadel contributing maximum Research/turn.' },
 };
 

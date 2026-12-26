@@ -235,6 +235,17 @@
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>
             </button>
             <span class="cam-sep" aria-hidden="true"></span>
+            <button id="btn-map-rot-left" class="cam-btn" type="button" title="Rotate Map Left (hold for smooth)" aria-label="Rotate Map Left">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+            </button>
+            <button id="btn-map-rot-right" class="cam-btn" type="button" title="Rotate Map Right (hold for smooth)" aria-label="Rotate Map Right">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+            </button>
+            <button id="btn-map-touch-orbit" class="cam-btn cam-btn-text cam-btn-touch" type="button" aria-pressed="false" title="1-finger touch drag rotates &amp; tilts camera">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+              <span>Orbit</span>
+            </button>
+            <span class="cam-sep" aria-hidden="true"></span>
             <button id="btn-zoom-center" class="cam-btn cam-btn-text" type="button" title="Center on Capital [C]">
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4l-2.3 5.3-5.3 2.3 2.3-5.3 5.3-2.3z"/></svg>
               <span>Center</span>
@@ -269,7 +280,7 @@
           </div>
           <div class="inspector-header">
             <div class="inspector-head-text">
-              <h2 id="inspector-title" class="inspector-title">Province</h2>
+              <h2 id="inspector-title" class="inspector-title">Tile</h2>
               <div id="inspector-subtitle" class="inspector-subtitle"></div>
             </div>
           </div>
@@ -335,6 +346,29 @@
       <div id="battle-stage" class="battle-stage">
         <div class="battle-canvas-wrap">
           <canvas id="battle-canvas" class="battle-canvas" aria-label="Tactical Battlefield"></canvas>
+          <div id="battle-camera-pill" class="map-camera-pill battle-camera-pill" role="toolbar" aria-label="Battle Camera">
+            <button id="btn-battle-zoom-in" class="cam-btn" type="button" title="Zoom In" aria-label="Zoom In">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+            </button>
+            <button id="btn-battle-zoom-out" class="cam-btn" type="button" title="Zoom Out" aria-label="Zoom Out">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>
+            </button>
+            <span class="cam-sep" aria-hidden="true"></span>
+            <button id="btn-battle-rot-left" class="cam-btn" type="button" title="Rotate Camera Left (hold for smooth)" aria-label="Rotate Camera Left">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+            </button>
+            <button id="btn-battle-rot-right" class="cam-btn" type="button" title="Rotate Camera Right (hold for smooth)" aria-label="Rotate Camera Right">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
+            </button>
+            <button id="btn-battle-touch-orbit" class="cam-btn cam-btn-text cam-btn-touch" type="button" aria-pressed="false" title="1-finger touch drag orbits &amp; tilts camera">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+              <span>Orbit</span>
+            </button>
+            <span class="cam-sep" aria-hidden="true"></span>
+            <button id="btn-battle-cam-reset" class="cam-btn cam-btn-text" type="button" title="Reset Battle Camera [R]">
+              <span>Reset</span>
+            </button>
+          </div>
           <div id="battle-outcome-overlay" class="battle-outcome-overlay hidden" aria-live="polite"></div>
         </div>
 
@@ -343,7 +377,8 @@
           <div class="battle-sidebar-section">
             <div class="battle-sidebar-head">
               <span>Inspected Unit</span>
-              <span class="dim">Click any combatant</span>
+              <span id="battle-inspected-hint" class="dim">Click any combatant</span>
+              <button id="btn-battle-clear-unit" class="mini-filter mini-filter-clear hidden" type="button" title="Deselect unit and show all battle logs">Clear ×</button>
             </div>
             <div id="battle-inspected-body" class="battle-inspected-body">
               <div class="muted-note">Click a combatant to inspect their health, fatigue and morale.</div>
@@ -358,6 +393,10 @@
                 <button class="mini-filter" data-cat="spell" type="button">Magic</button>
                 <button class="mini-filter" data-cat="morale" type="button">Morale</button>
               </div>
+            </div>
+            <div id="battle-log-unit-bar" class="battle-log-unit-bar hidden">
+              <button id="btn-battle-log-unit-only" class="unit-filter-chip active" type="button" aria-pressed="true" title="Toggle between this character's logs and all battle logs"></button>
+              <button id="btn-battle-log-unit-clear" class="unit-filter-clear" type="button" title="Clear unit selection to view all logs" aria-label="Show all logs">×</button>
             </div>
             <div id="battle-log" class="battle-log-list" role="log" aria-live="off"></div>
           </div>

@@ -1,6 +1,9 @@
 // Thrones of Ash — battlefield relief and the shared WebGL / miniature camera.
 export const RAD = Math.PI / 180;
 export const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+// Horizontal displacement per unit of height under the same high sun as the terrain.
+export const SHADOW_SUN_DX = -.14;
+export const SHADOW_SUN_DZ = .27;
 const mix = (a, b, t) => a + (b - a) * t;
 function smooth(t) {
   t = clamp(t, 0, 1);
@@ -83,9 +86,9 @@ void main() {
   vec3 sky=mix(uFog,uSky,smoothstep(-.02,.095,alt));
   sky+=vec3(.09,.035,.0)*exp(-alt*30.);
   sky=mix(sky,uSky*.68,storm*.62*smoothstep(.0,.052,alt));
-  float moon=length(dir-normalize(vec3(.46,.031,-.888)));
-  sky+=uLight*(.16*exp(-moon*7.)+.56*exp(-moon*42.))*(1.-.62*storm);
-  sky=mix(sky,uLight, (1.-smoothstep(.013,.014,moon))*(1.-.3*storm));
+  float sunDist=length(dir-normalize(vec3(${-SHADOW_SUN_DX},1.,${-SHADOW_SUN_DZ})));
+  sky+=uLight*(.16*exp(-sunDist*7.)+.56*exp(-sunDist*42.))*(1.-.62*storm);
+  sky=mix(sky,uLight, (1.-smoothstep(.013,.014,sunDist))*(1.-.3*storm));
   float peaks=texture(uNoise,bearing*.047).b*.028+texture(uNoise,bearing*.24).r*.012+
               texture(uNoise,bearing*.95).g*.006;
   sky=mix(mix(uFog,uSky,.30),sky,smoothstep(peaks-.017,peaks-.015,dir.y));
@@ -149,11 +152,11 @@ void main() {
   float crack=abs(peat.g-.5+.31*(grit.g-.5)+.081*(fine.r-.5));
   float seam=(1.-smoothstep(.008,.045,crack))*lava;
   soil*=1.-.58*seam;
-  vec3 sun=normalize(vec3(.46,.59,-.888));
+  vec3 sun=normalize(vec3(${-SHADOW_SUN_DX},1.,${-SHADOW_SUN_DZ}));
   vec3 view=normalize(uEye-P);
   float light=max(0.,dot(n,sun));
   float cloud=texture(uNoise,p/12900.).b;
-  vec3 lit=soil*(vec3(.27,.35,.49)*(.65+.55*n.y)+uLight*light*(1.55-.62*cloud));
+  vec3 lit=soil*(vec3(.27,.35,.49)*(.65+.55*n.y)+uLight*light*(.84-.33*cloud));
   lit+=uLight*pow(max(0.,dot(n,normalize(sun+view))),32.)*(.026+.28*pool+.11*snow);
   lit+=vec3(.97,.26,.042)*seam*smoothstep(.44,.8,broad.g);
   lit+=uFog*.12*rim*pow(1.-max(0.,dot(view,n)),2.);

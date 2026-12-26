@@ -5,6 +5,7 @@
 // ============================================================================
 
 import * as GameState from '../engine/gameState.js';
+import { floodGrid } from '../engine/grid.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import {
   MAGIC_PATHS,
@@ -87,6 +88,11 @@ function forecastMuster(state, player, income, citadels) {
     iron: Math.max(0, player.iron + income.iron),
     unique: Math.max(0, (player.uniqueResource?.amount || 0) + income.uniqueIncome),
   };
+  for (const order of state.orders) {
+    if (order.nationId !== player.id) continue;
+    funds.gold -= order.gold || 0;
+    funds.iron -= order.iron || 0;
+  }
   const forecast = new Map();
   for (const fort of citadels) {
     const capacity = Math.round(4 * (1 + (player.scales?.prod || 0) * .15)) + (fort.spire === 'great_spire' ? 1 : 0);
@@ -413,7 +419,7 @@ export class ModalManager {
     );
 
     if (citadels.length === 0) {
-      this.elBody.innerHTML = `<div class="muted-note">You hold no Citadel or Capital Spire. Build an Iron Citadel in an owned province to muster troops.</div>`;
+      this.elBody.innerHTML = `<div class="muted-note">You hold no Citadel or Capital Spire. Build an Iron Citadel on an empty owned tile to muster troops.</div>`;
       return;
     }
 
@@ -422,6 +428,13 @@ export class ModalManager {
     const queue = activeCitadel.recruitQueue || [];
     const full = queue.length >= 6;
     const forecast = forecastMuster(state, player, income, citadels);
+    const rally = activeCitadel.rallyTargetArmyId ? `army:${activeCitadel.rallyTargetArmyId}` :
+      activeCitadel.rallyTargetProvinceId != null ? `tile:${activeCitadel.rallyTargetProvinceId}` : '';
+    const { cost } = floodGrid(state.map, activeCitadel.id, { friendly: player.id });
+    const rallyOption = (value, label) =>
+      `<option value="${escapeHtml(value)}"${value === rally ? ' selected' : ''}>${escapeHtml(label)}</option>`;
+    const hosts = state.armies.filter(a => a.alive && a.nationId === player.id);
+    const connected = provinces.filter(t => t.ownerId === player.id && Number.isFinite(cost[t.id]) && t !== activeCitadel);
 
     // Fortress tabs
     const tabsHtml = `
@@ -540,6 +553,7 @@ export class ModalManager {
       const weaponExtras = [];
       if (weapon.range > 1) weaponExtras.push(`Rng ${weapon.range}`);
       if (weapon.ammo) weaponExtras.push(`${weapon.ammo} ammo`);
+      if (weapon.reload > 1) weaponExtras.push(`Reload ${weapon.reload}r`);
       if (weapon.an) weaponExtras.push('AN');
       else if (weapon.ap) weaponExtras.push('AP');
       const weaponDesc = weapon.name
@@ -726,6 +740,13 @@ export class ModalManager {
       <div class="muster-queue-strip">
         <div class="muster-queue-head">
           <span>Muster Queue · ${escapeHtml(activeCitadel.name)}</span>
+          <label>Rally
+            <select class="iron-select" data-control="rally" title="Troops reinforce this army or tile after battles if a friendly path exists. Commanders stay at the fort.">
+              <option value="">Local garrison</option>
+              <optgroup label="Follow army">${hosts.map(a => rallyOption(`army:${a.id}`, a.name)).join('')}</optgroup>
+              <optgroup label="Friendly tile">${connected.map(t => rallyOption(`tile:${t.id}`, `${t.name} · ${t.col+1},${t.row+1}`)).join('')}</optgroup>
+            </select>
+          </label>
           <span class="dim num">${queue.length} / 6 slots · Paid on End Turn</span>
         </div>
         <div class="muster-slots-row" aria-live="polite">${slotCells.join('')}</div>
@@ -822,6 +843,12 @@ export class ModalManager {
     `;
   }
 
+  _pendingMagicOrders(player, kind) {
+    return this.state.orders.map((o, index) => o.nationId === player.id && o.kind === kind ? `
+      <div class="control-strip"><span>End Turn · ${escapeHtml(o.label)}${o.gems ? ` · ${o.gems} ${escapeHtml(o.path)}` : ''}</span>
+      <button type="button" class="btn btn-sm btn-iron" data-action="cancel-order" data-index="${index}">Cancel</button></div>` : '').join('');
+  }
+
   _renderRitualsTab(player) {
     const state = this.state;
     const mageArmies = state.armies.filter(
@@ -840,7 +867,7 @@ export class ModalManager {
     this.selectedCasterArmyId = caster.id;
 
     const allProvs = state.map?.provinces || [];
-    const targetProv = allProvs.find((p) => p.id === this.selectedTargetProvId) || allProvs[caster.provinceId] || allProvs[0];
+    const targetProv = allProvs.find((p) => p.passable && p.id === this.selectedTargetProvId) || allProvs[caster.provinceId];
     this.selectedTargetProvId = targetProv?.id ?? 0;
     const hasFriendlyLand = [targetProv.id, ...targetProv.neighbors].some(id => allProvs[id]?.ownerId === player.id);
 
@@ -878,17 +905,18 @@ export class ModalManager {
         const ours = targetProv.ownerId === player.id;
         let reason = '';
         if (!eligible.length) reason = `Needs ${meta.name} ${sp.pathLevel}`;
-        else if (eligible.every(cmd => cmd.actedThisTurn)) reason = 'Already cast this turn';
+        else if (eligible.every(cmd => cmd.actedThisTurn || state.orders.some(o =>
+          o.kind === 'ritual' && o.army === caster.id && o.slot === caster.subCommanders.indexOf(cmd)))) reason = 'Ritual ordered';
         else if (stock < cost) reason = `Needs ${cost} ${meta.name} gem${cost === 1 ? '' : 's'}`;
-        else if (sp.effect === 'ritual_summon' && !ours) reason = 'Choose your own province';
+        else if (sp.effect === 'ritual_summon' && !ours) reason = 'Choose your own tile';
         else if (sp.effect === 'site_search_ritual' && !hasFriendlyLand) reason = 'Choose a target near your lands';
-        else if (['astral_strike', 'ritual_damage'].includes(sp.effect) && ours) reason = 'Choose a hostile province';
-        else if (sp.effect === 'teleport' && targetProv.id === caster.provinceId) reason = 'Choose another province';
+        else if (['astral_strike', 'ritual_damage'].includes(sp.effect) && ours) reason = 'Choose a hostile tile';
+        else if (sp.effect === 'teleport' && targetProv.id === caster.provinceId) reason = 'Choose another tile';
         const canCast = !reason;
-        const action = sp.effect === 'teleport' && !ours ? 'Attack now' : 'Cast';
+        const action = sp.effect === 'teleport' && !ours ? 'Plan attack' : 'Plan ritual';
         const btnLabel = reason || `${action} · ${cost} ${meta.name} gem${cost === 1 ? '' : 's'}`;
         const desc = sp.effect === 'site_search_ritual'
-          ? 'Reveal hidden magic sites in your provinces at and around the target.'
+          ? 'Reveal hidden magic sites in your territory at and around the target.'
           : (sp.desc || '').replace(/^(Strategic Ritual|Global Enchantment):\s*/, '');
 
         return `
@@ -899,7 +927,7 @@ export class ModalManager {
             </div>
             <div class="ledger-card-desc">${escapeHtml(desc)}</div>
             <div class="ledger-card-foot">
-              <span class="dim">${sp.kind === 'global' ? 'All provinces' : escapeHtml(targetProv.name)}</span>
+              <span class="dim">${sp.kind === 'global' ? 'All territories' : escapeHtml(targetProv.name)}</span>
               <button
                 class="btn btn-sm ${canCast ? 'btn-bronze' : 'btn-iron'}"
                 data-action="cast-ritual"
@@ -915,6 +943,7 @@ export class ModalManager {
 
     this.elBody.innerHTML = `
       ${globalsHtml}
+      ${this._pendingMagicOrders(player, 'ritual')}
       <div class="control-strip">
         <label>
           <span class="dim">Caster:</span>
@@ -932,10 +961,10 @@ export class ModalManager {
         <label>
           <span class="dim">Target:</span>
           <select class="iron-select" data-control="ritual-target">
-            ${allProvs
+            ${allProvs.filter(p => p.passable)
               .map((p) => {
                 const tag = p.ownerId === player.id ? 'Ours' : p.ownerId ? state.nations[p.ownerId]?.name : 'Independent';
-                return `<option value="${p.id}"${p.id === targetProv?.id ? ' selected' : ''}>${escapeHtml(p.name)} (${escapeHtml(tag)})</option>`;
+                return `<option value="${p.id}"${p.id === targetProv?.id ? ' selected' : ''}>${escapeHtml(p.name)} · ${p.col+1},${p.row+1} (${escapeHtml(tag)})</option>`;
               })
               .join('')}
           </select>
@@ -954,7 +983,8 @@ export class ModalManager {
     const eqArmy = myArmies.find((a) => a.id === this.selectedEquipArmyId) || myArmies[0] || null;
     this.selectedEquipArmyId = eqArmy?.id || null;
 
-    const vault = player.artifactVault || [];
+    const gear = GameState.plannedGear(state, player.id);
+    const vault = gear?.vault ?? player.artifactVault;
     const constLv = player.research?.levels?.construction || 0;
 
     const formatArtifactSpecs = (art) => {
@@ -991,7 +1021,7 @@ export class ModalManager {
     };
 
     // Commander 7-Slot Dominions 6 Equipment & Vault Strip
-    const eqItems = eqArmy ? normalizeEquipmentItems(eqArmy.items) : null;
+    const eqItems = eqArmy ? normalizeEquipmentItems(gear?.items[eqArmy.id] ?? eqArmy.items) : null;
     const eqOffhandLocked = eqItems ? isOffhandLockedByTwoHand(eqItems) : false;
     const equipSection = eqArmy
       ? `
@@ -1098,6 +1128,8 @@ export class ModalManager {
 
     this.elBody.innerHTML = `
       ${equipSection}
+      ${this._pendingMagicOrders(player, 'gear')}
+      ${this._pendingMagicOrders(player, 'forge')}
       <div class="control-strip">
         <span class="insp-section-title">Construction level ${constLv}</span>
         <div class="filter-pills">
@@ -1217,7 +1249,7 @@ export class ModalManager {
         <h3 class="section-heading">Realm standings</h3>
         <table class="iron-table">
           <thead>
-            <tr><th>Realm</th><th>Throne Pts</th><th>Provinces</th><th>Armies</th><th>Status</th></tr>
+            <tr><th>Realm</th><th>Throne Pts</th><th>Tiles</th><th>Armies</th><th>Status</th></tr>
           </thead>
           <tbody>${nationRows}</tbody>
         </table>
@@ -1226,7 +1258,7 @@ export class ModalManager {
         <h3 class="section-heading">Ascension Thrones</h3>
         <table class="iron-table">
           <thead>
-            <tr><th>Throne</th><th>Province</th><th>Throne Pts</th><th>Control</th><th></th></tr>
+            <tr><th>Throne</th><th>Tile</th><th>Throne Pts</th><th>Control</th><th></th></tr>
           </thead>
           <tbody>${throneRows || '<tr><td colspan="5" class="dim">No Ascension Thrones on this map.</td></tr>'}</tbody>
         </table>
@@ -1242,7 +1274,7 @@ export class ModalManager {
       .sort((a, b) => b.turn - a.turn || Number(fought(b)) - Number(fought(a)));
 
     if (battles.length === 0) {
-      this.elBody.innerHTML = `<div class="muted-note">No battles have been fought yet. March an army into an adjacent province and end the turn.</div>`;
+      this.elBody.innerHTML = `<div class="muted-note">No battles yet. Order a march to a defended tile and end the turn.</div>`;
       return;
     }
 
@@ -1411,7 +1443,7 @@ export class ModalManager {
         <p class="outcome-sub">${escapeHtml(reason || (won ? 'The shattered pantheon kneels before your Dominion.' : 'A rival god has claimed supreme dominion over the realm.'))}</p>
         <div class="victory-stats-grid">
           <div class="outcome-stat-box"><div class="outcome-stat-label">Turns</div><div class="outcome-stat-val num">${state?.turn || 1}</div></div>
-          <div class="outcome-stat-box"><div class="outcome-stat-label">Provinces</div><div class="outcome-stat-val num">${provCount}</div></div>
+          <div class="outcome-stat-box"><div class="outcome-stat-label">Tiles</div><div class="outcome-stat-val num">${provCount}</div></div>
           <div class="outcome-stat-box"><div class="outcome-stat-label">Throne Pts</div><div class="outcome-stat-val num">${thronePts}</div></div>
           <div class="outcome-stat-box"><div class="outcome-stat-label">Battles Won</div><div class="outcome-stat-val num">${stats.battlesWon ?? wins}</div></div>
           <div class="outcome-stat-box"><div class="outcome-stat-label">Battles Fought</div><div class="outcome-stat-val num">${stats.battlesFought ?? fought}</div></div>
@@ -1436,13 +1468,13 @@ export class ModalManager {
         <div class="ledger-card">
           <div class="ledger-card-title">1. Choose a destination</div>
           <div class="ledger-card-desc">
-            Your first army starts selected. Click a glowing neighbor to march, or <strong>Shift-click</strong> to inspect its defenders first. Right-click a distant province for a longer route.
+            Click any land tile to plan a march. <strong>Shift-click</strong> to inspect first. Roads and open ground cost 1 MP, rough ground 2. Gold or red tracks end at this turn’s stop; dashes continue next turn. Armies claim empty tiles as they move and stop for battle. All orders resolve on <strong>End Turn</strong>.
           </div>
         </div>
         <div class="ledger-card">
           <div class="ledger-card-title">2. Raise reinforcements</div>
           <div class="ledger-card-desc">
-            <strong>Recruit [R]</strong> queues troops at your capital or citadels. Order a squad with one click. Recruits arrive after battles, so they won’t join an army that marches away this turn.
+            <strong>Muster [R]</strong> queues troops at your capital or citadels. Set a rally point to reinforce a host or friendly tile after battles. If the route is cut, troops stay at the fort.
           </div>
         </div>
         <div class="ledger-card">
@@ -1472,6 +1504,9 @@ export class ModalManager {
     const action = btn.dataset.action;
 
     switch (action) {
+      case 'cancel-order':
+        this.callbacks.onCancelOrder?.(Number(btn.dataset.index));
+        break;
       case 'pick-citadel':
         this.selectedCitadelId = Number(btn.dataset.provId);
         sound.playClick();
@@ -1623,6 +1658,10 @@ export class ModalManager {
     if (ctrl === 'ritual-caster') this.selectedCasterArmyId = sel.value;
     else if (ctrl === 'ritual-target') this.selectedTargetProvId = Number(sel.value);
     else if (ctrl === 'equip-army') this.selectedEquipArmyId = sel.value;
+    else if (ctrl === 'rally') {
+      const [kind, id] = sel.value.split(':');
+      this.callbacks.onSetRally?.(this.selectedCitadelId, kind === 'tile' ? Number(id) : null, kind === 'army' ? id : null);
+    }
     else return;
     this.render();
     this.elBody.querySelector(`select[data-control="${ctrl}"]`)?.focus({ preventScroll: true });

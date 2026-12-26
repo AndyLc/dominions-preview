@@ -14,6 +14,7 @@ import {
   MAX_RESEARCH_TIER,
   TERRAIN_TYPES,
   SPIRE_TYPES,
+  POI_TYPES,
 } from '../data/constants.js';
 import { getUnitDef } from '../data/units.js';
 import {
@@ -81,6 +82,14 @@ export function getTroopMergeOptions(state, selected) {
       (a.targetProvinceId == null && selected.targetProvinceId != null));
   }).map(a => a.id);
   return { preferredArmyId: selected.id, excludeArmyIds };
+}
+
+function tileDetails(tile) {
+  const def = POI_TYPES[tile.poi];
+  const details = [`Tile ${tile.col + 1}, ${tile.row + 1}`, `${tile.road ? 'Road · ' : ''}${tile.moveCost} MP`];
+  if (def?.researchBonus) details.push(`+${def.researchBonus} research`);
+  if (def?.population) details.push(`${tile.population.toLocaleString()} people`);
+  return `<div class="muted-note">${details.join(' · ')}${def ? `<br>${escapeHtml(tile.looted ? 'Treasury plundered.' : def.desc)}` : ''}</div>`;
 }
 
 function canRecruitInProvince(prov) {
@@ -256,6 +265,9 @@ export class CampaignHUD {
     const armyId = btn.dataset.armyId || this.selectedArmyId;
 
     switch (action) {
+      case 'cancel-order':
+        this.callbacks.onCancelOrder?.(Number(btn.dataset.index));
+        break;
       case 'select-army':
         this.callbacks.onSelectArmy?.(armyId, provId);
         break;
@@ -594,7 +606,7 @@ export class CampaignHUD {
       } else if (army?.stance === 'search_here') {
         this.elTickerFeed.textContent = 'Search ordered. A march order will cancel this search.';
       } else if (army && state.turn === 1) {
-        this.elTickerFeed.textContent = 'Shift-click to inspect a province first. Right-click a distant province to plan a route.';
+        this.elTickerFeed.textContent = 'Planning · Click any land tile to plot a march. Shift-click to inspect.';
       } else if (state.turn === 1 || !latest) {
         this.elTickerFeed.textContent = state.sandbox ? 'Sandbox · Play without a victory limit.' :
           `Hold ${state.requiredThronePts} throne points for two turns to win. Open Realm to find the thrones.`;
@@ -655,7 +667,7 @@ export class CampaignHUD {
         this.elInspectorModeTabs.classList.remove('hidden');
         this.elInspectorModeTabs.innerHTML = `
           <button class="mode-tab-btn${isPlayerArmy ? ' active' : ''}" data-mode="army" aria-pressed="${isPlayerArmy}" type="button">Army</button>
-          <button class="mode-tab-btn${!isPlayerArmy ? ' active' : ''}" data-mode="province" aria-pressed="${!isPlayerArmy}" type="button">Province</button>
+          <button class="mode-tab-btn${!isPlayerArmy ? ' active' : ''}" data-mode="province" aria-pressed="${!isPlayerArmy}" type="button">Tile</button>
         `;
       } else {
         this.elInspectorModeTabs.classList.add('hidden');
@@ -674,25 +686,23 @@ export class CampaignHUD {
     }
   }
 
-  _setInspectorHero({ imgSrc, alt = '', tint = '#bfa570', tag = '', isSpire = false } = {}) {
+  _setInspectorHero({ imgSrc, alt = '', tint = '#bfa570', tag = '', isSpire = false, symbol = 'compass' } = {}) {
     if (!this.elInspectorHero || !this.elInspectorHeroArt) return;
     this.elInspectorHero.style.setProperty('--hero-tint', tint || '#bfa570');
     this.elInspectorHeroArt.innerHTML = `
-      <img class="inspector-hero-img${isSpire ? ' is-spire' : ''}" src="${imgSrc}" alt="${escapeHtml(alt)}" />
+      ${imgSrc ? `<img class="inspector-hero-img${isSpire ? ' is-spire' : ''}" src="${imgSrc}" alt="${escapeHtml(alt)}" />` : icon(symbol, 48)}
       ${tag ? `<span class="inspector-hero-tag">${escapeHtml(tag)}</span>` : ''}
     `;
   }
 
-  _findAdjacentPlayerArmyForProvince(targetProvId) {
+  _findPlayerArmyForTile(targetProvId) {
     const state = this.state;
     const playerId = state.playerNationId;
     const provinces = state.map?.provinces || [];
     const targetProv = provinces.find((p) => p.id === targetProvId);
     if (!targetProv) return null;
-    const neighbors = new Set(targetProv.neighbors || []);
-
     const candidates = state.armies.filter(
-      (a) => a.nationId === playerId && a.alive !== false && neighbors.has(a.provinceId)
+      (a) => a.nationId === playerId && a.alive !== false
     );
     if (candidates.length === 0) return null;
     const selected = candidates.find(a => a.id === this.lastArmyId);
@@ -710,23 +720,23 @@ export class CampaignHUD {
     const state = this.state;
     const playerId = state.playerNationId;
     const terrain = TERRAIN_TYPES[prov.terrain] || { name: prov.terrain || 'Plains' };
-    const spire = prov.spire ? SPIRE_TYPES[prov.spire] : null;
+    const spire = POI_TYPES[prov.poi];
     const owner = prov.ownerId ? state.nations[prov.ownerId] : null;
     const ownerBadge = owner
       ? `<span class="badge badge-crimson">${escapeHtml(owner.name)}</span>`
       : `<span class="badge">Independent</span>`;
     const ownerFac = owner ? FACTIONS_BY_ID[owner.factionId] || {} : null;
-    const spireArt = getSpireArtDataURL(
-      prov.spire || (prov.terrain === 'mountain' || prov.terrain === 'volcano' ? 'mountain_keep' : 'village'),
-      ownerFac?.color || '#6a6357',
-      ownerFac?.secondaryColor || '#bfa570'
-    );
+    const indie = GameState.getProvinceIndieInfo(prov);
+    const spireArt = prov.poi
+      ? getSpireArtDataURL(prov.poi, ownerFac?.color || null, ownerFac?.secondaryColor || '#bfa570')
+      : indie.hasIndies ? getUnitArtDataURL(indie.leadArchetype, '#5d5449', '#bfa570') : null;
     this._setInspectorHero({
       imgSrc: spireArt,
       alt: prov.name,
       tint: ownerFac?.color || (spire?.isThrone ? '#bfa570' : '#555d62'),
       tag: spire ? (spire.isThrone ? `${spire.name} · +${spire.ascensionPoints} pts` : spire.name) : terrain.name,
-      isSpire: true,
+      isSpire: Boolean(spire),
+      symbol: owner ? 'flag' : 'compass',
     });
 
     if (this.elInspectorTitle) this.elInspectorTitle.textContent = prov.name;
@@ -736,12 +746,12 @@ export class CampaignHUD {
 
     // 4-Column Hairline Stat Strip + Magic Sites
     const discoveredSites = (prov.sites || []).filter(
-      (s) => Array.isArray(s.discoveredBy) && s.discoveredBy.includes(playerId)
+      (s) => s.landmark || s.discoveredBy?.includes(playerId)
     );
     const goldBase = Math.round(prov.goldIncome ?? terrain.goldBase ?? 0);
     const ironBase = Math.round(prov.ironIncome ?? terrain.ironBase ?? 0);
     const defCount = !owner
-      ? GameState.getProvinceIndieInfo(prov).totalCount
+      ? indie.totalCount
       : state.armies
           .filter((a) => a.provinceId === prov.id && a.alive !== false && a.nationId === owner.id)
           .reduce((s, a) => s + GameState.getArmyTotalCount(a), 0);
@@ -766,7 +776,7 @@ export class CampaignHUD {
     `;
 
     // Defenders (Indie Garrison OR Rival Armies)
-    const adjArmy = this._findAdjacentPlayerArmyForProvince(prov.id);
+    const adjArmy = this._findPlayerArmyForTile(prov.id);
     const playerNation = state.nations[playerId];
     const defPower = GameState.getProvinceDefensePower(state, prov.id, playerId);
 
@@ -778,7 +788,6 @@ export class CampaignHUD {
 
     let defendersHtml = '';
     if (!owner) {
-      const indie = GameState.getProvinceIndieInfo(prov);
       const badge = indieThreat(indie);
 
       const listRows =
@@ -875,13 +884,13 @@ export class CampaignHUD {
             type="button"
           >
             ${icon(ordered ? 'close' : 'swords', 16)}
-            <span>${ordered ? 'Cancel March' : 'March &amp; Attack Here'}</span>
+            <span>${ordered ? 'Cancel March' : defPower ? 'Plan Attack' : 'Plan March'}</span>
           </button>
         </div>
       `
-      : '<div class="muted-note">No army in reach — right-click with an army selected to plan a multi-turn route.</div>';
+      : '<div class="muted-note">Recruit an army to plan a route.</div>';
 
-    this.elInspectorBody.innerHTML = `${yieldsHtml}${defendersHtml}${actionHtml}`;
+    this.elInspectorBody.innerHTML = `${yieldsHtml}${tileDetails(prov)}${defendersHtml}${actionHtml}`;
   }
 
   _renderOwnedProvinceInspector(prov) {
@@ -890,16 +899,17 @@ export class CampaignHUD {
     const player = state.nations[playerId];
     const faction = FACTIONS_BY_ID[player.factionId] || {};
     const terrain = TERRAIN_TYPES[prov.terrain] || { name: prov.terrain || 'Plains' };
-    const spire = prov.spire ? SPIRE_TYPES[prov.spire] : null;
+    const spire = POI_TYPES[prov.poi];
 
-    const spireArt = getSpireArtDataURL(
-      prov.spire || 'village',
+    const spireArt = prov.poi && getSpireArtDataURL(
+      prov.poi,
       faction.color || '#4c6b8a',
       faction.secondaryColor || '#cfb57f'
     );
     this._setInspectorHero({
       imgSrc: spireArt,
       alt: prov.name,
+      symbol: 'flag',
       tint: faction.color || '#bfa570',
       tag: spire ? (spire.isThrone ? `${spire.name} · +${spire.ascensionPoints} pts` : spire.name) : terrain.name,
       isSpire: true,
@@ -909,7 +919,7 @@ export class CampaignHUD {
     if (this.elInspectorSubtitle) {
       this.elInspectorSubtitle.innerHTML = `
         <span>${escapeHtml(terrain.name)}</span>
-        ${spire ? `<span class="badge badge-bronze">${escapeHtml(spire.name)}</span>` : '<span class="badge">Your Province</span>'}
+        ${spire ? `<span class="badge badge-bronze">${escapeHtml(spire.name)}</span>` : '<span class="badge">Your territory</span>'}
       `;
     }
 
@@ -1012,7 +1022,7 @@ export class CampaignHUD {
           <span>Muster Troops${qLen > 0 ? ` (${qLen})` : ''}</span>
         </button>
       `);
-    } else if (!prov.spire) {
+    } else if (!prov.poi) {
       const cost = GameState.getCitadelCost(state, playerId);
       const canAfford = player.gold >= cost.gold && player.iron >= cost.iron;
       buttons.push(`
@@ -1045,8 +1055,10 @@ export class CampaignHUD {
       `);
     }
 
+    const pending = state.orders.findIndex(o => o.tile === prov.id && (o.kind === 'claim' || o.kind === 'build'));
+    if (pending !== -1) buttons.splice(0, buttons.length, `<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${pending}">Cancel ${state.orders[pending].kind === 'claim' ? 'Claim' : 'Construction'}</button>`);
     const actionsHtml = buttons.length > 0 ? `<div class="insp-actions">${buttons.join('')}</div>` : '';
-    this.elInspectorBody.innerHTML = `${yieldsHtml}${stationedHtml}${actionsHtml}`;
+    this.elInspectorBody.innerHTML = `${yieldsHtml}${tileDetails(prov)}${stationedHtml}${actionsHtml}`;
   }
 
   _renderArmyInspector(army, prov) {
@@ -1112,27 +1124,27 @@ export class CampaignHUD {
         ? army.movePath[army.movePath.length - 1]
         : army.targetProvinceId;
     const finalProv = finalDestId != null ? provinces.find((p) => p.id === finalDestId) : targetProv;
-    const hops = Array.isArray(army.movePath) && army.movePath.length > 1 ? army.movePath.length : 1;
+    const stop = provinces[army.plannedTurnPath?.at(-1)];
 
     const isSearching = army.stance === 'search_here';
     const marchCueHtml = isSearching
       ? `
         <div class="march-cue active search-cue">
-          <span role="status">Searching this province on End Turn</span>
+          <span role="status">Searching this tile on End Turn</span>
           <button class="btn btn-xs btn-line" data-action="toggle-site-search" data-army-id="${escapeHtml(army.id)}" type="button">Cancel</button>
         </div>
       `
       : targetProv
       ? `
         <div class="march-cue active">
-          <span>Marching &rarr; <button class="inspect-order" data-action="inspect-target" data-prov-id="${finalProv.id}" type="button" title="Inspect destination">${escapeHtml(finalProv.name)}</button>${hops > 1 ? ` · ${hops} turns` : ''}</span>
+          <span>${army.movePoints} MP · Plan &rarr; <button class="inspect-order" data-action="inspect-target" data-prov-id="${finalProv.id}" type="button" title="Inspect destination">${escapeHtml(finalProv.name)}</button>${stop && stop !== finalProv ? `<br>Turn end: ${escapeHtml(stop.name)}` : ' · End Turn'}</span>
           <button class="btn btn-xs btn-line" data-action="cancel-move" data-army-id="${escapeHtml(army.id)}" type="button">Cancel</button>
         </div>
       `
       : `
         <div class="march-cue">
           ${icon('arrowRight', 15)}
-          <span>Click a highlighted province to march · right-click to route.</span>
+          <span>${army.movePoints} MP · Click a tile to plan. March on End Turn.</span>
         </div>
       `;
 
@@ -1210,7 +1222,11 @@ export class CampaignHUD {
     );
 
     const ctxBtns = [];
-    if (canClaimHere) {
+    const pendingClaim = state.orders.findIndex(o => o.kind === 'claim' && o.tile === prov.id);
+    const pendingTroops = state.orders.findIndex(o => o.participants?.includes(army.id));
+    if (pendingClaim !== -1) {
+      ctxBtns.push(`<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${pendingClaim}">Cancel Claim</button>`);
+    } else if (canClaimHere) {
       ctxBtns.push(`
         <button class="btn btn-crimson btn-sm" data-action="claim-throne" data-prov-id="${prov.id}" data-army-id="${escapeHtml(army.id)}" type="button">
           ${icon('crown', 13)} <span>Claim Throne</span>
@@ -1224,7 +1240,10 @@ export class CampaignHUD {
         </button>
       `);
     }
-    if (canMerge) {
+    if (pendingTroops !== -1) {
+      const label = state.orders[pendingTroops].kind === 'split' ? 'Split' : 'Merge';
+      ctxBtns.push(`<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${pendingTroops}">Cancel ${label} · End Turn</button>`);
+    } else if (canMerge) {
       ctxBtns.push(`
         <button class="btn btn-iron btn-sm" data-action="merge-armies" data-prov-id="${prov.id}" type="button"
           title="Combine non-researching combat squads here; keeps solo researching mages free">
@@ -1232,10 +1251,10 @@ export class CampaignHUD {
         </button>
       `);
     }
-    if (canSplit) {
+    if (canSplit && pendingTroops === -1) {
       ctxBtns.push(`
         <button class="btn btn-iron btn-sm" data-action="split-army" data-army-id="${escapeHtml(army.id)}" type="button"
-          title="Detach half the troops under a new Field Captain for 50 gold" ${player.gold < 50 ? 'disabled' : ''}>
+          title="Detach half the troops here on End Turn, before marching, for 50 gold" ${player.gold < 50 ? 'disabled' : ''}>
           <span>Split</span> <span class="num">${icon('coin', 12)} 50</span>
         </button>
       `);
@@ -1243,17 +1262,21 @@ export class CampaignHUD {
     if (provUnsearched && !isSearching) {
       ctxBtns.push(`
         <button class="btn btn-iron btn-sm" data-action="toggle-site-search" data-army-id="${escapeHtml(army.id)}" type="button"
-          title="Search only this province on End Turn${targetProv ? '; replaces the current march order' : ''}">
+          title="Search only this tile on End Turn${targetProv ? '; replaces the current march order' : ''}">
           ${icon('eye', 13)} <span>Search Site Here</span>
         </button>
       `);
     }
 
+    const gear = GameState.plannedGear(state, playerId);
+    if (gear?.items[army.id]) {
+      ctxBtns.push(`<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${state.orders.indexOf(gear)}">Cancel all gear changes</button>`);
+    }
     const ctxHtml = ctxBtns.length > 0 ? `<div class="insp-actions">${ctxBtns.join('')}</div>` : '';
 
     // Collapsible "Unit Stats & Gear" Drawer (closed by default!)
     const expanded = this.gearOpen;
-    const items = normalizeEquipmentItems(army.items);
+    const items = normalizeEquipmentItems(gear?.items[army.id] ?? army.items);
     const offhandLocked = isOffhandLockedByTwoHand(items);
     const statLabels = { prot: 'Armor', mr: 'Magic resist', morale: 'Morale', att: 'Attack', def: 'Defense', str: 'Strength', enc: 'Encumbrance' };
     const equippedArts = Object.values(items).map((id) => ARTIFACTS_BY_ID[id]).filter(Boolean);
