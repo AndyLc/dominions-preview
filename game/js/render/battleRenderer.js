@@ -695,7 +695,8 @@ export class BattleRenderer {
   _pickUnitAtScreen(x, y) {
     for (let i = this._lastDrawList.length - 1; i >= 0; i--) {
       const item = this._lastDrawList[i];
-      if (Math.abs(x - item.footX) <= Math.max(7, item.drawW * .29) &&
+      const bodyW = item.bodyW || item.drawW;
+      if (Math.abs(x - item.footX) <= Math.max(7, bodyW * .29) &&
           y >= item.footY - item.drawH * SPRITE_BASELINE && y <= item.footY + 4) return item;
     }
     return null;
@@ -809,7 +810,7 @@ export class BattleRenderer {
     this._sources = new Map();
     const marching = this.tileSize && t < 1 ? new Map() : null;
     const stride = (this.replay.tilesW || Math.ceil((this.bounds.maxX - this.bounds.minX) / (this.tileSize || TILE_SIZE))) + 2;
-    const WALK_CYCLE = ['walk_0', 'walk_1', 'walk_2', 'walk_1'];
+    const WALK_CYCLE = ['walk_0', 'walk_1'];
     for (const u of frames[this.roundIdx].units || []) {
       const pu = prev.get(u.id), escaping = hasFled(u);
       if (escaping && (!pu || hasFled(pu) || t >= 1)) continue;
@@ -869,7 +870,7 @@ export class BattleRenderer {
 
       const phase = u.animSeed || 0;
       const isFlying = Boolean(u.flying || u.role === 'flyer' || def?.traits?.includes('flying'));
-      const strideSpeed = u.role === 'cavalry' ? 7.4 : isFlying ? 5.8 : u.role === 'siege' ? 3.0 : 5.6;
+      const strideSpeed = u.role === 'cavalry' ? 4.4 : isFlying ? 3.8 : u.role === 'siege' ? 2.2 : 3.4;
       const stagger = ((Math.abs(phase) * 0.6180339) % 1) * 0.14;
       let pose = 'idle', lift = 0, visibility = 1, breathe = 1;
       if (fallen) {
@@ -877,61 +878,66 @@ export class BattleRenderer {
         visibility = .72;
       } else if (escaping) {
         const sp = phase * 3.1 + this._animTime * (strideSpeed * 1.25);
-        pose = WALK_CYCLE[Math.floor(sp) & 3];
-        lift = .24 * Math.abs(Math.sin(sp * Math.PI * 0.5));
+        pose = WALK_CYCLE[Math.floor(sp) & 1];
+        lift = .08 * Math.abs(Math.sin(sp * Math.PI));
         const exit = clamp((t - .45) / .55, 0, 1);
         x += hx * exit * 14;
         z += hz * exit * 14;
         visibility = 1 - exit * exit;
-      } else if (died || (pu && u.hp < pu.hp && t > .30 && t < .72)) {
+      } else if (died) {
         pose = 'hit';
-        const kb = Math.sin(Math.PI * (died ? t / .52 : (t - .30) / .42)) * Math.min(1.14, height * .11);
+        const kb = Math.sin(Math.PI * clamp(t / .52, 0, 1)) * Math.min(1.14, height * .11);
         x -= hx * kb;
         z -= hz * kb;
-      } else if (u.action === 'attack' && t >= stagger && t < stagger + .78) {
-        const at = clamp((t - stagger) / .78, 0, 1);
-        if (at < .28) {
-          pose = 'attack_0';
-          const pull = Math.sin((at / .28) * Math.PI) * height * .05;
-          x -= hx * pull;
-          z -= hz * pull;
-        } else if (at < .62) {
-          pose = 'attack_1';
-          const lunge = Math.sin(((at - .28) / .34) * Math.PI);
-          const dist = height * (u.role === 'cavalry' ? .21 : .14) * lunge;
+      } else if (u.action === 'attack' && t >= stagger && t < stagger + .72) {
+        const at = clamp((t - stagger) / .72, 0, 1);
+        if (at < .12) {
+          pose = 'idle';
+        } else if (at < .86) {
+          pose = 'attack';
+          const step = Math.sin(((at - .12) / .74) * Math.PI);
+          const dist = height * (u.role === 'cavalry' ? .14 : .09) * step;
           x += hx * dist;
           z += hz * dist;
-          lift = .38 * lunge;
         } else {
-          pose = 'attack_2';
-          const settle = 1 - (at - .62) / .38;
-          const dist = height * .05 * settle;
-          x += hx * dist;
-          z += hz * dist;
+          pose = 'idle';
         }
-      } else if (u.action === 'cast' && t >= stagger * .5 && t < stagger * .5 + .84) {
-        const ct = clamp((t - stagger * .5) / .84, 0, 1);
-        if (ct < .46) {
+      } else if (u.action === 'cast' && t >= stagger * .5 && t < stagger * .5 + .80) {
+        const ct = clamp((t - stagger * .5) / .80, 0, 1);
+        if (ct < .24) {
           pose = 'cast_0';
-          lift = .32 * (ct / .46);
+          lift = .20 * (ct / .24);
         } else {
-          pose = 'cast_1';
-          lift = .48 * Math.sin(((ct - .46) / .54) * Math.PI);
+          pose = 'cast';
+          lift = .30 * Math.sin(((ct - .24) / .76) * Math.PI);
         }
       } else if ((u.action === 'ranged' || u.action === 'shoot') && t >= stagger * .6 && t < stagger * .6 + .68) {
         const st = clamp((t - stagger * .6) / .68, 0, 1);
-        if (st < .42) {
-          pose = 'shoot_0';
-        } else {
-          pose = 'shoot_1';
-          const recoil = .52 * Math.sin(((st - .42) / .58) * Math.PI);
+        if (st < .14) {
+          pose = 'idle';
+        } else if (st < .86) {
+          pose = 'shoot';
+          const recoil = .32 * Math.sin(((st - .14) / .72) * Math.PI);
           x -= hx * recoil;
           z -= hz * recoil;
+        } else {
+          pose = 'idle';
         }
+      } else if (pu && u.hp < pu.hp && (
+        (u.action === 'attack' || u.action === 'ranged' || u.action === 'shoot' || u.action === 'cast')
+          ? (t >= .76 && t < .92)
+          : (t > .38 && t < .62)
+      )) {
+        pose = 'hit';
+        const isAtk = (u.action === 'attack' || u.action === 'ranged' || u.action === 'shoot' || u.action === 'cast');
+        const ht = isAtk ? (t - .76) / .16 : (t - .38) / .24;
+        const kb = Math.sin(Math.PI * clamp(ht, 0, 1)) * Math.min(0.95, height * .09);
+        x -= hx * kb;
+        z -= hz * kb;
       } else if ((nextWalking || t < .92) && (u.action === 'walk' || movedThisRound)) {
         const sp = phase * 3.1 + this._animTime * strideSpeed;
-        pose = WALK_CYCLE[Math.floor(sp) & 3];
-        lift = (u.role === 'siege' ? .08 : .24) * Math.abs(Math.sin(sp * Math.PI * 0.5));
+        pose = WALK_CYCLE[Math.floor(sp) & 1];
+        lift = (u.role === 'siege' ? .04 : .08) * Math.abs(Math.sin(sp * Math.PI));
       } else {
         breathe = 1 + .013 * Math.sin(this._animTime * 2.2 + phase);
       }
@@ -958,9 +964,10 @@ export class BattleRenderer {
       const secondary = faction?.secondaryColor || '#d4aa58';
       const sprite = getUnitSprite(u.spriteArchetype, primary, secondary, pose, size, facing < 0);
       const drawW = drawH * sprite.width / sprite.height;
+      const bodyW = sprite.baseWidth ? drawH * sprite.baseWidth / sprite.height : drawW;
       const haze = clamp((p.depth - distance * .83) / (210 * landscape), 0, 1);
       scene.push({
-        unit: u, x, y, z, height, facing, pose, sprite, primary, secondary, size, fallen, drawW, drawH, breathe,
+        unit: u, x, y, z, height, facing, pose, sprite, primary, secondary, size, fallen, drawW, bodyW, drawH, breathe,
         scale: p.scale, footX: p.sx, footY: p.sy, depth: p.depth,
         visibility: visibility * (1 - haze * .34) * clamp((p.depth - 2) / 7, 0, 1),
       });
@@ -1084,11 +1091,12 @@ export class BattleRenderer {
     const hp = Math.max(1, u.maxHp || 1), health = clamp((u.hp ?? hp) / hp, 0, 1);
     if (health >= .995 && !leader && !u.routing && !u.routed &&
         u.id !== this.hoveredUnitId && u.id !== this.selectedUnitId) return;
-    const barW = Math.round(clamp(w * (u.isPretender ? .56 : .46), leader ? 15 : 9, 48));
+    const bodyW = item.bodyW || w;
+    const barW = Math.round(clamp(bodyW * (u.isPretender ? .56 : .46), leader ? 15 : 9, 48));
     const barH = leader ? 3 : 2, bx = Math.round(x - barW / 2), by = Math.round(top - 4);
     const routing = u.routing || u.routed;
     if (leader || routing) {
-      const s = clamp(h / 42, .58, 1.5), pole = x - item.facing * Math.max(w * .28, barW * .5 + 3);
+      const s = clamp(h / 42, .58, 1.5), pole = x - item.facing * Math.max(bodyW * .28, barW * .5 + 3);
       const tip = top - s * (u.isPretender ? 18 : 12);
       ctx.strokeStyle = '#c8b482';
       ctx.lineWidth = 1.25;

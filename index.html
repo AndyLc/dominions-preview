@@ -89,51 +89,57 @@
 <body>
   <div class="wrap">
     <h1>Thrones of Ash v2 — Preview Hub</h1>
-    <p class="sub">Playable WebGL2 builds, interactive Opus 5.6 v2 vs. Astra v2 comparison, battle replay video, and multi-frame sprite animations.</p>
+    <p class="sub"><strong>Updated:</strong> Live build now includes 72/72 dedicated attack sprites, minimal 2-frame Dominions walk, 360° camera-relative facing, and Dominions-6 routing/morale fixes (keeping the live UI/art design).</p>
 
     <div class="grid">
       <div class="card">
-        <h2>Design Comparison (v2)</h2>
-        <p>Interactive 3-Up Grid, Split Slider, v1/v2 toggle, and 1:1 zoom comparing Before vs. Opus 5.6 v2 vs. Astra v2.</p>
+        <h2>Live Build (Latest — Attack Sprites + Routing Fix)</h2>
+        <p>72/72 unique attack sprites, minimal 2-frame march, 360° camera-relative facing, simultaneous pan+rotate, and fixed Dominions-6 milestone routing.</p>
         <div class="btns">
-          <a class="btn" href="./comparison/index.html?v=2">Open Comparison</a>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>Live Build (Latest Engine)</h2>
-        <p>Simultaneous pan + rotate, 360° camera-relative sprite facing, and multi-frame walk/attack/shoot/cast/hit animations.</p>
-        <div class="btns">
-          <a class="btn" href="./game/?debug=battle">Epic Battle</a>
+          <a class="btn" href="./game/?debug=battle">Play Epic Battle</a>
           <a class="btn secondary" href="./game/">Full Game</a>
         </div>
       </div>
 
       <div class="card">
-        <h2>Opus 5.6 v2 — War Chronicle</h2>
-        <p>Borderless charcoal HUD, lifted twilight sea (0% crushed blacks), trodden-earth spire/unit anchors + bounce light.</p>
+        <h2>Design Comparison (Archive — v2)</h2>
+        <p>Reference archive: Before vs. Opus 5.6 v2 vs. Astra v2 (not merged per your choice to keep the live design).</p>
         <div class="btns">
-          <a class="btn" href="./opus-v2/?debug=battle">Epic Battle</a>
-          <a class="btn secondary" href="./opus-v2/">Full Game</a>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>Astra v2 — Vesper</h2>
-        <p>Terrain-graded building plots with biome soil/moss/sand/snow/ash collars, traced contact AO, unboxed map troop counts.</p>
-        <div class="btns">
-          <a class="btn" href="./astra-v2/?debug=battle">Epic Battle</a>
-          <a class="btn secondary" href="./astra-v2/">Full Game</a>
+          <a class="btn secondary" href="./comparison/index.html?v=2">Open Comparison</a>
+          <a class="btn secondary" href="./opus-v2/?debug=battle">Opus Battle</a>
+          <a class="btn secondary" href="./astra-v2/?debug=battle">Astra Battle</a>
         </div>
       </div>
     </div>
 
     <section>
-      <h2>Recorded Live Battle Clip (19s)</h2>
-      <p class="note">Captured from <code>./game/?debug=battle</code> (Valen vs. Pale Shroud) zooming into the frontline clash with a 360° camera orbit. If your mobile browser doesn't play WebM inline, tap <strong>Epic Battle</strong> above to watch it live.</p>
-      <video controls playsinline preload="metadata" poster="./comparison/opus_05_battle_closeup.png">
+      <h2>Latest Live Battle Clip (20s — Dedicated Attack Sprites &amp; Routing Fix)</h2>
+      <p class="note">Captured from the updated <code>./game/?debug=battle</code> showing the 2-frame march, close-up dedicated attack sprites, 360° camera orbit, and sustained frontline combat without premature routing. If your mobile browser doesn't play WebM inline, tap <strong>Play Epic Battle</strong> above.</p>
+      <video controls playsinline preload="metadata" poster="./media/live_epic_clash_fixed.png">
         <source src="./media/live_battle_clip.webm" type="video/webm" />
       </video>
+    </section>
+
+    <section>
+      <h2>Latest Verification — Dedicated Attack Sprites (72/72) &amp; Live Clash</h2>
+      <div class="img-pair">
+        <figure>
+          <a href="./media/engine_poses_12.png" target="_blank"><img src="./media/engine_poses_12.png" alt="Dedicated Attack Sprites and 2-Frame Walk" /></a>
+          <figcaption>Engine pose sheet: Idle, minimal 2-frame Walk, and unique dedicated Attack sprites (scale-locked &amp; cloth-dyed).</figcaption>
+        </figure>
+        <figure>
+          <a href="./media/live_epic_clash_fixed.png" target="_blank"><img src="./media/live_epic_clash_fixed.png" alt="Live Epic Clash with Fixed Routing and Attack Sprites" /></a>
+          <figcaption>Live front-line clash showing dedicated attack sprites and sustained morale (13%–28% routed after 18%–36% losses).</figcaption>
+        </figure>
+        <figure>
+          <a href="./media/live_epic_closeup_front.png" target="_blank"><img src="./media/live_epic_closeup_front.png" alt="Close-up Front Angle" /></a>
+          <figcaption>Close-up melee (front camera angle).</figcaption>
+        </figure>
+        <figure>
+          <a href="./media/live_epic_closeup_rotated.png" target="_blank"><img src="./media/live_epic_closeup_rotated.png" alt="Close-up Rotated Angle" /></a>
+          <figcaption>Close-up melee (rotated camera angle — 360° facing).</figcaption>
+        </figure>
+      </div>
     </section>
 
     <section>

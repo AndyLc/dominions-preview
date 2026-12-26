@@ -1750,14 +1750,14 @@ export class MapRenderer {
     const f1Arch = f1Def?.spriteArchetype || (sq1 ? inferArchetypeFromId(sq1.unitId) : f0Arch);
 
     const { flip: armyFlip, marching } = this._resolveArmyFacing(army, prov, proj);
-    const marchCycle = ['walk_0', 'walk_1', 'walk_2', 'walk_1'];
-    const armyPose = marching ? marchCycle[Math.floor(timeSec * 3.8 + prov.id) & 3] : 'idle';
-    const marchBob = marching ? Math.abs(Math.sin(timeSec * 3.8 * Math.PI * 0.5 + prov.id)) * 1.4 * s : 0;
+    const marchCycle = ['walk_0', 'walk_1'];
+    const armyPose = marching ? marchCycle[Math.floor(timeSec * 2.8 + prov.id) & 1] : 'idle';
+    const marchBob = marching ? Math.abs(Math.sin(timeSec * 2.8 * Math.PI + prov.id)) * 0.6 * s : 0;
 
     const cmdDraw = (isPretender ? 63 : 51) * s;
     const flankDraw = 37 * s;
     if (troops >= 4 && f0Arch && proj.scale > 0.5) {
-      const f0Pose = marching ? marchCycle[Math.floor(timeSec * 3.8 + prov.id + 1) & 3] : 'idle';
+      const f0Pose = marching ? marchCycle[Math.floor(timeSec * 2.8 + prov.id + 1) & 1] : 'idle';
       const f0Sprite = getUnitSprite(f0Arch, pCol, sCol, f0Pose, f0Def?.size || 2);
       const lx = proj.x - 15 * s;
       const ly = proj.y - 4 * s - marchBob * 0.7;
@@ -1765,7 +1765,7 @@ export class MapRenderer {
       paintSprite(ctx, f0Sprite, lx, ly, flankDraw, armyFlip, this.cam.yawDeg);
     }
     if (troops >= 10 && f1Arch && proj.scale > 0.5) {
-      const f1Pose = marching ? marchCycle[Math.floor(timeSec * 3.8 + prov.id + 2) & 3] : 'idle';
+      const f1Pose = marching ? marchCycle[Math.floor(timeSec * 2.8 + prov.id + 2) & 1] : 'idle';
       const f1Sprite = getUnitSprite(f1Arch, pCol, sCol, f1Pose, f1Def?.size || 2);
       const rx = proj.x + 15 * s;
       const ry = proj.y - 3 * s - marchBob * 0.7;

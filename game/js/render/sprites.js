@@ -16,18 +16,20 @@ const aliases = new Map([
 ]);
 const poses = new Set([
   'idle',
-  'walk_0', 'walk_1', 'walk_2',
-  'attack_0', 'attack_1', 'attack_2',
-  'shoot_0', 'shoot_1',
-  'cast_0', 'cast_1',
+  'walk_0', 'walk_1',
+  'attack', 'attack_0',
+  'shoot', 'shoot_0',
+  'cast', 'cast_0',
   'hit', 'dead',
 ]);
 const poseAliases = new Map([
   ['walk', 'walk_0'],
-  ['attack', 'attack_1'],
-  ['ranged', 'shoot_1'],
-  ['shoot', 'shoot_1'],
-  ['cast', 'cast_1'],
+  ['walk_2', 'walk_0'],
+  ['attack_1', 'attack'],
+  ['attack_2', 'attack'],
+  ['ranged', 'shoot'],
+  ['shoot_1', 'shoot'],
+  ['cast_1', 'cast'],
 ]);
 const raisedWeapons = new Set([
   'lich', 'elf_mage', 'mind_flayer', 'druid', 'dryad', 'matriarch', 'hierophant',
@@ -67,10 +69,14 @@ async function loadAtlases() {
   }
 
   const units = frames(manifest.units);
+  const attacks = manifest.attacks ? frames(manifest.attacks) : new Map();
+  for (const [name, unit] of units) {
+    unit.attackFrame = attacks.get(name) ?? null;
+  }
   const spires = frames(manifest.spires);
   if (!units.has('halberd') || !spires.has('citadel')) throw new Error('Missing fallback artwork');
   SPRITE_ARCHETYPES.splice(0, SPRITE_ARCHETYPES.length, ...units.keys());
-  atlas = { units, spires };
+  atlas = { units, attacks, spires };
 }
 
 // An async wrapper would return a different promise on each call.

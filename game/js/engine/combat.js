@@ -1983,16 +1983,24 @@ function executeSpell({
     }
 
     if (spell.effect === 'fear_debuff') {
-      if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40) {
-        const mRoll = t.morale + rng.drn();
-        const dc = 12 + spell.power + rng.drn();
+      if (spell.id === 'blood_rain') {
+        // Dominions 6 Blood Rain: causes exhaustion and a -2 morale malus rather than instant AoE routs
+        applyFatigue(t, 16, effects);
+        if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.bloodRainDebuffed) {
+          t.morale = Math.max(4, t.morale - 2);
+          t.bloodRainDebuffed = true;
+        }
+        continue;
+      }
+      if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.fearCooldown) {
+        const leaderBonus = enemies.some((e) => e.alive && !e.routing && !e.unconscious && (e.isCommander || e.isPretender)) ? 2 : 0;
+        const mRoll = t.morale + leaderBonus + rng.drn();
+        const dc = 8 + Math.min(4, Math.ceil(spell.power * 0.5)) + rng.drn();
+        t.fearCooldown = 3;
         if (mRoll < dc) {
           t.routing = true;
           effects.push({ type: 'rout', x1: t.x, y1: t.y, x2: t.x, y2: t.y, text: 'TERROR!' });
         }
-      }
-      if (spell.id === 'blood_rain') {
-        applyFatigue(t, 18, effects);
       }
       continue;
     }
@@ -2908,11 +2916,14 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
   const atkStartHp = atkBuilt.combatants.reduce((s, u) => s + u.maxHp, 0) || 1;
   const defStartHp = defBuilt.combatants.reduce((s, u) => s + u.maxHp, 0) || 1;
   const squadStartHp = new Map();
+  const squadMoraleTier = new Map();
   for (const u of combatants) {
     if (!u.isSummon) {
       squadStartHp.set(u.squadKey, (squadStartHp.get(u.squadKey) || 0) + u.maxHp);
+      squadMoraleTier.set(u.squadKey, 0);
     }
   }
+  const cmdShockApplied = { attacker: false, defender: false };
 
   const atkKnownSpells = getKnownCombatSpells(attackerSpec);
   const defKnownSpells = getKnownCombatSpells(defenderSpec);
@@ -3270,35 +3281,67 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         }
       }
 
-      // Living Morale, Squad Casualty (>=20%), Fear & Commander Death (-4) Checks
-      const fearRadiusSq = 3.8 * 3.8;
-      const leaderRadiusSq = 11.0 * 11.0;
+      // Track squads that actually suffered combat damage/deaths this round (fleeing off-map doesn't trigger cascades)
+      const squadDamagedThisRound = new Set();
+      for (let i = 0; i < combatants.length; i++) {
+        const u = combatants[i];
+        if (u.side === side && !u.isSummon && u.roundStartHp > 0 && u.hp < u.roundStartHp) {
+          squadDamagedThisRound.add(u.squadKey);
+        }
+      }
+
+      // Living Morale: Dominions 6 Squad Casualty Milestones (50% / 65% / 80% / 90%), Fear, Army Collapse (<35%) & One-Time Commander Shock
+      const fearRadiusSq = 2.0 * 2.0;
+      const leaderRadiusSq = 24.0 * 24.0;
+      const cmdJustDied = allCommandersDead && !cmdShockApplied[side];
+      if (cmdJustDied) cmdShockApplied[side] = true;
+      const hasAnyActiveLeader = activeLeaders.length > 0;
+      const squadCrossedTier = new Set();
+      for (const [sKey, sStart] of squadStartHp.entries()) {
+        if (!String(sKey).startsWith(`${side}_`)) continue;
+        const sCur = squadCurHp.get(sKey) ?? 0;
+        const lossFrac = 1 - sCur / (sStart || 1);
+        const tier = lossFrac >= 0.9 ? 4 : lossFrac >= 0.8 ? 3 : lossFrac >= 0.65 ? 2 : lossFrac >= 0.5 ? 1 : 0;
+        const prevTier = squadMoraleTier.get(sKey) || 0;
+        if (tier > prevTier && squadDamagedThisRound.has(sKey)) {
+          squadMoraleTier.set(sKey, tier);
+          squadCrossedTier.add(sKey);
+        }
+      }
+
       for (let i = 0; i < sideUnits.length; i++) {
         const u = sideUnits[i];
         if (!u.alive || u.routing || u.unconscious) continue;
+        if (u.fearCooldown > 0) u.fearCooldown--;
         if (u.morale >= 40 || u.traits.has('mindless') || u.isPretender) continue;
 
         const sqStart = squadStartHp.get(u.squadKey) || u.maxHp || 1;
         const sqCur = squadCurHp.get(u.squadKey) ?? u.hp;
         const squadLossFrac = 1 - sqCur / sqStart;
-        const squadHeavyLoss = !u.isSummon && squadLossFrac >= 0.2;
+        const squadTookLoss = squadDamagedThisRound.has(u.squadKey);
+        const squadHeavyLoss = !u.isSummon && squadCrossedTier.has(u.squadKey);
 
-        const heavyHit = u.hp < u.roundStartHp * 0.65;
+        const dmgTakenThisRound = (u.roundStartHp ?? u.hp) - u.hp;
+        const heavyHit =
+          dmgTakenThisRound >= u.maxHp * 0.6 &&
+          u.hp <= u.maxHp * 0.25 &&
+          (squadLossFrac >= 0.35 || aliveRatio < 0.55);
+
         let nearFear = false;
-        if (!u.fearImmune && fearEnemies.length > 0) {
+        if (!u.fearImmune && !u.fearCooldown && fearEnemies.length > 0) {
           for (let f = 0; f < fearEnemies.length; f++) {
             if (distanceSqInPaces(u, fearEnemies[f]) <= fearRadiusSq) {
               nearFear = true;
+              u.fearCooldown = 4;
               break;
             }
           }
         }
-        const armyBreaking = aliveRatio < 0.52;
+        const armyBreaking = aliveRatio < 0.32 && (squadTookLoss || round % 4 === 0);
 
-        // If ALL commanders died, EVERY living non-mindless troop suffers an immediate -4 Morale shock check!
-        if (!heavyHit && !nearFear && !armyBreaking && !squadHeavyLoss && !allCommandersDead) continue;
+        if (!heavyHit && !nearFear && !armyBreaking && !squadHeavyLoss && !cmdJustDied) continue;
 
-        let leaderBonus = 0;
+        let leaderBonus = hasAnyActiveLeader ? 1 : 0;
         for (let l = 0; l < activeLeaders.length; l++) {
           const ldr = activeLeaders[l];
           if (distanceSqInPaces(u, ldr) <= leaderRadiusSq) {
@@ -3306,13 +3349,13 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
             if (b > leaderBonus) leaderBonus = b;
           }
         }
-        const survivorMod = aliveRatio < 0.5 ? -Math.round((0.5 - aliveRatio) * 10) : 0;
-        const squadMod = squadHeavyLoss ? -Math.min(4, Math.floor(squadLossFrac * 6)) : 0;
-        const cmdDeadPenalty = allCommandersDead ? -4 : 0;
-        const fearPenalty = nearFear ? -3 : 0;
+        const survivorMod = aliveRatio < 0.35 ? -Math.min(4, Math.ceil((0.35 - aliveRatio) * 12)) : 0;
+        const squadMod = squadLossFrac >= 0.5 ? -Math.min(4, 1 + Math.floor((squadLossFrac - 0.5) * 8)) : 0;
+        const cmdDeadPenalty = cmdJustDied ? -3 : allCommandersDead ? -2 : 0;
+        const fearPenalty = nearFear ? -1 : 0;
 
         const mRoll = u.morale + leaderBonus + survivorMod + squadMod + cmdDeadPenalty + fearPenalty + rng.drn();
-        const dc = 14 + rng.drn();
+        const dc = 11 + rng.drn();
 
         if (mRoll < dc) {
           u.routing = true;
@@ -3321,7 +3364,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
             round,
             category: 'morale',
             text: `${u.name} breaks morale and ROUTS!`,
-            detail: `Morale roll ${mRoll} vs DC ${dc}${allCommandersDead ? ' (Commander slain -4)' : squadHeavyLoss ? ' (Squad casualties)' : ''}`,
+            detail: `Morale roll ${mRoll} vs DC ${dc}${cmdJustDied ? ' (Commander slain -3)' : armyBreaking ? ' (Army breaking)' : squadHeavyLoss ? ' (Squad >50% lost)' : nearFear ? ' (Fear)' : ' (Heavy wound)'}`,
           });
         }
       }

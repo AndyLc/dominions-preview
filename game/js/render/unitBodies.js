@@ -52,8 +52,18 @@ export function heraldicFrame(frame, primary) {
   const pixels = ctx.getImageData(0, 0, w, h);
   const data = pixels.data;
   const [left, top, right, bottom] = bounds;
-  for (let y = Math.floor(top * h); y < bottom * h; y++) {
-    for (let x = Math.floor(left * w); x < right * w; x++) {
+  let xStart = Math.floor(left * w), xEnd = Math.ceil(right * w);
+  let yStart = Math.floor(top * h), yEnd = Math.ceil(bottom * h);
+  if (frame.baseW && frame.baseH && typeof frame.anchorX === 'number' && typeof frame.anchorY === 'number') {
+    const ox = frame.anchorX - frame.baseW * 0.5;
+    const oy = frame.anchorY - frame.baseH * 0.96;
+    xStart = Math.max(0, Math.floor(ox + left * frame.baseW));
+    xEnd = Math.min(w, Math.ceil(ox + right * frame.baseW + frame.baseW * 0.08));
+    yStart = Math.max(0, Math.floor(oy + top * frame.baseH));
+    yEnd = Math.min(h, Math.ceil(oy + bottom * frame.baseH));
+  }
+  for (let y = yStart; y < yEnd; y++) {
+    for (let x = xStart; x < xEnd; x++) {
       const i = (y * w + x) * 4;
       const r = data[i], g = data[i + 1], b = data[i + 2];
       if (data[i + 3] < 128 || r < 16 || r <= Math.max(g, b)) continue;
@@ -190,22 +200,23 @@ function poseMotion(name, pose) {
     lift: 0,
   };
   if (pose === 'walk' || pose === 'walk_0') {
-    if (siege) return { ...base, lowerDx: -1, upperTilt: 0.9, lift: 0.5 };
-    if (flyer) return { ...base, upperTilt: 4, scaleX: 0.95, scaleY: 1.06, lift: 5 };
-    if (beast) return { ...base, lowerDx: 1.5, lowerShear: 0.11, upperTilt: 4.5, scaleY: 0.97, lift: 1 };
-    return { ...base, lowerDx: 1.2, lowerShear: 0.105, upperTilt: 4.2, scaleY: 0.975, lift: 0 };
+    // Dominions-style minimal 2-frame march: frame 0 grounded forward stride
+    if (siege) return { ...base, lowerDx: -0.6, upperTilt: 0.5, lift: 0.3 };
+    if (flyer) return { ...base, upperTilt: 3.0, scaleX: 0.97, scaleY: 1.03, lift: 3.0 };
+    if (beast) return { ...base, lowerDx: 1.0, lowerShear: 0.06, upperTilt: 2.4, scaleY: 0.99, lift: 0.4 };
+    return { ...base, lowerDx: 0.8, lowerShear: 0.055, upperTilt: 2.2, scaleY: 0.992, lift: 0 };
   }
   if (pose === 'walk_1') {
-    if (siege) return { ...base, lowerDx: 0, upperTilt: -0.6, lift: 1.8 };
-    if (flyer) return { ...base, upperTilt: 1.5, scaleX: 1.07, scaleY: 0.93, lift: 1 };
-    if (beast) return { ...base, lowerShear: -0.02, upperTilt: -3.5, scaleY: 1.035, lift: 6.5 };
-    return { ...base, lowerShear: -0.015, upperTilt: 1.4, scaleY: 1.025, lift: 4.5 };
+    // Dominions-style minimal 2-frame march: frame 1 crisp alternate step
+    if (siege) return { ...base, lowerDx: 0.6, upperTilt: -0.4, lift: 0.9 };
+    if (flyer) return { ...base, upperTilt: 1.2, scaleX: 1.04, scaleY: 0.96, lift: 0.8 };
+    if (beast) return { ...base, lowerDx: -0.8, lowerShear: -0.055, upperTilt: -0.8, scaleY: 1.01, lift: 2.2 };
+    return { ...base, lowerDx: -0.6, lowerShear: -0.05, upperTilt: 1.0, scaleY: 1.008, lift: 1.6 };
   }
   if (pose === 'walk_2') {
-    if (siege) return { ...base, lowerDx: 1.2, upperTilt: 0.8, lift: 0.5 };
-    if (flyer) return { ...base, upperTilt: 2.5, scaleX: 1.01, scaleY: 1.0, lift: 3.2 };
-    if (beast) return { ...base, lowerDx: -1, lowerShear: -0.10, upperTilt: 2.2, scaleY: 0.98, lift: 1 };
-    return { ...base, lowerDx: -0.5, lowerShear: -0.10, upperTilt: 3.4, scaleY: 0.985, lift: 0.5 };
+    if (siege) return { ...base, lowerDx: 0.6, upperTilt: 0.4, lift: 0.3 };
+    if (flyer) return { ...base, upperTilt: 2.2, scaleX: 1.0, scaleY: 1.0, lift: 2.0 };
+    return { ...base, lowerDx: -0.5, lowerShear: -0.05, upperTilt: 1.2, scaleY: 0.995, lift: 0.4 };
   }
   if (pose === 'attack_0') {
     if (siege) return { ...base, lowerDx: -2, upperTilt: -2.2, scaleX: 0.98, scaleY: 1.02 };
@@ -244,13 +255,54 @@ function poseMotion(name, pose) {
 
 export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
   const art = palette.art ??= heraldicFrame(frame, primary);
-  const width = WIDE.has(frame.name) || frame.w > frame.h ? 224 : 192;
+  const baseWidth = WIDE.has(frame.name) || frame.w > frame.h ? 224 : 192;
   const height = 192;
-  const canvas = createCanvas(width, height);
-  const ctx = canvas.getContext('2d');
-  const cx = width / 2;
   const floor = height * SPRITE_BASELINE;
   const ratio = frame.w / frame.h;
+  const idleH = Math.min(180, (baseWidth - 8) / (0.92 * ratio));
+
+  const useDedicatedAttack = Boolean(
+    frame.attackFrame && (pose === 'attack' || pose === 'attack_1' || pose === 'attack_2' ||
+      pose === 'shoot' || pose === 'shoot_1' || pose === 'cast' || pose === 'cast_1')
+  );
+  if (useDedicatedAttack) {
+    const atkFrame = frame.attackFrame;
+    const atkArt = palette.attackArt ??= heraldicFrame(atkFrame, primary);
+    const pxScale = idleH / (atkFrame.baseH || frame.h);
+    const leftExt = (atkFrame.anchorX ?? atkFrame.w * 0.5) * pxScale;
+    const rightExt = (atkFrame.w - (atkFrame.anchorX ?? atkFrame.w * 0.5)) * pxScale;
+    const width = Math.max(baseWidth, Math.ceil(Math.max(leftExt, rightExt) * 2 + 8));
+    const canvas = createCanvas(width, height);
+    canvas.baseWidth = baseWidth;
+    const ctx = canvas.getContext('2d');
+    const cx = width / 2;
+    ctx.save();
+    if (flip) {
+      ctx.translate(width, 0);
+      ctx.scale(-1, 1);
+    }
+    if (frame.highlight) {
+      ctx.shadowColor = rgba(lighten(primary, 0.2), 0.42);
+      ctx.shadowBlur = 7;
+    }
+    const dw = atkArt.w * pxScale;
+    const dh = atkArt.h * pxScale;
+    const dx = cx - (atkFrame.anchorX ?? atkFrame.w * 0.5) * pxScale;
+    const dy = (floor - 0.01 * idleH) - (atkFrame.anchorY ?? atkFrame.h * 0.96) * pxScale;
+    ctx.drawImage(atkArt.image, atkArt.x, atkArt.y, atkArt.w, atkArt.h, dx, dy, dw, dh);
+    if (pose === 'cast' || pose === 'cast_1') {
+      ctx.shadowBlur = 0;
+      spellLight(ctx, frame, cx, accent, 1);
+    }
+    ctx.restore();
+    return canvas;
+  }
+
+  const width = baseWidth;
+  const canvas = createCanvas(width, height);
+  canvas.baseWidth = baseWidth;
+  const ctx = canvas.getContext('2d');
+  const cx = width / 2;
   ctx.save();
   if (flip) {
     ctx.translate(width, 0);
