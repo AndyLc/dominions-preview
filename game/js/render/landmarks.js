@@ -1,6 +1,7 @@
-// Local units are world units on a 150-unit tile. All the solid architecture
+// Local units use a 150-unit reference tile. All the solid architecture
 // shares one indexed mesh; only the hearth smoke and light halos are particles.
 import { MAGIC_PATHS, POI_TYPES } from '../data/constants.js';
+import { structureCenter } from '../engine/grid.js';
 
 const TAU = 2 * Math.PI;
 const { sin, cos } = Math;
@@ -22,18 +23,31 @@ function tint(a, b, amount) {
   return rgb(a).map((v, i) => v + (other[i] - v) * amount);
 }
 
+function landmarkTier(tile) {
+  const id = tile?.poi;
+  if (!id) return 'minor';
+  if (id === 'great_spire') return 'sovereign';
+  if (['citadel', 'city'].includes(id) || POI_TYPES[id]?.isThrone) return 'major';
+  if (['border_keep', 'town', 'gold_mine', 'iron_mine', 'deep_quarry', 'ancient_library', 'ancient_tower'].includes(id)) return 'medium';
+  return 'minor';
+}
+
 class Mason {
   constructor(mesh, tile, nation, ground, scale) {
     this.mesh = mesh;
     this.tile = tile;
     this.ground = ground;
     this.scale = scale;
-    this.angle = .22 + .19 * sin(tile.id * 13 + 8);
+    const tier = landmarkTier(tile);
+    const grand = tier === 'sovereign' || tier === 'major';
+    this.angle = grand ? .055 * sin(tile.id * 13 + 8) : .20 + .16 * sin(tile.id * 13 + 8);
+    this.horizontal = scale * (tier === 'sovereign' ? 1.16 : tier === 'major' ? 1.14 : tier === 'medium' ? 1.08 : 1.04);
     this.height = this.radius = 0;
     this.flag = tint('#5b4a41', nation?.color || '#733833', .72);
     this.trim = nation?.secondaryColor || gold;
+    this.owned = !!nation;
     this.roof = nation ? tint(slate, nation.color, .23) : slate;
-    const def = POI_TYPES[tile.poi];
+    const def = POI_TYPES[tile.poi] || {};
     this.magic = MAGIC_PATHS[def.path]?.glow || def.color || lamp;
     this.gem = def.color || MAGIC_PATHS[def.path]?.color || gold;
   }
@@ -45,7 +59,7 @@ class Mason {
       x = cx + u*cos(turn) + v*sin(turn);
       z = cz + v*cos(turn) - u*sin(turn);
     }
-    const c = cos(this.angle) * this.scale, s = sin(this.angle) * this.scale;
+    const c = cos(this.angle) * this.horizontal, s = sin(this.angle) * this.horizontal;
     return [this.tile.x + x * c + z * s, this.ground + y * this.scale, this.tile.y + z * c - x * s];
   }
 
@@ -63,7 +77,7 @@ class Mason {
     if (!surface && color === this.roof) surface = -2;
     for (const ring of [bottom, top]) for (const [x, y, z] of ring) {
       this.height = Math.max(this.height, y * this.scale);
-      this.radius = Math.max(this.radius, Math.hypot(x, z) * this.scale);
+      this.radius = Math.max(this.radius, Math.hypot(x, z) * this.horizontal);
       const ao = .82 + .18 * Math.min(1, Math.max(0, y / 12));
       vertices.push(...this.position(x, y, z), albedo[0] * ao, albedo[1] * ao, albedo[2] * ao, surface);
     }
@@ -105,11 +119,19 @@ class Mason {
   }
 
   banner(x, z, y) {
-    this.round(x, z, y, .65, .45, 17, brass, 5);
-    this.round(x, z, y + 16, 1.2, 0, 3, gold, 5);
-    this.block(x + 4, z, y + 9, 8, .4, 6.5, this.flag);
-    this.block(x + 3, z, y + 10, .8, .55, 5.6, this.trim);
-    this.block(x + 4, z, y + 9, 8, .6, .6, gold);
+    this.hasStandard = true;
+    const mast = this.owned ? 27 : 17;
+    const w = this.owned ? 14 : 8, h = this.owned ? 10 : 6.5;
+    const base = y + mast - h - 1;
+    this.round(x, z, y, .8, .53, mast, brass, 5);
+    this.round(x, z, y + mast - .5, 1.45, 0, 3.4, gold, 5);
+    this.block(x + w/2, z, base, w, .45, h, this.flag);
+    this.block(x + w*.34, z, base, 1.15, .61, h, this.trim);
+    this.block(x + w/2, z, base, w, .66, .7, gold);
+    if (this.owned) {
+      this.block(x + w/2, z, base+h-.7, w, .68, .7, gold);
+      this.block(x + w*.38, z, base+h*.49, w*.55, .65, 1.15, this.trim);
+    }
   }
 
   crystal(x, z, y, r, h, color = this.magic, tilt = 0) {
@@ -186,6 +208,17 @@ class Mason {
       this.light(0, h + 39, -3, 18, this.trim);
     }
     this.banner(capital ? side : 0, capital ? side : -3, capital ? 44 : h + 4);
+    if (keep && this.tile.structureW > 1) {
+      for (const k of [-1,1]) {
+        this.block(k*47,0,-10,54,35,13,basalt,0,-1,.88);
+        this.tower(k*68,0,2,8,25,true);
+        for (const l of [-1,1]) {
+          this.block(k*42,l*14,1,48,4,10,ashlar,0,-1);
+          for (let i=0;i<10;i++) this.block(k*(20+i*4.6),l*14,11,2.4,4,2,limestone);
+        }
+        this.cottage(k*42,0,12,26,10,this.roof,TAU/4);
+      }
+    }
   }
 
   cottage(x, z, w, d, h, color, turn, chimney = false) {
@@ -237,6 +270,16 @@ class Mason {
       this.round(3,-11,49,1,0,5,gold);
     }
     if (city) for (const k of [-1,1]) this.tower(10*k,27,1,4.5,15,true);
+    if (type === 'town' && this.tile.structureW > 1) for (const k of [-1,1]) {
+      this.round(k*50,0,-10,32,28,12,soil[this.tile.terrain],12);
+      this.cottage(k*42,-9,13,22,11,this.roof,k*.54,true);
+      this.cottage(k*60,6,12,20,9,'#754d3d',k*.33);
+      this.cottage(k*40,14,9,13,7,'#665646',1.24);
+      for (let i=0;i<7;i++) {
+        const a = k*(i+1)*TAU/16;
+        this.block(k*50+27*sin(a),27*cos(a),1,11.5,1.3,5,oak,a);
+      }
+    }
     if (this.tile.ownerId) this.banner(-21, 5, 2);
   }
 
@@ -281,6 +324,22 @@ class Mason {
     for (let i = 0; i < 10; i++) this.round(14 + 6*sin(i*2),17 + 4*cos(i*2),1,4,1,4+i%5,ore,5);
     this.light(-10,14,17,14,lamp);
     this.block(-10,17,13,2,2,3,lamp,0,1.3);
+    if (this.tile.structureW > 1) {
+      for (const k of [-1,1]) for (let i=0;i<5;i++) {
+        const x = k*(31+i*9), z = -7+5*sin(i*7);
+        const h = 20 + 11*cos(i*1.2);
+        this.round(x,z,-12,18,14,15,basalt,7);
+        this.round(x,z,2,14,quarry?10:4,h,'#595551',6,0,k*4);
+        for (let j=0;j<4;j++) this.round(x+3*sin(j),z+15+j*2,0,5,1,4+i%3,j%2 ? basalt : ore,5);
+      }
+      for (const z of [8,15]) {
+        this.beam([16,25,z],[59,6,z],2.4,oak);
+        this.beam([36,0,z],[36,16,z],2.2,timber);
+        this.beam([53,0,z],[53,9,z],2.2,timber);
+      }
+      this.beam([16,23,11.5],[59,4,11.5],5,timber);
+      this.cottage(-48,14,10,23,8,this.roof,1.35);
+    }
     if (this.tile.ownerId) this.banner(21,4,30);
   }
 
@@ -309,7 +368,22 @@ class Mason {
 
   shrine() {
     const type = this.tile.poi;
-    if (type === 'bone_barrow' || type === 'sacred_grove') {
+    if (type === 'temple_shrine') {
+      this.block(0,0,-5,30,44,9,basalt,0,-1,.92);
+      this.block(0,-1,4,24,38,18,ashlar,0,-1);
+      this.loft(rectangle.map(([x,z]) => [14*x,22,21*z-1]),
+        rectangle.map(([x,z]) => [.4*x,38,21*z-1]),this.roof,-2);
+      for (const k of [-1,1]) for (let i=-1;i<=1;i++) {
+        this.block(k*12,12*i,3,5,3,19,limestone,0,-1,.48);
+        this.block(k*12,12*i-5,10,1,2,8,lamp,0,.72);
+      }
+      this.tower(0,14,4,7,32,true);
+      this.block(0,21,3,7,1,10,timber);
+      this.block(0,21,13,7,1,4,timber,0,0,.18);
+      for (let i=0;i<4;i++) this.block(0,22+2*i,-2,12,2.3,6-i,limestone);
+      this.round(0,14,59,2,0,6,gold,6);
+      this.light(0,26,21,12,lamp);
+    } else if (type === 'bone_barrow' || type === 'sacred_grove') {
       this.round(0,0,1,26,12,15,'#616842',10);
       if (type === 'sacred_grove') {
         for (let i = 0; i < 6; i++) {
@@ -381,6 +455,30 @@ class Mason {
     }
   }
 
+  bridge() {
+    this.angle = this.tile.bridgeAxis === 'x' ? TAU/4 : 0;
+    // The arch rises above the channel; broad sunken abutments meet the
+    // graded road at each end even where the bank has eroded.
+    for (const k of [-1,1]) {
+      this.block(0,k*38,-15,34,25,28,basalt,0,-1,.86);
+      for (const side of [-1,1]) {
+        this.round(side*14,k*29,-12,5,3.7,31,ashlar,7,-1);
+        this.round(side*14,k*29,19,4.4,4.4,1.5,limestone,7);
+      }
+    }
+    for (let i=-12;i<=12;i++) {
+      const z = i*4, deck = 18 - Math.abs(z)*.12;
+      const bottom = 13 * Math.sqrt(Math.max(0,1-(z/29)**2)) - .5;
+      this.block(0,z,bottom,26,4.1,deck-bottom,ashlar,0,-1);
+      this.block(0,z,deck,27,4.05,1.2,basalt);
+      for (const k of [-1,1]) {
+        this.block(k*12,z,deck,3,4.1,4.7,ashlar,0,-1);
+        this.block(k*12,z,deck+4.6,3.6,4.1,.9,limestone);
+        if (Math.abs(i) <= 7) this.block(k*13,z,bottom,1.7,3.7,3.3,limestone);
+      }
+    }
+  }
+
   throne() {
     for (let i = 0; i < 4; i++) {
       const r = 34 - 4*i;
@@ -425,18 +523,25 @@ class Mason {
     else if (['watchtower','ancient_tower','ancient_library'].includes(type)) this.observatory();
     else if (['iron_mine','gold_mine','deep_quarry','monster_lair'].includes(type)) this.rocks(type === 'monster_lair');
     else this.shrine();
+    if (this.owned && !this.hasStandard) this.banner(-24, 9, 1);
   }
 }
 
 export function buildLandmarks(map, nations, elevation) {
-  const mesh = {vertices: [], indices: [], particles: [], sites: new Map()};
+  const mesh = {vertices: [], indices: [], particles: [], sites: new Map(), bridges: new Map()};
   for (const tile of map.provinces) {
-    if (!tile.poi || !tile.passable) continue;
+    if ((!tile.poi && !tile.isBridge) || !tile.passable || tile.isStructureAnchor === false) continue;
     const owner = nations?.[tile.throneClaimedBy || tile.ownerId];
-    const mason = new Mason(mesh, tile, owner, elevation(tile.x, tile.y), map.tileSize / 150);
+    const {x,y} = structureCenter(tile,map.tileSize);
+    const tier = landmarkTier(tile);
+    const tierMult = tier === 'sovereign' ? 2.15 : tier === 'major' ? 1.92 : tier === 'medium' ? 1.50 : 1.25;
+    const scale = tile.isBridge ? map.tileSize / 96 : (map.tileSize / 150) * tierMult;
+    const mason = new Mason(mesh, Object.assign(Object.create(tile), {x,y}), owner, tile.isBridge ? 0 : elevation(x,y), scale);
     const start = mesh.indices.length;
-    mason.build();
-    mesh.sites.set(tile.id, {tile, start, count: mesh.indices.length - start, height: mason.height, radius: mason.radius});
+    if (tile.isBridge) mason.bridge();
+    else mason.build();
+    const list = tile.isBridge ? mesh.bridges : mesh.sites;
+    list.set(tile.id, {tile, x, y, start, count: mesh.indices.length - start, height: mason.height, radius: mason.radius});
   }
   return mesh;
 }

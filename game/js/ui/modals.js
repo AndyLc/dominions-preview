@@ -4,8 +4,8 @@
 // Zero Unicode Emojis — Crisp SVG Icons Only
 // ============================================================================
 
+import { tileReport } from '../engine/vision.js';
 import * as GameState from '../engine/gameState.js';
-import { floodGrid } from '../engine/grid.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import {
   MAGIC_PATHS,
@@ -16,7 +16,6 @@ import {
   MAX_RESEARCH_TIER,
   SPIRE_TYPES,
 } from '../data/constants.js';
-import { getUnitDef } from '../data/units.js';
 import {
   SPELLS,
   ARTIFACTS,
@@ -27,9 +26,9 @@ import {
   normalizeEquipmentItems,
   isOffhandLockedByTwoHand,
 } from '../data/spells.js';
-import { getPortraitDataURL, getUnitArtDataURL } from '../render/sprites.js';
 import { icon, pathIcon } from './icons.js';
-import { getArmyMagePaths, getCommanderPaths } from './hud.js';
+import { getArmyMagePaths, getCommanderPaths } from './commandPanel.js';
+import { renderManage } from './managePanel.js';
 import { sound } from '../audio.js';
 
 function escapeHtml(str) {
@@ -63,54 +62,6 @@ export function confirmAction(button, prompt) {
   button.classList.add('confirming');
   button.textContent = prompt;
   return false;
-}
-
-function batchName(unit, count) {
-  if (unit.isCommander) return Object.keys(unit.paths || {}).length ? 'Mage' : 'Commander';
-  const name = unit.name.split(' of ')[0].split(' ').at(-1);
-  if (count === 1) return name;
-  const irregular = { 'Man-at-Arms': 'Men-at-Arms', Wolf: 'Wolves', Boyz: 'Boyz', Ushabti: 'Ushabti', One: 'Deep Ones' };
-  if (irregular[name]) return irregular[name];
-  if (name.endsWith('man')) return name.slice(0, -3) + 'men';
-  return name.replace(/([^aeiou])y$/, '$1ie') + 's';
-}
-
-function costText(cost, uniqueName) {
-  return [cost.gold && `${cost.gold}g`, cost.iron && `${cost.iron} iron`, cost.unique && `${cost.unique} ${uniqueName}`]
-    .filter(Boolean).join(' · ');
-}
-
-// Estimate the next muster in the engine's resolution order: income, then each
-// citadel's one-time orders before its repeats. Battles can still change income.
-function forecastMuster(state, player, income, citadels) {
-  const funds = {
-    gold: Math.max(0, player.gold + income.netGold),
-    iron: Math.max(0, player.iron + income.iron),
-    unique: Math.max(0, (player.uniqueResource?.amount || 0) + income.uniqueIncome),
-  };
-  for (const order of state.orders) {
-    if (order.nationId !== player.id) continue;
-    funds.gold -= order.gold || 0;
-    funds.iron -= order.iron || 0;
-  }
-  const forecast = new Map();
-  for (const fort of citadels) {
-    const capacity = Math.round(4 * (1 + (player.scales?.prod || 0) * .15)) + (fort.spire === 'great_spire' ? 1 : 0);
-    let slots = Math.max(2, Math.min(6, capacity));
-    const orders = [...(fort.recruitQueue || [])].sort((a, b) => Number(a.repeat) - Number(b.repeat));
-    for (const order of orders) {
-      const cost = GameState.getUnitRecruitCost(state, player.id, order.unitId, order.count);
-      const missing = Object.keys(funds).find(key => funds[key] < cost[key]);
-      if (!slots) forecast.set(order, 'Next in line');
-      else if (missing) forecast.set(order, `Waiting for ${missing === 'unique' ? player.uniqueResource.name : missing}`);
-      else {
-        for (const key of Object.keys(funds)) funds[key] -= cost[key];
-        forecast.set(order, `Turn ${state.turn + 1}`);
-        slots--;
-      }
-    }
-  }
-  return forecast;
 }
 
 function ritualCasters(army, spell) {
@@ -153,11 +104,6 @@ export class ModalManager {
     this.context = {};
     this.activeTab = null;
 
-    this.selectedCitadelId = null;
-    this.selectedRecruitUnitId = null;
-    this.recruitQty = 5;
-    this.recruitRepeat = false;
-    this.recruitFilter = 'all';
     this.selectedCasterArmyId = null;
     this.selectedTargetProvId = null;
     this.selectedEquipArmyId = null;
@@ -242,29 +188,11 @@ export class ModalManager {
       this.returnFocus = document.activeElement;
       document.querySelectorAll('.screen').forEach(screen => { screen.inert = true; });
     }
-    if (state !== this.state) this.selectedCitadelId = null;
     this.state = state;
     this.currentType = resolvedType;
     this.context = ctx;
 
-    if (resolvedType === 'recruit') {
-      this.activeTab = null;
-      this.recruitFilter = 'all';
-      const selected = state.map.provinces[ctx.provinceId];
-      if (selected?.ownerId === state.playerNationId && SPIRE_TYPES[selected.spire]?.recruitBonus) {
-        this.selectedCitadelId = selected.id;
-      }
-      const player = state.nations?.[state.playerNationId];
-      const faction = player ? FACTIONS_BY_ID[player.factionId] : null;
-      const allIds = [...(faction?.roster || []), ...(faction?.commanders || [])];
-      if (!this.selectedRecruitUnitId || !allIds.includes(this.selectedRecruitUnitId)) {
-        this.selectedRecruitUnitId = allIds[0] || null;
-        if (this.selectedRecruitUnitId) {
-          this.recruitQty = GameState.getRecommendedRecruitBatch(this.selectedRecruitUnitId) || 5;
-        }
-      }
-      this.recruitRepeat = false;
-    } else if (resolvedType === 'grimoire') {
+    if (resolvedType === 'grimoire') {
       this.activeTab = ctx.tab || 'research';
       this.selectedCasterArmyId = ctx.casterArmyId || ctx.armyId || null;
       this.selectedTargetProvId = ctx.provinceId ?? null;
@@ -318,7 +246,7 @@ export class ModalManager {
   render() {
     if (!this.currentType) return;
 
-    this.elContainer?.classList.remove('modal-sm', 'modal-md', 'modal-lg', 'modal-muster');
+    this.elContainer?.classList.remove('modal-sm', 'modal-md', 'modal-lg');
     this.elTabs.innerHTML = '';
     this.elTabs.classList.add('hidden');
     this.elFooter.innerHTML = '';
@@ -328,9 +256,10 @@ export class ModalManager {
     }
 
     switch (this.currentType) {
-      case 'recruit':
-        this.elContainer?.classList.add('modal-lg', 'modal-muster');
-        this._renderRecruit();
+      case 'manage':
+        this.elContainer?.classList.add('modal-lg');
+        this._setHeader('castle', 'Manage', 'Select a holding or a commander to go there');
+        renderManage(this.elBody, this.state);
         break;
       case 'grimoire':
         this.elContainer?.classList.add('modal-lg');
@@ -383,378 +312,6 @@ export class ModalManager {
   }
 
   // ==========================================================================
-  // 1. MUSTER TROOPS (Wide Dark-Glass Art-First Plate Grid + Dom 6 Detail Pane + 6-Slot Queue)
-  // ==========================================================================
-
-  _matchesRecruitFilter(u) {
-    if (!u || this.recruitFilter === 'all') return true;
-    if (this.recruitFilter === 'commanders') return Boolean(u.isCommander);
-    if (this.recruitFilter === 'sacred') return Boolean(u.isSacred || u.sacred);
-    if (u.isCommander) return false;
-    const role = String(u.role || '').toLowerCase();
-    if (this.recruitFilter === 'ranged') return role.includes('ranged') || role.includes('archer') || (u.range || 0) > 1;
-    if (this.recruitFilter === 'cavalry') return role.includes('cav') || role.includes('rider') || role.includes('fly') || u.mounted;
-    return !role.includes('ranged') && !role.includes('archer') && !role.includes('cav') && (u.range || 0) <= 1;
-  }
-
-  _renderRecruit() {
-    const state = this.state;
-    const player = state?.nations?.[state.playerNationId];
-    if (!player) return;
-    const faction = FACTIONS_BY_ID[player.factionId] || {};
-    const income = GameState.getNationIncome(state, player.id);
-    const unique = player.uniqueResource;
-
-    const netGold = income.netGold ?? income.gold ?? 0;
-    const netIron = income.iron ?? 0;
-    this._setHeader(
-      'shield',
-      'Muster Troops',
-      `Gold ${Math.floor(player.gold).toLocaleString()} (${netGold >= 0 ? '+' : ''}${Math.round(netGold)}/t)  ·  Iron ${Math.floor(player.iron).toLocaleString()} (${netIron >= 0 ? '+' : ''}${Math.round(netIron)}/t)${unique?.name ? `  ·  ${unique.amount} ${unique.name}` : ''}`
-    );
-
-    const provinces = state.map?.provinces || [];
-    const citadels = provinces.filter(
-      (p) => p.ownerId === player.id && (p.spire === 'citadel' || p.spire === 'great_spire')
-    );
-
-    if (citadels.length === 0) {
-      this.elBody.innerHTML = `<div class="muted-note">You hold no Citadel or Capital Spire. Build an Iron Citadel on an empty owned tile to muster troops.</div>`;
-      return;
-    }
-
-    const activeCitadel = citadels.find((c) => c.id === this.selectedCitadelId) || citadels[0];
-    this.selectedCitadelId = activeCitadel.id;
-    const queue = activeCitadel.recruitQueue || [];
-    const full = queue.length >= 6;
-    const forecast = forecastMuster(state, player, income, citadels);
-    const rally = activeCitadel.rallyTargetArmyId ? `army:${activeCitadel.rallyTargetArmyId}` :
-      activeCitadel.rallyTargetProvinceId != null ? `tile:${activeCitadel.rallyTargetProvinceId}` : '';
-    const { cost } = floodGrid(state.map, activeCitadel.id, { friendly: player.id });
-    const rallyOption = (value, label) =>
-      `<option value="${escapeHtml(value)}"${value === rally ? ' selected' : ''}>${escapeHtml(label)}</option>`;
-    const hosts = state.armies.filter(a => a.alive && a.nationId === player.id);
-    const connected = provinces.filter(t => t.ownerId === player.id && Number.isFinite(cost[t.id]) && t !== activeCitadel);
-
-    // Fortress tabs
-    const tabsHtml = `
-      <div class="muster-topbar">
-        <div class="citadel-tabs">
-          ${citadels
-            .map((c) => {
-              const qLen = (c.recruitQueue || []).length;
-              const active = c.id === activeCitadel.id;
-              return `
-                <button class="citadel-tab${active ? ' active' : ''}" data-action="pick-citadel" data-prov-id="${c.id}" type="button" aria-pressed="${active}">
-                  ${icon(c.spire === 'great_spire' ? 'crown' : 'castle', 13)}
-                  <span>${escapeHtml(c.name)}</span>
-                  <span class="citadel-q-count num">${qLen}/6</span>
-                </button>
-              `;
-            })
-            .join('')}
-        </div>
-        <div class="muster-filters" role="group" aria-label="Filter units">
-          ${[
-            ['all', 'All'],
-            ['infantry', 'Infantry'],
-            ['ranged', 'Ranged'],
-            ['cavalry', 'Cavalry'],
-            ['sacred', 'Sacred'],
-            ['commanders', 'Leaders'],
-          ]
-            .map(
-              ([id, label]) => `
-                <button class="filter-pill${this.recruitFilter === id ? ' active' : ''}" data-action="filter-recruit" data-filter="${id}" type="button" aria-pressed="${this.recruitFilter === id}">${label}</button>
-              `
-            )
-            .join('')}
-        </div>
-      </div>
-    `;
-
-    const allUnitIds = [...(faction.roster || []), ...(faction.commanders || [])];
-    const filteredIds = allUnitIds.filter((uid) => this._matchesRecruitFilter(getUnitDef(uid)));
-    const visibleIds = filteredIds.length > 0 ? filteredIds : allUnitIds;
-
-    if (!this.selectedRecruitUnitId || !visibleIds.includes(this.selectedRecruitUnitId)) {
-      this.selectedRecruitUnitId = visibleIds[0] || allUnitIds[0];
-      if (this.selectedRecruitUnitId) {
-        this.recruitQty = GameState.getRecommendedRecruitBatch(this.selectedRecruitUnitId) || 1;
-      }
-    }
-
-    const selUnit = getUnitDef(this.selectedRecruitUnitId);
-    if (selUnit?.isCommander) {
-      this.recruitQty = 1;
-    } else {
-      this.recruitQty = Math.max(1, Math.min(25, this.recruitQty || 5));
-    }
-
-    // 4-Column Art-First Unit Plate Grid
-    const platesHtml = visibleIds
-      .map((uid) => {
-        const u = getUnitDef(uid);
-        if (!u) return '';
-        const selected = uid === this.selectedRecruitUnitId;
-        const unitCost = GameState.getUnitRecruitCost(state, player.id, uid, 1);
-        const art = getUnitArtDataURL(
-          u.spriteArchetype || 'infantry',
-          faction.color || '#4c6b8a',
-          faction.secondaryColor || '#cfb57f'
-        );
-        const badgeText = u.isCommander
-          ? Object.keys(u.paths || {}).length
-            ? 'Mage'
-            : 'Leader'
-          : u.isSacred || u.sacred
-            ? 'Sacred'
-            : '';
-
-        return `
-          <button
-            class="muster-plate${selected ? ' selected' : ''}${u.isSacred || u.sacred ? ' is-sacred' : ''}"
-            data-action="pick-recruit-unit"
-            data-unit-id="${escapeHtml(uid)}"
-            type="button"
-            aria-pressed="${selected}"
-            title="${escapeHtml(u.name)}"
-          >
-            ${badgeText ? `<span class="muster-plate-tag">${escapeHtml(badgeText)}</span>` : ''}
-            <span class="muster-plate-art">
-              <img src="${art}" alt="${escapeHtml(u.name)}" />
-            </span>
-            <span class="muster-plate-name">${escapeHtml(u.name)}</span>
-            <span class="muster-plate-cost num">
-              <span>${unitCost.gold}g</span>
-              ${unitCost.iron > 0 ? `<span class="dim">${unitCost.iron}fe</span>` : ''}
-            </span>
-          </button>
-        `;
-      })
-      .join('');
-
-    // Right Detail Pane for Selected Unit
-    let detailHtml = '<div class="muted-note">Select a unit to inspect and muster.</div>';
-    if (selUnit) {
-      const selArt = getUnitArtDataURL(
-        selUnit.spriteArchetype || 'infantry',
-        faction.color || '#4c6b8a',
-        faction.secondaryColor || '#cfb57f'
-      );
-      const totalCost = GameState.getUnitRecruitCost(state, player.id, selUnit.id, this.recruitQty);
-      const lackGold = totalCost.gold > player.gold + Math.max(0, netGold);
-      const lackIron = totalCost.iron > player.iron + Math.max(0, netIron);
-      const lackUnique = totalCost.unique > (unique?.amount || 0) + Math.max(0, income.uniqueIncome || 0);
-
-      const weapon = selUnit.weapon || {};
-      const rawType = weapon.type || weapon.dmgType || 'slash';
-      const dmgType = String(rawType).charAt(0).toUpperCase() + String(rawType).slice(1);
-      const weaponExtras = [];
-      if (weapon.range > 1) weaponExtras.push(`Rng ${weapon.range}`);
-      if (weapon.ammo) weaponExtras.push(`${weapon.ammo} ammo`);
-      if (weapon.reload > 1) weaponExtras.push(`Reload ${weapon.reload}r`);
-      if (weapon.an) weaponExtras.push('AN');
-      else if (weapon.ap) weaponExtras.push('AP');
-      const weaponDesc = weapon.name
-        ? `${weapon.name} (${weapon.dmg || 0} ${dmgType}${weaponExtras.length ? ` · ${weaponExtras.join(' · ')}` : ''})`
-        : 'Melee Armament';
-      const pathTags = selUnit.paths
-        ? Object.entries(selUnit.paths)
-            .map(([p, lv]) => {
-              const meta = MAGIC_PATHS[p] || { name: p, color: '#cfb57f' };
-              return `<span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(p, 12)} ${escapeHtml(meta.name)} ${lv}</span>`;
-            })
-            .join('')
-        : '';
-      const traits = [];
-      if (selUnit.isSacred || selUnit.sacred) traits.push('Sacred');
-      if (selUnit.shield) traits.push(`Shield (${selUnit.shield.parry || 3} parry)`);
-      if (selUnit.size && selUnit.size !== 2) traits.push(`Size ${selUnit.size}`);
-      if (selUnit.flying) traits.push('Flying');
-      if (selUnit.undead) traits.push('Undead');
-      if (selUnit.fear) traits.push(`Fear ${selUnit.fear}`);
-      if (selUnit.awe) traits.push(`Awe ${selUnit.awe}`);
-      if (selUnit.regen) traits.push(`Regen ${selUnit.regen}%`);
-      if (selUnit.berserk) traits.push('Berserk');
-      if (selUnit.stealthy) traits.push('Stealthy');
-      if (Array.isArray(selUnit.traits)) {
-        for (const t of selUnit.traits) {
-          if (t && !traits.includes(t)) traits.push(String(t).replace(/_/g, ' '));
-        }
-      }
-
-      const qtyControlsHtml = selUnit.isCommander
-        ? `<div class="muster-qty-row"><span class="field-label">Quantity</span><span class="muster-qty-fixed num">1 Commander</span></div>`
-        : `
-          <div class="muster-qty-row">
-            <span class="field-label">Quantity</span>
-            <div class="muster-stepper">
-              <button class="qty-btn" data-action="muster-qty" data-delta="-1" type="button" aria-label="Decrease quantity">&minus;</button>
-              <span class="qty-val num">${this.recruitQty}</span>
-              <button class="qty-btn" data-action="muster-qty" data-delta="1" type="button" aria-label="Increase quantity">+</button>
-              <span class="qty-sep" aria-hidden="true"></span>
-              ${[1, 5, 10]
-                .map(
-                  (preset) => `
-                    <button class="qty-preset${this.recruitQty === preset ? ' active' : ''}" data-action="muster-qty" data-set="${preset}" type="button">&times;${preset}</button>
-                  `
-                )
-                .join('')}
-            </div>
-          </div>
-        `;
-
-      detailHtml = `
-        <div class="muster-detail-hero">
-          <div class="muster-detail-art">
-            <img src="${selArt}" alt="${escapeHtml(selUnit.name)}" />
-          </div>
-          <div class="muster-detail-head">
-            <div class="muster-detail-kicker">${escapeHtml(selUnit.isCommander ? 'Commander' : (selUnit.role || 'Infantry'))}${selUnit.isSacred || selUnit.sacred ? ' · Sacred' : ''}</div>
-            <h3 class="muster-detail-name">${escapeHtml(selUnit.name)}</h3>
-            <div class="muster-detail-weapon">${escapeHtml(weaponDesc)}</div>
-            ${pathTags ? `<div class="path-pill-row">${pathTags}</div>` : ''}
-          </div>
-        </div>
-
-        <div class="muster-stat-grid num">
-          <div class="muster-stat"><span>HP</span><strong>${selUnit.hp ?? 10}</strong></div>
-          <div class="muster-stat"><span>Prot</span><strong>${selUnit.prot ?? 0}</strong></div>
-          <div class="muster-stat"><span>Att</span><strong>${selUnit.att ?? 10}</strong></div>
-          <div class="muster-stat"><span>Def</span><strong>${selUnit.def ?? 10}</strong></div>
-          <div class="muster-stat"><span>Str</span><strong>${selUnit.str ?? 10}</strong></div>
-          <div class="muster-stat"><span>Mor</span><strong>${selUnit.morale ?? 10}</strong></div>
-          <div class="muster-stat"><span>MR</span><strong>${selUnit.mr ?? 10}</strong></div>
-          <div class="muster-stat"><span>Move</span><strong>${selUnit.move ?? 10}</strong></div>
-        </div>
-
-        ${
-          traits.length > 0
-            ? `<div class="muster-traits">${traits.map((t) => `<span class="muster-trait-pill">${escapeHtml(t)}</span>`).join('')}</div>`
-            : ''
-        }
-
-        <div class="muster-order-box">
-          ${qtyControlsHtml}
-
-          <div class="muster-cost-row num">
-            <span class="field-label">Order Cost</span>
-            <span class="muster-cost-vals">
-              <span class="cost-chip${lackGold ? ' over' : ''}">${icon('coin', 13)} ${totalCost.gold}g</span>
-              ${totalCost.iron > 0 ? `<span class="cost-chip${lackIron ? ' over' : ''}">${icon('anvil', 13)} ${totalCost.iron} iron</span>` : ''}
-              ${totalCost.unique > 0 ? `<span class="cost-chip${lackUnique ? ' over' : ''}">${totalCost.unique} ${escapeHtml(unique?.name || '')}</span>` : ''}
-            </span>
-          </div>
-
-          <button
-            class="muster-repeat-toggle${this.recruitRepeat ? ' active' : ''}"
-            data-action="toggle-muster-repeat"
-            type="button"
-            aria-pressed="${this.recruitRepeat}"
-          >
-            ${icon('repeat', 13)}
-            <span>Standing order — repeat every turn</span>
-            <span class="repeat-state">${this.recruitRepeat ? 'ON' : 'OFF'}</span>
-          </button>
-
-          <button
-            class="btn btn-gold muster-cta"
-            data-action="muster-selected"
-            data-prov-id="${activeCitadel.id}"
-            data-unit-id="${escapeHtml(selUnit.id)}"
-            data-count="${this.recruitQty}"
-            type="button"
-            ${full ? 'disabled' : ''}
-          >
-            <span>${full ? 'Queue Full (6 / 6)' : `Muster ${this.recruitQty} ${escapeHtml(batchName(selUnit, this.recruitQty))}`}</span>
-            <span class="num">${totalCost.gold}g</span>
-          </button>
-        </div>
-      `;
-    }
-
-    // Bottom 6 Visual Queue Slots
-    const slotCells = [];
-    for (let idx = 0; idx < 6; idx++) {
-      const item = queue[idx];
-      if (item) {
-        const u = getUnitDef(item.unitId);
-        const qArt = getUnitArtDataURL(
-          u?.spriteArchetype || 'infantry',
-          faction.color || '#4c6b8a',
-          faction.secondaryColor || '#cfb57f'
-        );
-        const eta = forecast.get(item) || `Turn ${state.turn + 1}`;
-        slotCells.push(`
-          <div class="muster-slot filled" title="${escapeHtml(u?.name || item.unitId)} · ${escapeHtml(eta)}">
-            <span class="muster-slot-art"><img src="${qArt}" alt="" /></span>
-            <div class="muster-slot-info">
-              <div class="muster-slot-top">
-                <strong class="num">&times;${item.count}</strong>
-                <span class="muster-slot-name">${escapeHtml(u?.name || item.unitId)}</span>
-              </div>
-              <div class="muster-slot-eta">${escapeHtml(eta)}</div>
-            </div>
-            <div class="muster-slot-btns">
-              <button
-                class="slot-icon-btn${item.repeat ? ' active' : ''}"
-                data-action="toggle-repeat"
-                data-prov-id="${activeCitadel.id}"
-                data-index="${idx}"
-                type="button"
-                aria-label="Repeat ${escapeHtml(u?.name || '')} every turn"
-                aria-pressed="${item.repeat}"
-                title="${item.repeat ? 'Standing order ON — click to stop' : 'Make standing order'}"
-              >${icon('repeat', 12)}</button>
-              <button
-                class="slot-icon-btn"
-                data-action="remove-queue"
-                data-prov-id="${activeCitadel.id}"
-                data-index="${idx}"
-                type="button"
-                aria-label="Cancel ${escapeHtml(u?.name || '')} order"
-                title="Cancel order"
-              >${icon('close', 12)}</button>
-            </div>
-          </div>
-        `);
-      } else {
-        slotCells.push(`
-          <div class="muster-slot empty">
-            <span class="muster-slot-empty-num num">${idx + 1}</span>
-            <span class="muster-slot-empty-txt">Open Slot</span>
-          </div>
-        `);
-      }
-    }
-
-    this.elBody.innerHTML = `
-      ${tabsHtml}
-      <div class="muster-layout">
-        <div class="muster-catalog-col">
-          <div class="muster-grid">${platesHtml}</div>
-        </div>
-        <aside class="muster-detail-col">${detailHtml}</aside>
-      </div>
-      <div class="muster-queue-strip">
-        <div class="muster-queue-head">
-          <span>Muster Queue · ${escapeHtml(activeCitadel.name)}</span>
-          <label>Rally
-            <select class="iron-select" data-control="rally" title="Troops reinforce this army or tile after battles if a friendly path exists. Commanders stay at the fort.">
-              <option value="">Local garrison</option>
-              <optgroup label="Follow army">${hosts.map(a => rallyOption(`army:${a.id}`, a.name)).join('')}</optgroup>
-              <optgroup label="Friendly tile">${connected.map(t => rallyOption(`tile:${t.id}`, `${t.name} · ${t.col+1},${t.row+1}`)).join('')}</optgroup>
-            </select>
-          </label>
-          <span class="dim num">${queue.length} / 6 slots · Paid on End Turn</span>
-        </div>
-        <div class="muster-slots-row" aria-live="polite">${slotCells.join('')}</div>
-      </div>
-    `;
-  }
-
-  // ==========================================================================
   // 2. MAGIC (Research | Rituals | Forge)
   // ==========================================================================
 
@@ -767,9 +324,9 @@ export class ModalManager {
     }
 
     const guidance = {
-      research: 'Choose one school. Your mages study it automatically each turn.',
-      rituals: 'Choose a mage and a target. Each mage can cast once per turn.',
-      forge: 'Forge with gems, then equip an item from the vault.',
+      research: 'Choose one school. Your mages study it automatically each turn. Battle spells marked with gems burn only what the caster carries.',
+      rituals: 'Choose a mage and a target. Each mage can cast once per turn. Rituals spend treasury gems, not the gems mages carry.',
+      forge: 'Forge with treasury gems, then equip an item from the vault.',
     };
     this._setHeader('book', 'Magic', guidance[this.activeTab], [
       { id: 'research', label: 'Research' },
@@ -811,7 +368,9 @@ export class ModalManager {
         } else {
           nextUnlocks = SPELLS.filter((sp) => sp.school === sid && sp.tier === lv + 1)
             .slice(0, 3)
-            .map((sp) => sp.name);
+            .map((sp) => sp.gemCost > 0
+              ? `${sp.name} (${sp.gemCost} ${MAGIC_PATHS[sp.path].name} gem${sp.gemCost === 1 ? '' : 's'}${sp.kind === 'combat' ? '' : ', ritual'})`
+              : sp.name);
         }
       }
 
@@ -861,8 +420,9 @@ export class ModalManager {
     }
 
     const rituals = GameState.getAvailableRitualsForNation(state, player.id);
+    const freeGems = (p) => GameState.getAvailableGems(state, player.id, p);
     const caster = mageArmies.find((a) => a.id === this.selectedCasterArmyId)
-      || mageArmies.find(a => rituals.some(sp => player.gems[sp.path] >= sp.gemCost &&
+      || mageArmies.find(a => rituals.some(sp => freeGems(sp.path) >= sp.gemCost &&
         ritualCasters(a, sp).some(cmd => !cmd.actedThisTurn))) || mageArmies[0];
     this.selectedCasterArmyId = caster.id;
 
@@ -872,10 +432,10 @@ export class ModalManager {
     const hasFriendlyLand = [targetProv.id, ...targetProv.neighbors].some(id => allProvs[id]?.ownerId === player.id);
 
     // Non-zero gem strip
-    const gemPills = PATH_LIST.filter((p) => (player.gems?.[p] || 0) > 0)
+    const gemPills = PATH_LIST.filter((p) => freeGems(p) > 0)
       .map((p) => {
         const meta = MAGIC_PATHS[p];
-        return `<span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(p, 12)} ${meta.name} ${Math.floor(player.gems[p])}</span>`;
+        return `<span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(p, 12)} ${meta.name} ${freeGems(p)}</span>`;
       })
       .join('');
 
@@ -899,7 +459,7 @@ export class ModalManager {
     const ritualCards = rituals
       .map((sp) => {
         const eligible = ritualCasters(caster, sp);
-        const stock = Math.floor(player.gems?.[sp.path] || 0);
+        const stock = freeGems(sp.path);
         const cost = sp.gemCost || 1;
         const meta = MAGIC_PATHS[sp.path] || { color: '#b89558', name: sp.path };
         const ours = targetProv.ownerId === player.id;
@@ -969,7 +529,7 @@ export class ModalManager {
               .join('')}
           </select>
         </label>
-        <div class="path-pill-row">${gemPills || '<span class="dim">No gems</span>'}</div>
+        <div class="path-pill-row">${gemPills || '<span class="dim">No gems free in the treasury</span>'}</div>
       </div>
       <div class="card-grid-2">
         ${ritualCards || '<div class="muted-note">Study Conjuration to unlock summoning rituals, or recruit mages with new kinds of magic.</div>'}
@@ -1094,7 +654,7 @@ export class ModalManager {
     const artCards = filtered
       .map((art) => {
         const { gemCost } = GameState.getArtifactForgeCost(state, player.id, art.id);
-        const stock = Math.floor(player.gems?.[art.path] || 0);
+        const stock = GameState.getAvailableGems(state, player.id, art.path);
         const unlocked = availableIds.has(art.id);
         const canForge = unlocked && stock >= gemCost;
         const meta = MAGIC_PATHS[art.path] || { name: art.path, color: '#b89558' };
@@ -1112,7 +672,7 @@ export class ModalManager {
             </div>
             <div class="ledger-card-desc">${escapeHtml(formatArtifactSpecs(art))}</div>
             <div class="ledger-card-foot">
-              <span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(art.path, 12)} ${meta.name} ${art.pathLevel || 1} · ${stock} held</span>
+              <span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(art.path, 12)} ${meta.name} ${art.pathLevel || 1} · ${stock} in treasury</span>
               <button
                 class="btn btn-sm ${canForge ? 'btn-bronze' : 'btn-iron'}"
                 data-action="forge-artifact"
@@ -1270,7 +830,10 @@ export class ModalManager {
     const state = this.state;
     const fought = b => (b.attacker?.nationId ?? b.attackerNationId) === player.id ||
       (b.defender?.nationId ?? b.defenderNationId) === player.id;
+    // Foreign wars are only recorded where someone was there to see them.
     const battles = [...(state.battleHistory || [])].reverse()
+      .filter(b => fought(b) || state.revealMap ||
+        (b.provinceId != null && tileReport(state, b.provinceId).turn >= b.turn))
       .sort((a, b) => b.turn - a.turn || Number(fought(b)) - Number(fought(a)));
 
     if (battles.length === 0) {
@@ -1332,7 +895,8 @@ export class ModalManager {
   // ==========================================================================
 
   _renderMenu() {
-    this._setHeader('menu', 'Game Menu', 'Saves, Audio & Campaign Options');
+    const seed = this.state?.seed ?? this.state?.map?.seed;
+    this._setHeader('menu', 'Game Menu', seed != null ? `Map Seed #${seed} · Saves, Audio & Campaign Options` : 'Saves, Audio & Campaign Options');
     const prefs = this.callbacks.getPrefs?.() || { replaySpeed: 1 };
     const slots = this.callbacks.listSaveSlots?.() || [];
 
@@ -1462,31 +1026,37 @@ export class ModalManager {
   // ==========================================================================
 
   _renderCodex() {
-    this._setHeader('book', 'Rules Guide', 'Your first turn');
+    this._setHeader('book', 'Rules Guide', 'Controls & Campaign Basics');
     this.elBody.innerHTML = `
       <div class="card-grid-2">
         <div class="ledger-card">
-          <div class="ledger-card-title">1. Choose a destination</div>
+          <div class="ledger-card-title">1. Left-Click Select · Right-Click March or Intercept</div>
           <div class="ledger-card-desc">
-            Click any land tile to plan a march. <strong>Shift-click</strong> to inspect first. Roads and open ground cost 1 MP, rough ground 2. Gold or red tracks end at this turn’s stop; dashes continue next turn. Armies claim empty tiles as they move and stop for battle. All orders resolve on <strong>End Turn</strong>.
+            <strong>Left-click</strong> selects a tile. Pick one of its commanders (Shift-click for several), then <strong>Right-click</strong> a tile to plot a march, or <strong>Right-click an enemy army</strong> to issue a crimson <strong>Follow &amp; Attack</strong> order. Standard marches resolve first, then pursuers track their target's new position along the shortest passable path.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">2. Raise reinforcements</div>
+          <div class="ledger-card-title">2. Armies &amp; Recruitment</div>
           <div class="ledger-card-desc">
-            <strong>Muster [R]</strong> queues troops at your capital or citadels. Set a rally point to reinforce a host or friendly tile after battles. If the route is cut, troops stay at the fort.
+            Press <strong>R</strong> on a tile you hold to recruit and manage its troops. <strong>Click</strong> a unit to recruit one, <strong>Shift-click</strong> for five, <strong>right-click</strong> to take one back. The strip below shows what arrives each turn, and <strong>Repeat</strong> trains the whole list again and again. To move troops, click or box-select them, then click the army they should join. <strong>Battle plan</strong> sets where each unit stands, what it does and which spells your mages cast. <strong>Manage [T]</strong> lists every holding and commander.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">3. Choose your magic</div>
+          <div class="ledger-card-title">3. Dominions 6 Commander Orders</div>
           <div class="ledger-card-desc">
-            <strong>Magic [G]</strong> sets what your mages study each turn. Research Construction to forge gear. Search your lands for hidden sites that yield gems for rituals and gear.
+            Commanders can <strong>Sneak</strong> (−1 MP stealth march), <strong>Hide</strong> (conceal from enemy pursuit + ambush bonus), <strong>Maintain Siege</strong> (+35% wall damage), <strong>Storm Castle</strong> (direct breach assault), and <strong>Construct</strong> Watchtowers, Citadels, or Temple Shrines. Priests also <strong>Preach</strong> &amp; <strong>Sanctify</strong>; Mages <strong>Study</strong>, <strong>Search</strong>, &amp; cast <strong>Rituals</strong>.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">4. End the turn</div>
+          <div class="ledger-card-title">4. End Turn (Two-Phase WeGo)</div>
           <div class="ledger-card-desc">
-            Press <strong>Space</strong> to resolve orders and watch your battles. Open <strong>Realm [P]</strong> to locate thrones. Capture enough throne points and hold them for two turns to win.
+            Press <strong>Space</strong> to resolve turns: Phase 1 standard marches execute first, then Phase 2 reactive pursuits intercept moving enemies, followed by battles, sieges, construction, and recruitment. Capture and hold enough <strong>Ascension Thrones</strong> to win.
+          </div>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-title">5. Independents</div>
+          <div class="ledger-card-desc">
+            <strong>Lairs</strong> send out raiding bands until someone takes them. Bands pillage open land and capture villages and mines left unguarded, and they grow every turn. Garrison your border sites and clear the nearest lairs early: each one pays gold and gems.
           </div>
         </div>
       </div>
@@ -1506,67 +1076,6 @@ export class ModalManager {
     switch (action) {
       case 'cancel-order':
         this.callbacks.onCancelOrder?.(Number(btn.dataset.index));
-        break;
-      case 'pick-citadel':
-        this.selectedCitadelId = Number(btn.dataset.provId);
-        sound.playClick();
-        this.refresh();
-        break;
-      case 'filter-recruit':
-        this.recruitFilter = btn.dataset.filter || 'all';
-        sound.playClick();
-        this.refresh();
-        break;
-      case 'pick-recruit-unit': {
-        const uid = btn.dataset.unitId;
-        if (uid) {
-          this.selectedRecruitUnitId = uid;
-          const u = getUnitDef(uid);
-          this.recruitQty = u?.isCommander ? 1 : (GameState.getRecommendedRecruitBatch(uid) || 5);
-          sound.playClick();
-          this.refresh();
-        }
-        break;
-      }
-      case 'muster-qty': {
-        const u = getUnitDef(this.selectedRecruitUnitId);
-        if (!u?.isCommander) {
-          if (btn.dataset.set != null) {
-            this.recruitQty = Math.max(1, Math.min(25, Number(btn.dataset.set) || 1));
-          } else if (btn.dataset.delta != null) {
-            this.recruitQty = Math.max(1, Math.min(25, (this.recruitQty || 1) + Number(btn.dataset.delta)));
-          }
-          sound.playClick();
-          this.refresh();
-        }
-        break;
-      }
-      case 'toggle-muster-repeat':
-        this.recruitRepeat = !this.recruitRepeat;
-        sound.playClick();
-        this.refresh();
-        break;
-      case 'muster-selected':
-        this.callbacks.onQueueRecruit?.(
-          Number(btn.dataset.provId),
-          btn.dataset.unitId,
-          Number(btn.dataset.count) || 1,
-          this.recruitRepeat
-        );
-        break;
-      case 'queue-unit':
-        this.callbacks.onQueueRecruit?.(
-          Number(btn.dataset.provId),
-          btn.dataset.unitId,
-          Number(btn.dataset.count) || 1,
-          false
-        );
-        break;
-      case 'toggle-repeat':
-        this.callbacks.onToggleRecruitRepeat?.(Number(btn.dataset.provId), Number(btn.dataset.index));
-        break;
-      case 'remove-queue':
-        this.callbacks.onRemoveRecruitItem?.(Number(btn.dataset.provId), Number(btn.dataset.index));
         break;
       case 'set-research':
         this.callbacks.onSetResearchTarget?.(btn.dataset.school);
@@ -1599,6 +1108,10 @@ export class ModalManager {
       case 'locate-prov':
         this.close();
         this.callbacks.onLocateProvince?.(Number(btn.dataset.provId));
+        break;
+      case 'locate-army':
+        this.close();
+        this.callbacks.onLocateArmy?.(btn.dataset.armyId);
         break;
       case 'watch-battle':
         this.close();
@@ -1658,10 +1171,6 @@ export class ModalManager {
     if (ctrl === 'ritual-caster') this.selectedCasterArmyId = sel.value;
     else if (ctrl === 'ritual-target') this.selectedTargetProvId = Number(sel.value);
     else if (ctrl === 'equip-army') this.selectedEquipArmyId = sel.value;
-    else if (ctrl === 'rally') {
-      const [kind, id] = sel.value.split(':');
-      this.callbacks.onSetRally?.(this.selectedCitadelId, kind === 'tile' ? Number(id) : null, kind === 'army' ? id : null);
-    }
     else return;
     this.render();
     this.elBody.querySelector(`select[data-control="${ctrl}"]`)?.focus({ preventScroll: true });

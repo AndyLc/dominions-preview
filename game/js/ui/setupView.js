@@ -74,6 +74,7 @@ export class SetupView {
     this.activeFilter = 'all';
     this.mapPreset = 'standard';
     this.aiDifficulty = 'standard';
+    this.wilds = 'wild';
     this.seed = Math.floor(100000 + Math.random() * 899999);
 
     this.pretender = {
@@ -106,8 +107,11 @@ export class SetupView {
     this.elDrawerBody = document.getElementById('pretender-drawer-body');
     this.elPoints = document.getElementById('pretender-points');
     this.elSeed = document.getElementById('seed-display');
+    this.elSeedInput = document.getElementById('seed-input');
+    this.elBtnRollSeed = document.getElementById('btn-roll-seed');
     this.elBtnRecommended = document.getElementById('btn-apply-recommended');
     this.elAiDifficulty = document.getElementById('ai-difficulty-toggle');
+    this.elWilds = document.getElementById('wilds-toggle');
     this.elChassisList = document.getElementById('pretender-chassis-list');
     this.elAwakeToggle = document.getElementById('pretender-awake-toggle');
     this.elScales = document.getElementById('pretender-scales');
@@ -116,7 +120,7 @@ export class SetupView {
   }
 
   _bindEvents() {
-    for (const group of [this.elPresetSelector, this.elAiDifficulty, this.elAwakeToggle]) {
+    for (const group of [this.elPresetSelector, this.elAiDifficulty, this.elWilds, this.elAwakeToggle]) {
       group.addEventListener('keydown', (e) => {
         if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
         const choices = [...group.querySelectorAll('[role="radio"]')];
@@ -191,10 +195,42 @@ export class SetupView {
       });
     }
 
+    this.elWilds.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      this.wilds = btn.dataset.wilds;
+      sound.playClick();
+      this._renderWilds();
+    });
+
     if (this.elSeed) {
       this.elSeed.addEventListener('click', () => {
         this.seed = Math.floor(100000 + Math.random() * 899999);
         sound.playClick();
+        this._renderSeed();
+      });
+    }
+    if (this.elBtnRollSeed) {
+      this.elBtnRollSeed.addEventListener('click', () => {
+        this.seed = Math.floor(100000 + Math.random() * 899999);
+        sound.playClick();
+        this._renderSeed();
+      });
+    }
+    if (this.elSeedInput) {
+      this.elSeedInput.addEventListener('change', () => {
+        const raw = String(this.elSeedInput.value || '').trim();
+        let parsed = Number.parseInt(raw, 10);
+        if (!Number.isFinite(parsed) || String(parsed) !== raw) {
+          // Hash arbitrary text seeds deterministically into a positive 32-bit integer
+          let h = 2166136261 >>> 0;
+          for (let i = 0; i < raw.length; i++) {
+            h ^= raw.charCodeAt(i);
+            h = Math.imul(h, 16777619) >>> 0;
+          }
+          parsed = (h % 899999) + 100000;
+        }
+        this.seed = Math.abs(parsed) || 100001;
         this._renderSeed();
       });
     }
@@ -346,6 +382,7 @@ export class SetupView {
       mapPreset: this.mapPreset,
       difficulty: this.aiDifficulty,
       aiDifficulty: this.aiDifficulty,
+      wilds: this.wilds,
       seed: this.seed,
       pretenderChassisId: this.pretender.chassisId,
       awakening: this.pretender.awakeMode,
@@ -377,6 +414,7 @@ export class SetupView {
     this._renderFactionGrid();
     this._renderShowcase();
     this._renderMapPresets();
+    this._renderSeed();
     this._syncDrawer();
   }
 
@@ -387,7 +425,7 @@ export class SetupView {
       this.elBtnToggleCustomize.classList.toggle('active', this.drawerOpen);
       this.elBtnToggleCustomize.setAttribute('aria-expanded', this.drawerOpen ? 'true' : 'false');
       const txt = this.elBtnToggleCustomize.querySelector('.customize-toggle-text');
-      if (txt) txt.textContent = this.drawerOpen ? 'Done' : 'Pretender';
+      if (txt) txt.textContent = this.drawerOpen ? 'Done' : 'Customize';
     }
     if (this.elDrawerBody) {
       this.elDrawerBody.classList.toggle('collapsed', !this.drawerOpen);
@@ -581,6 +619,7 @@ export class SetupView {
     this._renderPointsBadge();
     this._renderSeed();
     this._renderAiDifficulty();
+    this._renderWilds();
     this._renderChassisList();
     this._renderAwakeToggle();
     this._renderScales(true);
@@ -596,14 +635,26 @@ export class SetupView {
   }
 
   _renderSeed() {
-    if (!this.elSeed) return;
-    this.elSeed.textContent = `Seed #${this.seed}`;
+    if (this.elSeed) this.elSeed.textContent = `Seed #${this.seed}`;
+    if (this.elSeedInput && document.activeElement !== this.elSeedInput) {
+      this.elSeedInput.value = String(this.seed);
+    }
   }
 
   _renderAiDifficulty() {
     if (!this.elAiDifficulty) return;
     this.elAiDifficulty.querySelectorAll('.seg-btn').forEach((btn) => {
       const active = btn.dataset.difficulty === this.aiDifficulty;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('role', 'radio');
+      btn.setAttribute('aria-checked', active);
+      btn.tabIndex = active ? 0 : -1;
+    });
+  }
+
+  _renderWilds() {
+    this.elWilds.querySelectorAll('.seg-btn').forEach((btn) => {
+      const active = btn.dataset.wilds === this.wilds;
       btn.classList.toggle('active', active);
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', active);

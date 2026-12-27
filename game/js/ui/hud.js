@@ -4,35 +4,15 @@
 // ============================================================================
 
 import * as GameState from '../engine/gameState.js';
-import { estimateBattleOdds } from '../engine/combat.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
-import {
-  MAGIC_PATHS,
-  PATH_LIST,
-  RESEARCH_SCHOOLS,
-  RESEARCH_TIER_COSTS,
-  MAX_RESEARCH_TIER,
-  TERRAIN_TYPES,
-  SPIRE_TYPES,
-  POI_TYPES,
-} from '../data/constants.js';
+import { MAGIC_PATHS, PATH_LIST, RESEARCH_SCHOOLS, RESEARCH_TIER_COSTS, MAX_RESEARCH_TIER } from '../data/constants.js';
 import { getUnitDef } from '../data/units.js';
-import {
-  ARTIFACTS_BY_ID,
-  EQUIPMENT_SLOTS,
-  normalizeEquipmentItems,
-  isOffhandLockedByTwoHand,
-} from '../data/spells.js';
-import { getPortraitDataURL, getUnitArtDataURL, getSpireArtDataURL } from '../render/sprites.js';
+import { CommandPanel } from './commandPanel.js';
+import { escapeHtml } from './format.js';
 import { icon, pathIcon, seasonIcon, factionCrest, realmName } from './icons.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
+import { MusterScreen } from './musterScreen.js';
+import { TilePanel } from './tilePanel.js';
+import { unitCardHtml } from './unitCard.js';
 
 function formatDelta(n) {
   const v = Math.round(n || 0);
@@ -41,110 +21,12 @@ function formatDelta(n) {
   return '+0';
 }
 
-export function getCommanderPaths(commander) {
-  const unit = getUnitDef(commander.commanderUnitId || commander.unitId);
-  const out = { ...unit?.paths };
-  for (const id of Object.values(commander.items || {})) {
-    const boosts = ARTIFACTS_BY_ID[id]?.bonuses?.pathBoost;
-    for (const [path, level] of Object.entries(boosts || {})) {
-      out[path] = (out[path] || 0) + level;
-    }
-  }
-  return out;
-}
-
-export function getArmyMagePaths(army) {
-  const out = getCommanderPaths(army);
-  for (const sub of army.subCommanders || []) {
-    for (const [path, level] of Object.entries(getCommanderPaths(sub))) {
-      out[path] = Math.max(out[path] || 0, level);
-    }
-  }
-  return out;
-}
-
-export function isSoloMageArmy(army) {
-  if (!army) return false;
-  const mage = Object.values(getArmyMagePaths(army)).some(level => level > 0);
-  return mage && GameState.getArmyTotalCount(army) <= 1;
-}
-
-export function getTroopMergeOptions(state, selected) {
-  const destination = selected.movePath?.at(-1) ?? selected.targetProvinceId;
-  const excludeArmyIds = state.armies.filter(a => {
-    if (!a.alive || a.id === selected.id || a.provinceId !== selected.provinceId ||
-        a.nationId !== selected.nationId) return false;
-    if (['search_here', 'auto_search', 'site_search', 'auto_research'].includes(a.stance)) return true;
-    if (a.targetProvinceId != null && (a.movePath?.at(-1) ?? a.targetProvinceId) !== destination) return true;
-    const mage = Object.values(getArmyMagePaths(a)).some(level => level > 0);
-    // Never pull a stationary mage into a marching host, even if it has an escort.
-    return mage && (GameState.getArmyTotalCount(a) <= 1 ||
-      (a.targetProvinceId == null && selected.targetProvinceId != null));
-  }).map(a => a.id);
-  return { preferredArmyId: selected.id, excludeArmyIds };
-}
-
-function tileDetails(tile) {
-  const def = POI_TYPES[tile.poi];
-  const details = [`Tile ${tile.col + 1}, ${tile.row + 1}`, `${tile.road ? 'Road · ' : ''}${tile.moveCost} MP`];
-  if (def?.researchBonus) details.push(`+${def.researchBonus} research`);
-  if (def?.population) details.push(`${tile.population.toLocaleString()} people`);
-  return `<div class="muted-note">${details.join(' · ')}${def ? `<br>${escapeHtml(tile.looted ? 'Treasury plundered.' : def.desc)}` : ''}</div>`;
-}
-
-function canRecruitInProvince(prov) {
-  return prov && (prov.spire === 'citadel' || prov.spire === 'great_spire');
-}
-
-function computeThreatTier(defPower, totalCount) {
-  if (totalCount <= 0 || defPower <= 0) return { label: 'Undefended', cls: 'badge-good' };
-  if (defPower < 260) return { label: 'Light', cls: 'badge-good' };
-  if (defPower < 540) return { label: 'Moderate', cls: 'badge-bronze' };
-  if (defPower < 920) return { label: 'Strong', cls: 'badge-warn' };
-  return { label: 'Elite', cls: 'badge-danger' };
-}
-
-function mapOddsToBadge(odds) {
-  const cls = { Even: 'badge-bronze', Risky: 'badge-warn', Deadly: 'badge-danger' };
-  const labels = { Favored: 'Strongly favored', Likely: 'Favored', Free: 'Strongly favored' };
-  return { label: labels[odds.short] || odds.short, cls: cls[odds.short] || 'badge-good' };
-}
-
-function roleLabel(u) {
-  if (!u) return 'Troop';
-  if (u.isCommander) return u.paths && Object.keys(u.paths).length ? 'Mage' : 'Commander';
-  if (u.role) {
-    const r = String(u.role).replace(/_/g, ' ');
-    return r.charAt(0).toUpperCase() + r.slice(1);
-  }
-  if ((u.range || 0) > 1) return 'Ranged';
-  if ((u.prot || 0) >= 14) return 'Heavy';
-  return 'Infantry';
-}
-
-function indieThreat(info) {
-  if (!info.totalCount) return { label: 'Undefended', cls: 'badge-good' };
-  const cls = { weak: 'badge-good', moderate: 'badge-bronze', strong: 'badge-warn', elite: 'badge-danger' };
-  const level = info.threatLevel;
-  return { label: level === 'weak' ? 'Light' : level[0].toUpperCase() + level.slice(1), cls: cls[level] };
-}
-
-function getActiveTactic(army) {
-  const f = army.formation || 'line';
-  const d = army.doctrine || 'balanced';
-  if (f === 'wedge' || d === 'evocation') return 'aggressive';
-  if (f === 'phalanx' || f === 'guard_cmd' || d === 'buff') return 'defensive';
-  return 'balanced';
-}
-
 export class CampaignHUD {
   constructor(callbacks = {}) {
     this.callbacks = callbacks;
     this.state = null;
     this.selectedProvinceId = null;
     this.selectedArmyId = null;
-    this.lastArmyId = null;
-    this.gearOpen = false;
 
     this._cacheElements();
     this._bindEvents();
@@ -164,28 +46,21 @@ export class CampaignHUD {
     if (this.elResGold?.querySelector('.metric-svg')) {
       this.elResGold.querySelector('.metric-svg').innerHTML = icon('coin', 15);
     }
+    this.elGoldPopover = document.getElementById('gold-popover');
     this.elResIron = document.getElementById('res-iron');
     if (this.elResIron?.querySelector('.metric-svg')) {
       this.elResIron.querySelector('.metric-svg').innerHTML = icon('anvil', 15);
     }
-    this.elResGemsBtn = document.getElementById('res-gems');
-    this.elGemsTotalText = document.getElementById('gems-total-text');
+    this.elIronPopover = document.getElementById('iron-popover');
+    this.elResGems = document.getElementById('res-gems');
     this.elGemsPopover = document.getElementById('gems-popover');
 
     this.elResearchBtn = document.getElementById('btn-research-progress');
     this.elResearchLabel = document.getElementById('research-label');
     this.elResearchBarFill = document.getElementById('research-bar-fill');
 
-    this.elHostDock = document.getElementById('host-dock');
-
-    this.elInspectorCard = document.getElementById('inspector-card');
-    this.elInspectorHero = document.getElementById('inspector-hero');
-    this.elInspectorHeroArt = document.getElementById('inspector-hero-art');
-    this.elInspectorTitle = document.getElementById('inspector-title');
-    this.elInspectorSubtitle = document.getElementById('inspector-subtitle');
-    this.elInspectorModeTabs = document.getElementById('inspector-mode-tabs');
+    this.elUnitCard = document.getElementById('unit-flyout');
     this.elBtnCloseInspector = document.getElementById('btn-close-inspector');
-    this.elInspectorBody = document.getElementById('inspector-body');
 
     this.elChronicleStrip = document.getElementById('btn-chronicle-strip');
     this.elTickerFeed = document.getElementById('event-ticker-feed');
@@ -203,16 +78,28 @@ export class CampaignHUD {
       this.elResearchBtn.addEventListener('click', () => this.callbacks.onOpenModal?.('grimoire', { tab: 'research' }));
     }
 
-    if (this.elResGemsBtn) {
-      this.elResGemsBtn.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || (e.key === 'Escape' && !this.elGemsPopover.classList.contains('hidden'))) {
-          e.preventDefault();
-          if (!e.repeat) this.elGemsPopover.classList.toggle('hidden');
-        }
+    if (this.elResGems) {
+      this.elResGems.innerHTML = PATH_LIST.map((p) => `
+        <button class="gem-cell" data-path="${p}" type="button" aria-describedby="gems-popover" style="--path:${MAGIC_PATHS[p].color}">
+          ${pathIcon(p, 14)}<span class="gem-count num">0</span>
+        </button>
+      `).join('');
+      const show = (e) => {
+        const cell = e.target.closest?.('.gem-cell');
+        if (!cell) return;
+        this.elGemsPopover.classList.remove('hidden');
+        this._renderGemLedger(cell.dataset.path);
+      };
+      this.elResGems.addEventListener('pointerover', show);
+      this.elResGems.addEventListener('focusin', show);
+      this.elResGems.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape' || this.elGemsPopover.classList.contains('hidden')) return;
+        e.preventDefault();
+        e.stopPropagation();
+        this.elGemsPopover.classList.add('hidden');
       });
-      this.elResGemsBtn.addEventListener('blur', () => this.elGemsPopover.classList.remove('hidden'));
-      this.elResGemsBtn.addEventListener('click', () => {
-        this.callbacks.onOpenModal?.('grimoire', { tab: 'rituals' });
+      this.elResGems.addEventListener('click', (e) => {
+        if (e.target.closest('.gem-cell')) this.callbacks.onOpenModal?.('grimoire', { tab: 'rituals' });
       });
     }
 
@@ -222,18 +109,9 @@ export class CampaignHUD {
       });
     }
 
-    if (this.elInspectorModeTabs) {
-      this.elInspectorModeTabs.addEventListener('click', (e) => {
-        const btn = e.target.closest('.mode-tab-btn');
-        if (!btn) return;
-        if (btn.dataset.mode === 'province') this.callbacks.onSelectProvince?.(this.selectedProvinceId);
-        else this.callbacks.onSelectArmy?.(this.lastArmyId);
-      });
-    }
-
-    if (this.elInspectorBody) {
-      this.elInspectorBody.addEventListener('click', (e) => this._handleInspectorClick(e));
-    }
+    this.panel = new TilePanel(this);
+    this.command = new CommandPanel(this);
+    this.muster = new MusterScreen(this);
 
     if (this.elChronicleStrip) {
       this.elChronicleStrip.addEventListener('click', () => {
@@ -241,23 +119,16 @@ export class CampaignHUD {
       });
     }
 
-    if (this.elHostDock) {
-      this.elHostDock.addEventListener('click', (e) => {
-        const card = e.target.closest('.host-card');
-        if (!card) return;
-        const armyId = card.dataset.armyId;
-        const provId = card.dataset.provId != null ? Number(card.dataset.provId) : null;
-        if (armyId) this.callbacks.onSelectArmy?.(armyId, provId);
-      });
-    }
-
     if (this.elBtnEndTurn) {
-      this.elBtnEndTurn.addEventListener('click', () => this.callbacks.onEndTurn?.());
+      this.elBtnEndTurn.addEventListener('click', (e) => {
+        if (e.target.closest('#idle-army-count')) this.callbacks.onNextIdle?.();
+        else this.callbacks.onEndTurn?.();
+      });
     }
   }
 
-  _handleInspectorClick(e) {
-    const btn = e.target.closest('[data-action]');
+  /** Runs the order named by a button in the tile sidebar or the command panel. */
+  runAction(e, btn = e.target.closest('[data-action]')) {
     if (!btn || !this.state) return;
 
     const action = btn.dataset.action;
@@ -274,14 +145,8 @@ export class CampaignHUD {
       case 'inspect-target':
         this.callbacks.onSelectProvince?.(provId);
         break;
-      case 'march-here':
-        this.callbacks.onOrderArmyMove?.(armyId, provId);
-        break;
       case 'cancel-move':
         this.callbacks.onCancelArmyMove?.(armyId);
-        break;
-      case 'recruit-prov':
-        this.callbacks.onOpenModal?.('recruit', { provinceId: provId });
         break;
       case 'build-citadel':
         this.callbacks.onBuildCitadel?.(provId);
@@ -289,26 +154,48 @@ export class CampaignHUD {
       case 'claim-throne':
         this.callbacks.onClaimThrone?.(provId, armyId);
         break;
-      case 'set-tactic':
-        this.callbacks.onSetArmyTactic?.(armyId, btn.dataset.tactic);
+      case 'open-muster':
+        this.callbacks.onOpenMuster?.({ armyId: btn.dataset.armyId, unitId: btn.dataset.unitId });
         break;
       case 'cast-ritual':
         this.callbacks.onOpenModal?.('grimoire', { tab: 'rituals', casterArmyId: armyId });
         break;
-      case 'merge-armies':
-        this.callbacks.onMergeArmies?.(provId);
-        break;
-      case 'split-army':
-        this.callbacks.onSplitArmy?.(armyId);
-        break;
       case 'toggle-site-search':
         this.callbacks.onToggleSiteSearch?.(armyId);
         break;
-      case 'toggle-stats-drawer':
-        this.gearOpen = !this.gearOpen;
-        this._renderInspector();
-        this.elInspectorBody.scrollTop = 0;
-        this.elInspectorBody.querySelector('[data-action="toggle-stats-drawer"]')?.focus({ preventScroll: true });
+      case 'gem-move':
+      case 'gem-fill':
+      case 'gem-fill-host':
+      case 'gem-return':
+      case 'gem-keep':
+        this.callbacks.onBattleGems?.({
+          armyId,
+          subIndex: Number(btn.dataset.subIndex ?? -1),
+          op: action.slice(4),
+          path: btn.dataset.path,
+          count: Number(btn.dataset.dir || 1) * (e.shiftKey ? 5 : 1),
+        });
+        break;
+      case 'toggle-preach':
+        this.callbacks.onTogglePreach?.(armyId);
+        break;
+      case 'sanctify-host':
+        this.callbacks.onSanctifyHost?.(armyId);
+        break;
+      case 'consecrate-shrine':
+        this.callbacks.onConsecrateShrine?.(provId, armyId);
+        break;
+      case 'toggle-research':
+        this.callbacks.onToggleArcaneStudy?.(armyId);
+        break;
+      case 'set-stance':
+        this.callbacks.onSetArmyStance?.(armyId, btn.dataset.stance);
+        break;
+      case 'construct-structure':
+        this.callbacks.onConstructStructure?.(armyId, btn.dataset.kind, provId);
+        break;
+      case 'intercept-army':
+        this.callbacks.onInterceptArmy?.(armyId, btn.dataset.targetArmyId);
         break;
       case 'unequip-slot':
         this.callbacks.onUnequipArtifact?.(armyId, btn.dataset.slot);
@@ -321,97 +208,16 @@ export class CampaignHUD {
     }
   }
 
-  update(state, { selectedProvinceId = null, selectedArmyId = null } = {}) {
-    if (this.state !== state) {
-      this.lastArmyId = null;
-      this.gearOpen = false;
-    }
+  update(state, { selectedProvinceId = null, selectedArmyId = null, selectedArmyIds = [] } = {}) {
     this.state = state;
-    const prevArmy = this.selectedArmyId;
-    const prevProv = this.selectedProvinceId;
-    if (prevArmy !== selectedArmyId || prevProv !== selectedProvinceId) this.gearOpen = false;
     this.selectedProvinceId = selectedProvinceId;
     this.selectedArmyId = selectedArmyId;
-
-    if (selectedArmyId) this.lastArmyId = selectedArmyId;
+    this.selectedArmyIds = selectedArmyIds.length ? selectedArmyIds : selectedArmyId ? [selectedArmyId] : [];
 
     if (!state) return;
     this._renderTopBar();
-    this._renderHostDock();
     this._renderBottomStrip();
     this._renderInspector();
-    if (prevArmy !== selectedArmyId || prevProv !== selectedProvinceId) this.elInspectorBody.scrollTop = 0;
-  }
-
-  _renderHostDock() {
-    if (!this.elHostDock || !this.state) return;
-    const state = this.state;
-    const playerId = state.playerNationId;
-    const player = state.nations[playerId];
-    if (!player) return;
-    const faction = FACTIONS_BY_ID[player.factionId] || {};
-    const provinces = state.map?.provinces || [];
-    const provById = new Map(provinces.map((p) => [p.id, p]));
-
-    const myArmies = state.armies
-      .filter((a) => a.alive !== false && a.nationId === playerId)
-      .sort((a, b) => GameState.getArmyPower(b, player) - GameState.getArmyPower(a, player));
-
-    if (myArmies.length === 0) {
-      this.elHostDock.innerHTML = '';
-      this.elHostDock.classList.add('hidden');
-      return;
-    }
-    this.elHostDock.classList.remove('hidden');
-
-    const visible = myArmies.slice(0, 6);
-    this.elHostDock.innerHTML = visible
-      .map((a) => {
-        const cmd = getUnitDef(a.commanderUnitId);
-        const art = getUnitArtDataURL(
-          cmd?.spriteArchetype || 'knight',
-          faction.color || '#4c6b8a',
-          faction.secondaryColor || '#cfb57f'
-        );
-        const cnt = GameState.getArmyTotalCount(a);
-        const selected = a.id === this.selectedArmyId;
-        const destId =
-          Array.isArray(a.movePath) && a.movePath.length > 0
-            ? a.movePath[a.movePath.length - 1]
-            : a.targetProvinceId;
-        const destProv = destId != null ? provById.get(destId) : null;
-        const curProv = provById.get(a.provinceId);
-        let statusHtml;
-        if (destProv) {
-          statusHtml = `<span class="host-status ordered">&rarr; ${escapeHtml(destProv.name)}</span>`;
-        } else if (a.stance === 'search_here') {
-          statusHtml = `<span class="host-status searching">Searching</span>`;
-        } else {
-          statusHtml = `<span class="host-status idle">${escapeHtml(curProv?.name || 'Idle')}</span>`;
-        }
-        return `
-          <button
-            class="host-card${selected ? ' selected' : ''}${!destProv && a.stance !== 'search_here' ? ' awaiting' : ''}"
-            data-army-id="${escapeHtml(a.id)}"
-            data-prov-id="${a.provinceId}"
-            type="button"
-            aria-pressed="${selected}"
-            title="${escapeHtml(a.name)} · ${cnt} troops in ${escapeHtml(curProv?.name || '')}"
-          >
-            <span class="host-card-art">
-              <img src="${art}" alt="" />
-            </span>
-            <span class="host-card-body">
-              <span class="host-card-top">
-                <span class="host-card-name">${escapeHtml(a.name)}</span>
-                <span class="host-card-count num">${cnt}</span>
-              </span>
-              ${statusHtml}
-            </span>
-          </button>
-        `;
-      })
-      .join('');
   }
 
   _renderTopBar() {
@@ -493,76 +299,183 @@ export class CampaignHUD {
       }
     }
 
-    // Gold Readout
+    // Live Muster Commitments driven by shared planMuster()
+    const planTotals = GameState.planMuster
+      ? GameState.planMuster(state, player.id).totals
+      : null;
+    const qCommit = planTotals
+      ? {
+          queuedGold: planTotals.nextTurnGold,
+          queuedIron: planTotals.nextTurnIron,
+          queuedUpkeep: planTotals.nextTurnUpkeep,
+          effectiveGold: planTotals.remainingGold,
+          effectiveIron: planTotals.remainingIron,
+          projectedNetGold: planTotals.projectedNetGold,
+        }
+      : {
+          queuedGold: 0,
+          queuedIron: 0,
+          queuedUpkeep: 0,
+          effectiveGold: Math.floor(player.gold || 0),
+          effectiveIron: Math.floor(player.iron || 0),
+          projectedNetGold: income?.netGold ?? income?.gold ?? 0,
+        };
+
+    // Gold Readout (reflects queued gold & queued upkeep live) + Categorized Hover Ledger
+    const econ = GameState.getNationEconomyBreakdown
+      ? GameState.getNationEconomyBreakdown(state, player.id)
+      : null;
     if (this.elResGold) {
       const valEl = this.elResGold.querySelector('.metric-val');
       const deltaEl = this.elResGold.querySelector('.metric-delta');
-      const netGold = income?.netGold ?? income?.gold ?? 0;
-      if (valEl) valEl.textContent = Math.floor(player.gold || 0).toLocaleString();
+      const netGold = qCommit.projectedNetGold;
+      if (valEl) valEl.textContent = Math.floor(qCommit.effectiveGold).toLocaleString();
       if (deltaEl) {
         deltaEl.textContent = formatDelta(netGold);
         deltaEl.classList.toggle('neg', netGold < 0);
       }
+      this.elResGold.classList.toggle('has-queued', qCommit.queuedGold > 0 || qCommit.queuedUpkeep > 0);
+      this.elResGold.removeAttribute('title');
+    }
+    if (this.elGoldPopover && econ) {
+      const g = econ.gold;
+      const srcRows = g.sources.length > 0
+        ? g.sources.map((r) => `
+            <div class="econ-row">
+              <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
+              <span class="econ-val ${r.amount < 0 ? 'neg' : 'pos'} num">${r.amount < 0 ? '−' : '+'}${Math.abs(r.amount).toLocaleString()}</span>
+            </div>
+          `).join('')
+        : `<div class="econ-empty">No gold income sources.</div>`;
+      const drainRows = g.drains.length > 0
+        ? g.drains.map((r) => `
+            <div class="econ-row">
+              <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
+              <span class="econ-val neg num">−${r.amount.toLocaleString()}</span>
+            </div>
+          `).join('')
+        : `<div class="econ-empty">No recurring upkeep drains.</div>`;
+      const hasPlanned = g.planned.length > 0 || g.queuedNewUpkeep > 0;
+      const plannedRows = hasPlanned
+        ? `
+          <div class="econ-section">
+            <div class="econ-section-title">Planned This Turn</div>
+            ${g.planned.map((r) => `
+              <div class="econ-row">
+                <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
+                <span class="econ-val warn num">−${r.amount.toLocaleString()}</span>
+              </div>
+            `).join('')}
+            ${g.queuedNewUpkeep > 0 ? `
+              <div class="econ-row">
+                <span class="econ-label">New Recruits Upkeep</span>
+                <span class="econ-val neg num">−${g.queuedNewUpkeep.toLocaleString()}/t</span>
+              </div>
+            ` : ''}
+          </div>
+        `
+        : '';
+      this.elGoldPopover.innerHTML = `
+        <div class="econ-head">
+          <span class="gems-popover-title">Gold Ledger</span>
+          <span class="econ-held num">Held ${g.current.toLocaleString()}g</span>
+        </div>
+        <div class="econ-section">
+          <div class="econ-section-title">Income Sources <span class="num pos">+${g.gross.toLocaleString()}</span></div>
+          ${srcRows}
+        </div>
+        <div class="econ-section">
+          <div class="econ-section-title">Turn Drains <span class="num neg">${g.upkeep > 0 ? `−${g.upkeep.toLocaleString()}` : '0'}</span></div>
+          ${drainRows}
+        </div>
+        ${plannedRows}
+        <div class="econ-total">
+          <span>Net Turn Income</span>
+          <strong class="num ${g.net < 0 ? 'neg' : 'pos'}">${formatDelta(g.net)}/t</strong>
+        </div>
+        ${hasPlanned ? `
+          <div class="econ-sub-total">
+            <span>Projected Next Turn Treasury</span>
+            <span class="num">${Math.floor(g.projectedTreasury).toLocaleString()}g</span>
+          </div>
+        ` : ''}
+      `;
     }
 
-    // Iron Readout
+    // Iron Readout (reflects queued iron live) + Categorized Hover Ledger
     if (this.elResIron) {
       const valEl = this.elResIron.querySelector('.metric-val');
       const deltaEl = this.elResIron.querySelector('.metric-delta');
       const netIron = income?.iron ?? 0;
-      if (valEl) valEl.textContent = Math.floor(player.iron || 0).toLocaleString();
+      if (valEl) valEl.textContent = Math.floor(qCommit.effectiveIron).toLocaleString();
       if (deltaEl) {
         deltaEl.textContent = formatDelta(netIron);
         deltaEl.classList.toggle('neg', netIron < 0);
       }
+      this.elResIron.classList.toggle('has-queued', qCommit.queuedIron > 0);
+      this.elResIron.removeAttribute('title');
+    }
+    if (this.elIronPopover && econ) {
+      const ir = econ.iron;
+      const srcRows = ir.sources.length > 0
+        ? ir.sources.map((r) => `
+            <div class="econ-row">
+              <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
+              <span class="econ-val ${r.amount < 0 ? 'neg' : 'pos'} num">${r.amount < 0 ? '−' : '+'}${Math.abs(r.amount).toLocaleString()}</span>
+            </div>
+          `).join('')
+        : `<div class="econ-empty">No iron production yet. Capture an Iron Mine or Mountain tile.</div>`;
+      const hasPlanned = ir.planned.length > 0;
+      const plannedRows = hasPlanned
+        ? `
+          <div class="econ-section">
+            <div class="econ-section-title">Planned This Turn</div>
+            ${ir.planned.map((r) => `
+              <div class="econ-row">
+                <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
+                <span class="econ-val warn num">−${r.amount.toLocaleString()}</span>
+              </div>
+            `).join('')}
+          </div>
+        `
+        : '';
+      this.elIronPopover.innerHTML = `
+        <div class="econ-head">
+          <span class="gems-popover-title">Iron Ledger</span>
+          <span class="econ-held num">Held ${ir.current.toLocaleString()}</span>
+        </div>
+        <div class="econ-section">
+          <div class="econ-section-title">Production Sources <span class="num pos">+${ir.gross.toLocaleString()}</span></div>
+          ${srcRows}
+        </div>
+        ${plannedRows}
+        <div class="econ-total">
+          <span>Net Iron / Turn</span>
+          <strong class="num ${ir.net < 0 ? 'neg' : 'pos'}">${formatDelta(ir.net)}/t</strong>
+        </div>
+        ${hasPlanned ? `
+          <div class="econ-sub-total">
+            <span>Projected Next Turn Stockpile</span>
+            <span class="num">${Math.floor(ir.projectedStockpile).toLocaleString()}</span>
+          </div>
+        ` : ''}
+      `;
     }
 
-    // Gems Readout + Non-Zero Popover
-    const gems = player.gems || {};
-    const gemInc = income?.gems || {};
-    let totalGems = 0;
-    const nonZeroPaths = [];
-    for (const p of PATH_LIST) {
-      const stock = Math.floor(gems[p] || 0);
-      const inc = Math.floor(gemInc[p] || 0);
-      totalGems += stock;
-      if (stock > 0 || inc > 0) {
-        nonZeroPaths.push({ p, stock, inc });
+    // Gem treasury, one cell per magic path
+    if (this.elResGems) {
+      this.gemLedger = GameState.getNationGemBreakdown(state, state.playerNationId);
+      for (const cell of this.elResGems.children) {
+        const p = cell.dataset.path;
+        const { treasury, income: perTurn } = this.gemLedger[p];
+        cell.querySelector('.gem-count').textContent = treasury > 9999 ? `${Math.floor(treasury / 1000)}k` : treasury;
+        cell.classList.toggle('is-empty', treasury === 0);
+        cell.setAttribute(
+          'aria-label',
+          `${MAGIC_PATHS[p].name} (${MAGIC_PATHS[p].gemName}): ${treasury} in treasury, ${formatDelta(perTurn)} per turn`
+        );
       }
-    }
-    if (this.elGemsTotalText) {
-      this.elGemsTotalText.textContent = `${totalGems}`;
-    }
-    if (this.elGemsPopover) {
-      if (nonZeroPaths.length === 0) {
-        this.elGemsPopover.innerHTML = `
-          <div class="gems-popover-title">Magic Gems</div>
-          <div class="gems-popover-empty">No gems stockpiled yet. Send mages to explore sites or claim Ascension Thrones.</div>
-        `;
-      } else {
-        this.elGemsPopover.innerHTML = `
-          <div class="gems-popover-title">Active Magic Paths</div>
-          <div class="gems-popover-list">
-            ${nonZeroPaths
-              .map(({ p, stock, inc }) => {
-                const meta = MAGIC_PATHS[p] || { name: p, color: '#b89558' };
-                return `
-                  <div class="gems-popover-row">
-                    <span class="gems-popover-left">
-                      <span style="color:${escapeHtml(meta.color)};display:inline-flex">${pathIcon(p, 13)}</span>
-                      <span>${escapeHtml(meta.name)}</span>
-                    </span>
-                    <span class="gems-popover-right num">
-                      <strong>${stock}</strong>
-                      ${inc > 0 ? `<span class="dim">+${inc}/t</span>` : ''}
-                    </span>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-        `;
-      }
+      this._renderGemLedger(this.gemLedgerPath || PATH_LIST[0]);
     }
 
     // Research Pill
@@ -583,6 +496,71 @@ export class CampaignHUD {
     }
   }
 
+  _renderGemLedger(path) {
+    this.gemLedgerPath = path;
+    const row = this.gemLedger?.[path];
+    if (!row || !this.elGemsPopover) return;
+    const line = (r, sign, cls) => `
+      <div class="econ-row">
+        <span class="econ-label">${escapeHtml(r.label)}</span>
+        <span class="econ-val ${cls} num">${sign}${r.amount}</span>
+      </div>`;
+    const reserved = row.reserved.reduce((s, r) => s + r.amount, 0);
+    const carried = row.carried.reduce((s, r) => s + r.amount, 0);
+    const incomes = PATH_LIST.filter((p) => this.gemLedger[p].income > 0);
+    this.elGemsPopover.innerHTML = `
+      <div class="econ-head">
+        <span class="gems-popover-title gem-ledger-title" style="--path:${MAGIC_PATHS[path].color}">${pathIcon(path, 14)} ${escapeHtml(MAGIC_PATHS[path].gemName)}</span>
+        <span class="econ-held num">Treasury ${row.treasury}</span>
+      </div>
+      <div class="econ-section">
+        <div class="econ-section-title">Income per turn <span class="num ${row.income ? 'pos' : ''}">+${row.income}</span></div>
+        ${row.sources.map((r) => line(r, '+', 'pos')).join('') ||
+          `<div class="econ-empty">No known ${escapeHtml(MAGIC_PATHS[path].name)} sites. Send a ${escapeHtml(MAGIC_PATHS[path].name)} mage to search your land.</div>`}
+      </div>
+      <div class="econ-section">
+        <div class="econ-section-title">Carried by mages <span class="num">${carried}</span></div>
+        ${row.carried.map((r) => line(r, '', '')).join('') || '<div class="econ-empty">None. Load mages from their host panel before battle.</div>'}
+      </div>
+      ${reserved ? `
+        <div class="econ-section">
+          <div class="econ-section-title">Reserved by orders <span class="num">${reserved}</span></div>
+          ${row.reserved.map((r) => line(r, '−', 'warn')).join('')}
+        </div>
+      ` : ''}
+      <div class="econ-total">
+        <span>All paths per turn</span>
+        <span class="gem-income-row num">${incomes.map((p) => `<span style="--path:${MAGIC_PATHS[p].color}" title="${escapeHtml(MAGIC_PATHS[p].gemName)}">${pathIcon(p, 12)}+${this.gemLedger[p].income}</span>`).join('') || 'None'}</span>
+      </div>
+      <div class="gem-ledger-note">Rituals and forging spend the treasury. Battle spells spend only what the caster carries.</div>
+    `;
+  }
+
+  /** The player's hosts that still have nothing to do this turn. */
+  idleHosts() {
+    const { state } = this;
+    const playerId = state.playerNationId;
+    const needy = new Set(GameState.getNeedsAttention(state, playerId)
+      .filter((alert) => alert.type === 'army').map((alert) => alert.armyId));
+    return state.armies.filter((a) => a.alive && a.nationId === playerId && a.targetProvinceId == null &&
+      !GameState.isGarrisonArmy(a) && (needy.has(a.id) || a.stance === 'hold'));
+  }
+
+  showUnitCard(unitId, { recruiting = false } = {}) {
+    if (!getUnitDef(unitId)) return;
+    const key = `${unitId}|${recruiting}`;
+    if (this.shownUnit !== key) {
+      this.shownUnit = key;
+      this.elUnitCard.innerHTML = unitCardHtml(this.state, unitId, { recruiting });
+    }
+    this.elUnitCard.classList.remove('hidden');
+  }
+
+  hideUnitCard() {
+    this.shownUnit = null;
+    this.elUnitCard.classList.add('hidden');
+  }
+
   _renderBottomStrip() {
     const state = this.state;
     const playerId = state.playerNationId;
@@ -591,22 +569,32 @@ export class CampaignHUD {
       !(state.sandbox && (e.category === 'victory' || /ascension warning|ascension countdown/i.test(e.text))));
     const army = state.armies.find(a => a.id === this.selectedArmyId);
 
-    const idleIds = new Set(GameState.getNeedsAttention(state, playerId)
-      .filter(alert => alert.type === 'army').map(alert => alert.armyId));
-    const idle = state.armies.filter(a => a.alive && a.nationId === playerId && a.targetProvinceId == null &&
-      (idleIds.has(a.id) || a.stance === 'hold') && a.squads?.some(s => s.count > 0));
+    const idle = this.idleHosts();
     this.elIdleArmyCount.classList.toggle('hidden', !idle.length);
     this.elIdleArmyCount.textContent = idle.length ? `${idle.length} idle` : '';
     this.elBtnEndTurn.title = 'Resolve Simultaneous Turn [Space]' +
       (idle.length ? `\nAwaiting orders: ${idle.map(a => a.name).join(', ')}` : '');
 
     if (this.elTickerFeed) {
-      if (army?.targetProvinceId != null) {
-        this.elTickerFeed.textContent = 'Order ready. End Turn to move, or choose a different destination.';
+      if (army?.interceptArmyId) {
+        const q = state.armies.find((x) => x.id === army.interceptArmyId && x.alive !== false);
+        this.elTickerFeed.textContent = `Follow & Attack ordered against ${q?.name || 'enemy host'}.`;
+      } else if (army?.targetProvinceId != null) {
+        this.elTickerFeed.textContent = 'Order ready. End Turn to march, or right-click a new destination / enemy host.';
+      } else if (army?.stance === 'storm') {
+        this.elTickerFeed.textContent = 'Storm Castle ordered — will directly assault enemy walls on End Turn.';
+      } else if (army?.stance === 'siege') {
+        this.elTickerFeed.textContent = 'Maintaining Siege (+35% siege damage to adjacent hostile fortifications).';
+      } else if (army?.stance === 'hide') {
+        this.elTickerFeed.textContent = 'Host Hidden — concealed from enemy pursuit and primed for ambush (+2 Att, +1 Morale).';
       } else if (army?.stance === 'search_here') {
-        this.elTickerFeed.textContent = 'Search ordered. A march order will cancel this search.';
+        this.elTickerFeed.textContent = 'Site search ordered for End Turn. Right-click a tile to march instead.';
+      } else if (army?.stance === 'auto_search') {
+        this.elTickerFeed.textContent = 'Auto-search: this host searches your land tile by tile until you stop it.';
+      } else if (army?.stance === 'preach') {
+        this.elTickerFeed.textContent = 'Preaching Dominion here (+2 Dominion on End Turn).';
       } else if (army && state.turn === 1) {
-        this.elTickerFeed.textContent = 'Planning · Click any land tile to plot a march. Shift-click to inspect.';
+        this.elTickerFeed.textContent = 'Planning · Right-click a tile to march, or right-click an enemy army to Follow & Attack.';
       } else if (state.turn === 1 || !latest) {
         this.elTickerFeed.textContent = state.sandbox ? 'Sandbox · Play without a victory limit.' :
           `Hold ${state.requiredThronePts} throne points for two turns to win. Open Realm to find the thrones.`;
@@ -624,9 +612,9 @@ export class CampaignHUD {
           b.turn === state.turn - 1 &&
           (b.attacker?.nationId === playerId || b.defender?.nationId === playerId)
       ).length;
-      const badgeNum = recentCount > 0 ? recentCount : battles.length;
+      const badgeNum = recentCount;
       if (badgeNum > 0) {
-        this.elBattleHistoryCount.textContent = recentCount > 0 ? `${recentCount} new` : `${battles.length}`;
+        this.elBattleHistoryCount.textContent = `${recentCount} new`;
         this.elBattleHistoryCount.classList.remove('hidden');
       } else {
         this.elBattleHistoryCount.classList.add('hidden');
@@ -635,725 +623,12 @@ export class CampaignHUD {
   }
 
   _renderInspector() {
-    if (!this.elInspectorCard || !this.state) return;
-
     const state = this.state;
-    const provinces = state.map?.provinces || [];
-    const playerId = state.playerNationId;
-    const selectedArmy = this.selectedArmyId
-      ? state.armies.find((a) => a.id === this.selectedArmyId && a.alive !== false)
-      : null;
-    const isPlayerArmy = Boolean(selectedArmy && selectedArmy.nationId === playerId);
-
-    const provId =
-      this.selectedProvinceId !== null && this.selectedProvinceId !== undefined
-        ? this.selectedProvinceId
-        : selectedArmy
-          ? selectedArmy.provinceId
-          : null;
-    const prov = provId !== null ? provinces.find((p) => p.id === provId) : null;
-
-    if (!prov && !isPlayerArmy) {
-      this.elInspectorCard.classList.add('collapsed');
-      return;
-    }
-
-    this.elInspectorCard.classList.remove('collapsed');
-
-    const lastArmyHere = state.armies.some(a => a.id === this.lastArmyId &&
-      a.provinceId === provId && a.nationId === playerId && a.alive);
-    if (this.elInspectorModeTabs) {
-      if (lastArmyHere && prov) {
-        this.elInspectorModeTabs.classList.remove('hidden');
-        this.elInspectorModeTabs.innerHTML = `
-          <button class="mode-tab-btn${isPlayerArmy ? ' active' : ''}" data-mode="army" aria-pressed="${isPlayerArmy}" type="button">Army</button>
-          <button class="mode-tab-btn${!isPlayerArmy ? ' active' : ''}" data-mode="province" aria-pressed="${!isPlayerArmy}" type="button">Tile</button>
-        `;
-      } else {
-        this.elInspectorModeTabs.classList.add('hidden');
-        this.elInspectorModeTabs.innerHTML = '';
-      }
-    }
-
-    if (isPlayerArmy) {
-      this._renderArmyInspector(selectedArmy, prov);
-    } else if (prov) {
-      if (prov.ownerId === playerId) {
-        this._renderOwnedProvinceInspector(prov);
-      } else {
-        this._renderNeutralOrRivalProvinceInspector(prov);
-      }
-    }
-  }
-
-  _setInspectorHero({ imgSrc, alt = '', tint = '#bfa570', tag = '', isSpire = false, symbol = 'compass' } = {}) {
-    if (!this.elInspectorHero || !this.elInspectorHeroArt) return;
-    this.elInspectorHero.style.setProperty('--hero-tint', tint || '#bfa570');
-    this.elInspectorHeroArt.innerHTML = `
-      ${imgSrc ? `<img class="inspector-hero-img${isSpire ? ' is-spire' : ''}" src="${imgSrc}" alt="${escapeHtml(alt)}" />` : icon(symbol, 48)}
-      ${tag ? `<span class="inspector-hero-tag">${escapeHtml(tag)}</span>` : ''}
-    `;
-  }
-
-  _findPlayerArmyForTile(targetProvId) {
-    const state = this.state;
-    const playerId = state.playerNationId;
-    const provinces = state.map?.provinces || [];
-    const targetProv = provinces.find((p) => p.id === targetProvId);
-    if (!targetProv) return null;
-    const candidates = state.armies.filter(
-      (a) => a.nationId === playerId && a.alive !== false
-    );
-    if (candidates.length === 0) return null;
-    const selected = candidates.find(a => a.id === this.lastArmyId);
-    if (selected) return selected;
-    const ordered = candidates.find(a => a.targetProvinceId === targetProvId);
-    if (ordered) return ordered;
-    const playerNation = state.nations[playerId];
-    candidates.sort(
-      (a, b) => GameState.getArmyPower(b, playerNation) - GameState.getArmyPower(a, playerNation)
-    );
-    return candidates[0];
-  }
-
-  _renderNeutralOrRivalProvinceInspector(prov) {
-    const state = this.state;
-    const playerId = state.playerNationId;
-    const terrain = TERRAIN_TYPES[prov.terrain] || { name: prov.terrain || 'Plains' };
-    const spire = POI_TYPES[prov.poi];
-    const owner = prov.ownerId ? state.nations[prov.ownerId] : null;
-    const ownerBadge = owner
-      ? `<span class="badge badge-crimson">${escapeHtml(owner.name)}</span>`
-      : `<span class="badge">Independent</span>`;
-    const ownerFac = owner ? FACTIONS_BY_ID[owner.factionId] || {} : null;
-    const indie = GameState.getProvinceIndieInfo(prov);
-    const spireArt = prov.poi
-      ? getSpireArtDataURL(prov.poi, ownerFac?.color || null, ownerFac?.secondaryColor || '#bfa570')
-      : indie.hasIndies ? getUnitArtDataURL(indie.leadArchetype, '#5d5449', '#bfa570') : null;
-    this._setInspectorHero({
-      imgSrc: spireArt,
-      alt: prov.name,
-      tint: ownerFac?.color || (spire?.isThrone ? '#bfa570' : '#555d62'),
-      tag: spire ? (spire.isThrone ? `${spire.name} · +${spire.ascensionPoints} pts` : spire.name) : terrain.name,
-      isSpire: Boolean(spire),
-      symbol: owner ? 'flag' : 'compass',
-    });
-
-    if (this.elInspectorTitle) this.elInspectorTitle.textContent = prov.name;
-    if (this.elInspectorSubtitle) {
-      this.elInspectorSubtitle.innerHTML = `<span>${escapeHtml(terrain.name)}</span>${ownerBadge}`;
-    }
-
-    // 4-Column Hairline Stat Strip + Magic Sites
-    const discoveredSites = (prov.sites || []).filter(
-      (s) => s.landmark || s.discoveredBy?.includes(playerId)
-    );
-    const goldBase = Math.round(prov.goldIncome ?? terrain.goldBase ?? 0);
-    const ironBase = Math.round(prov.ironIncome ?? terrain.ironBase ?? 0);
-    const defCount = !owner
-      ? indie.totalCount
-      : state.armies
-          .filter((a) => a.provinceId === prov.id && a.alive !== false && a.nationId === owner.id)
-          .reduce((s, a) => s + GameState.getArmyTotalCount(a), 0);
-
-    const yieldsHtml = `
-      <div class="insp-stat-strip num">
-        <div class="insp-stat-cell"><span>Gold</span><strong>+${goldBase}</strong></div>
-        <div class="insp-stat-cell"><span>Iron</span><strong>+${ironBase}</strong></div>
-        <div class="insp-stat-cell"><span>Walls</span><strong>${prov.fortHp > 0 ? prov.fortHp : '&mdash;'}</strong></div>
-        <div class="insp-stat-cell"><span>Host</span><strong>${defCount}</strong></div>
-      </div>
-      ${
-        discoveredSites.length > 0
-          ? `<div class="yield-row">${discoveredSites
-              .map((s) => {
-                const pColor = MAGIC_PATHS[s.path]?.color || '#cfb57f';
-                return `<span class="yield-chip">${pathIcon(s.path, 12)} <strong style="color:${escapeHtml(pColor)}">${escapeHtml(s.name)}</strong> +${s.gemIncome || 1}/t</span>`;
-              })
-              .join('')}</div>`
-          : ''
-      }
-    `;
-
-    // Defenders (Indie Garrison OR Rival Armies)
-    const adjArmy = this._findPlayerArmyForTile(prov.id);
-    const playerNation = state.nations[playerId];
-    const defPower = GameState.getProvinceDefensePower(state, prov.id, playerId);
-
-    let oddsBadge = null;
-    if (adjArmy) {
-      const attPower = GameState.getArmyPower(adjArmy, playerNation);
-      oddsBadge = mapOddsToBadge(estimateBattleOdds(attPower, defPower));
-    }
-
-    let defendersHtml = '';
-    if (!owner) {
-      const badge = indieThreat(indie);
-
-      const listRows =
-        indie.units.length > 0
-          ? indie.units
-              .map((u) => {
-                const unit = getUnitDef(u.unitId);
-                const art = getUnitArtDataURL(u.archetype, '#5d5449', '#bfa570');
-                return `
-                  <div class="indie-row">
-                    <span class="unit-art-thumb">
-                      <img src="${art}" alt="${escapeHtml(u.name)}" />
-                    </span>
-                    <div class="indie-info">
-                      <div class="indie-name">${escapeHtml(u.name)}</div>
-                      <div class="indie-role">${escapeHtml(roleLabel(unit))} · ${unit.hp} HP · ${unit.prot} prot</div>
-                    </div>
-                    <span class="unit-count-pill num">&times;${u.count}</span>
-                  </div>
-                `;
-              })
-              .join('')
-          : `<div class="muted-note">No independent defenders spotted.</div>`;
-
-      defendersHtml = `
-        <div class="insp-section">
-          <div class="insp-section-head">
-            <span class="insp-section-title">Defenders (${indie.totalCount})</span>
-            <span class="badge ${badge.cls}">${escapeHtml(badge.label)}</span>
-          </div>
-          <div class="indie-list">${listRows}</div>
-        </div>
-      `;
-    } else {
-      // Rival nation armies stationed here
-      const rivalArmies = state.armies.filter((a) => a.provinceId === prov.id && a.alive !== false && a.nationId === owner.id);
-      let totalRivalTroops = 0;
-      const armyRows = rivalArmies
-        .map((a) => {
-          const cnt = GameState.getArmyTotalCount(a);
-          totalRivalTroops += cnt;
-          const cmd = getUnitDef(a.commanderUnitId);
-          const art = getUnitArtDataURL(
-            cmd?.spriteArchetype || 'knight',
-            ownerFac?.color || '#7e2521',
-            ownerFac?.secondaryColor || '#bfa570'
-          );
-          return `
-            <div class="indie-row">
-              <span class="unit-art-thumb">
-                <img src="${art}" alt="${escapeHtml(a.name)}" />
-              </span>
-              <div class="indie-info">
-                <div class="indie-name">${escapeHtml(a.name)}</div>
-                <div class="indie-role">${escapeHtml(cmd?.name || 'Commander')}</div>
-              </div>
-              <span class="unit-count-pill num">${cnt}</span>
-            </div>
-          `;
-        })
-        .join('');
-
-      const badge = !totalRivalTroops && prov.fortHp > 0
-        ? { label: 'Fortified', cls: 'badge-bronze' }
-        : computeThreatTier(defPower, totalRivalTroops);
-
-      defendersHtml = `
-        <div class="insp-section">
-          <div class="insp-section-head">
-            <span class="insp-section-title">Enemy troops (${totalRivalTroops})</span>
-            <span class="badge ${badge.cls}">${escapeHtml(badge.label)}</span>
-          </div>
-          ${prov.fortHp > 0 ? `<span class="dim">Fort walls · ${prov.fortHp} HP</span>` : ''}
-          <div class="indie-list">
-            ${armyRows || '<div class="muted-note">No enemy armies stationed here.</div>'}
-          </div>
-        </div>
-      `;
-    }
-
-    const ordered = adjArmy?.targetProvinceId === prov.id;
-    const actionHtml = adjArmy
-      ? `
-        <div class="attack-context">
-          <span>${escapeHtml(adjArmy.name)} · ${GameState.getArmyTotalCount(adjArmy)}</span>
-          <span class="badge ${oddsBadge.cls}" title="Estimated odds for your army">${escapeHtml(oddsBadge.label)}</span>
-        </div>
-        <div class="insp-actions">
-          <button
-            class="btn ${ordered ? 'btn-iron' : 'btn-crimson'}"
-            data-action="${ordered ? 'cancel-move' : 'march-here'}"
-            data-army-id="${escapeHtml(adjArmy.id)}"
-            data-prov-id="${prov.id}"
-            type="button"
-          >
-            ${icon(ordered ? 'close' : 'swords', 16)}
-            <span>${ordered ? 'Cancel March' : defPower ? 'Plan Attack' : 'Plan March'}</span>
-          </button>
-        </div>
-      `
-      : '<div class="muted-note">Recruit an army to plan a route.</div>';
-
-    this.elInspectorBody.innerHTML = `${yieldsHtml}${tileDetails(prov)}${defendersHtml}${actionHtml}`;
-  }
-
-  _renderOwnedProvinceInspector(prov) {
-    const state = this.state;
-    const playerId = state.playerNationId;
-    const player = state.nations[playerId];
-    const faction = FACTIONS_BY_ID[player.factionId] || {};
-    const terrain = TERRAIN_TYPES[prov.terrain] || { name: prov.terrain || 'Plains' };
-    const spire = POI_TYPES[prov.poi];
-
-    const spireArt = prov.poi && getSpireArtDataURL(
-      prov.poi,
-      faction.color || '#4c6b8a',
-      faction.secondaryColor || '#cfb57f'
-    );
-    this._setInspectorHero({
-      imgSrc: spireArt,
-      alt: prov.name,
-      symbol: 'flag',
-      tint: faction.color || '#bfa570',
-      tag: spire ? (spire.isThrone ? `${spire.name} · +${spire.ascensionPoints} pts` : spire.name) : terrain.name,
-      isSpire: true,
-    });
-
-    if (this.elInspectorTitle) this.elInspectorTitle.textContent = prov.name;
-    if (this.elInspectorSubtitle) {
-      this.elInspectorSubtitle.innerHTML = `
-        <span>${escapeHtml(terrain.name)}</span>
-        ${spire ? `<span class="badge badge-bronze">${escapeHtml(spire.name)}</span>` : '<span class="badge">Your territory</span>'}
-      `;
-    }
-
-    // 4-Column Hairline Stat Strip + Non-zero Gem income
-    const goldYield = Math.round(prov.goldIncome ?? terrain.goldBase ?? 0);
-    const ironYield = Math.round(prov.ironIncome || 0);
-    const gemChips = [];
-    const gemMap = {};
-    if (spire?.gemYield && prov.throneClaimedBy === playerId) {
-      for (const [p, v] of Object.entries(spire.gemYield)) {
-        gemMap[p] = (gemMap[p] || 0) + v;
-      }
-    }
-    for (const s of prov.sites || []) {
-      if (Array.isArray(s.discoveredBy) && s.discoveredBy.includes(playerId)) {
-        gemMap[s.path] = (gemMap[s.path] || 0) + (s.gemIncome || 1);
-      }
-    }
-    for (const [p, v] of Object.entries(gemMap)) {
-      if (v > 0) {
-        const pColor = MAGIC_PATHS[p]?.color || '#cfb57f';
-        gemChips.push(
-          `<span class="yield-chip gem-yield" title="${escapeHtml(MAGIC_PATHS[p]?.name || p)} gems per turn" style="--path:${escapeHtml(pColor)}">${pathIcon(p, 12)} <strong>+${v}/t</strong></span>`
-        );
-      }
-    }
-
-    // Stationed Friendly Armies
-    const stationed = state.armies.filter(
-      (a) => a.provinceId === prov.id && a.nationId === playerId && a.alive !== false
-    );
-    const stationedTroops = stationed.reduce((s, a) => s + GameState.getArmyTotalCount(a), 0);
-
-    const yieldsHtml = `
-      <div class="insp-stat-strip num">
-        <div class="insp-stat-cell"><span>Gold</span><strong>+${goldYield}</strong></div>
-        <div class="insp-stat-cell"><span>Iron</span><strong>+${ironYield}</strong></div>
-        <div class="insp-stat-cell"><span>Walls</span><strong>${prov.fortHp > 0 ? prov.fortHp : '&mdash;'}</strong></div>
-        <div class="insp-stat-cell"><span>Garrison</span><strong>${stationedTroops}</strong></div>
-      </div>
-      ${gemChips.length > 0 ? `<div class="yield-row">${gemChips.join('')}</div>` : ''}
-    `;
-
-    const stationedHtml = `
-      <div class="insp-section">
-        <div class="insp-section-head">
-          <span class="insp-section-title">Stationed Armies (${stationed.length})</span>
-        </div>
-        <div class="stationed-list">
-          ${
-            stationed.length > 0
-              ? stationed
-                  .map((a) => {
-                    const cmd = getUnitDef(a.commanderUnitId);
-                    const cnt = GameState.getArmyTotalCount(a);
-                    const art = getUnitArtDataURL(
-                      cmd?.spriteArchetype || 'knight',
-                      faction.color || '#4c6b8a',
-                      faction.secondaryColor || '#cfb57f'
-                    );
-                    const provinces = state.map?.provinces || [];
-                    const targetProv =
-                      a.targetProvinceId != null ? provinces.find((p) => p.id === a.targetProvinceId) : null;
-                    return `
-                      <button
-                        class="stationed-card"
-                        data-action="select-army"
-                        data-army-id="${escapeHtml(a.id)}"
-                        data-prov-id="${prov.id}"
-                        type="button"
-                      >
-                        <span class="unit-art-thumb">
-                          <img src="${art}" alt="${escapeHtml(a.name)}" />
-                        </span>
-                        <span class="roster-info">
-                          <span class="roster-name">${escapeHtml(a.name)}</span>
-                          <span class="roster-meta">${targetProv ? `Marching &rarr; ${escapeHtml(targetProv.name)}` :
-                            a.stance === 'search_here' ? 'Searching site on End Turn' :
-                            `${escapeHtml(a.name === cmd?.name ? roleLabel(cmd) : cmd?.name || 'Commander')}`}</span>
-                        </span>
-                        <span class="unit-count-pill num">${cnt}</span>
-                        ${icon('chevron', 13)}
-                      </button>
-                    `;
-                  })
-                  .join('')
-              : `<div class="muted-note">No armies stationed here.</div>`
-          }
-        </div>
-      </div>
-    `;
-
-    // Actions (Antique Gold for Muster, Crimson for Claim Throne)
-    const buttons = [];
-    if (canRecruitInProvince(prov)) {
-      const qLen = (prov.recruitQueue || []).length;
-      buttons.push(`
-        <button class="btn btn-gold" data-action="recruit-prov" data-prov-id="${prov.id}" type="button">
-          ${icon('shield', 14)}
-          <span>Muster Troops${qLen > 0 ? ` (${qLen})` : ''}</span>
-        </button>
-      `);
-    } else if (!prov.poi) {
-      const cost = GameState.getCitadelCost(state, playerId);
-      const canAfford = player.gold >= cost.gold && player.iron >= cost.iron;
-      buttons.push(`
-        <button
-          class="btn btn-line"
-          data-action="build-citadel"
-          data-prov-id="${prov.id}"
-          type="button"
-          title="Available: ${player.gold} gold, ${player.iron} iron"
-          ${canAfford ? '' : 'disabled'}
-        >
-          ${icon('castle', 14)}
-          <span>Build Citadel · ${cost.gold}g, ${cost.iron} iron</span>
-        </button>
-      `);
-    }
-
-    if (spire?.isThrone && prov.throneClaimedBy !== playerId && stationed.length > 0) {
-      buttons.push(`
-        <button
-          class="btn btn-crimson"
-          data-action="claim-throne"
-          data-prov-id="${prov.id}"
-          data-army-id="${escapeHtml(stationed[0].id)}"
-          type="button"
-        >
-          ${icon('crown', 14)}
-          <span>Claim Throne</span>
-        </button>
-      `);
-    }
-
-    const pending = state.orders.findIndex(o => o.tile === prov.id && (o.kind === 'claim' || o.kind === 'build'));
-    if (pending !== -1) buttons.splice(0, buttons.length, `<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${pending}">Cancel ${state.orders[pending].kind === 'claim' ? 'Claim' : 'Construction'}</button>`);
-    const actionsHtml = buttons.length > 0 ? `<div class="insp-actions">${buttons.join('')}</div>` : '';
-    this.elInspectorBody.innerHTML = `${yieldsHtml}${tileDetails(prov)}${stationedHtml}${actionsHtml}`;
-  }
-
-  _renderArmyInspector(army, prov) {
-    const state = this.state;
-    const playerId = state.playerNationId;
-    const player = state.nations[playerId];
-    const faction = FACTIONS_BY_ID[player.factionId] || {};
-    const cmdDef = getUnitDef(army.commanderUnitId) || {};
-    const totalTroops = GameState.getArmyTotalCount(army);
-    const maxHp = GameState.getCommanderMaxHp
-      ? GameState.getCommanderMaxHp(army.commanderUnitId, army.items)
-      : cmdDef.hp || 20;
-    const curHp = Math.max(1, Math.min(maxHp, Math.round(army.commanderHp ?? maxHp)));
-    const hpPct = Math.round((curHp / Math.max(1, maxHp)) * 100);
-    const cmdArt = getUnitArtDataURL(
-      cmdDef.spriteArchetype || 'knight',
-      faction.color || '#4c6b8a',
-      faction.secondaryColor || '#cfb57f'
-    );
-    const armyPower = Math.round(GameState.getArmyPower(army, player));
-    const tactic = getActiveTactic(army);
-
-    this._setInspectorHero({
-      imgSrc: cmdArt,
-      alt: army.name || cmdDef.name || 'Army',
-      tint: faction.color || '#bfa570',
-      tag: army.isPretender ? 'Pretender God' : cmdDef.name || 'Commander',
-      isSpire: false,
-    });
-
-    if (this.elInspectorTitle) this.elInspectorTitle.textContent = army.name || cmdDef.name || 'Army';
-    if (this.elInspectorSubtitle) {
-      const loc = prov ? `in ${escapeHtml(prov.name)}` : '';
-      const pretBadge = army.isPretender ? `<span class="badge badge-bronze">${icon('crown', 11)} Pretender</span>` : '';
-      this.elInspectorSubtitle.innerHTML = `<span>${escapeHtml(cmdDef.name || 'Commander')} ${loc}</span>${pretBadge}`;
-    }
-
-    // Magic Paths (ONLY if mage)
-    const paths = getArmyMagePaths(army);
-    const pathPillsHtml = Object.entries(paths)
-      .map(([p, lv]) => {
-        const meta = MAGIC_PATHS[p] || { color: '#cfb57f' };
-        return `<span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(p, 12)} ${meta.name} ${lv}</span>`;
-      })
-      .join('');
-
-    const heroHtml = `
-      <div class="insp-stat-strip num">
-        <div class="insp-stat-cell"><span>Host</span><strong>${totalTroops}</strong></div>
-        <div class="insp-stat-cell"><span>Power</span><strong>${armyPower}</strong></div>
-        <div class="insp-stat-cell"><span>Leader</span><strong>${curHp}/${maxHp}</strong></div>
-        <div class="insp-stat-cell"><span>Tactic</span><strong style="text-transform:capitalize">${escapeHtml(tactic)}</strong></div>
-      </div>
-      ${pathPillsHtml ? `<div class="path-pill-row">${pathPillsHtml}</div>` : ''}
-    `;
-
-    // Clear 1-line Movement Cue
-    const provinces = state.map?.provinces || [];
-    const targetProv =
-      army.targetProvinceId != null ? provinces.find((p) => p.id === army.targetProvinceId) : null;
-    const finalDestId =
-      Array.isArray(army.movePath) && army.movePath.length > 0
-        ? army.movePath[army.movePath.length - 1]
-        : army.targetProvinceId;
-    const finalProv = finalDestId != null ? provinces.find((p) => p.id === finalDestId) : targetProv;
-    const stop = provinces[army.plannedTurnPath?.at(-1)];
-
-    const isSearching = army.stance === 'search_here';
-    const marchCueHtml = isSearching
-      ? `
-        <div class="march-cue active search-cue">
-          <span role="status">Searching this tile on End Turn</span>
-          <button class="btn btn-xs btn-line" data-action="toggle-site-search" data-army-id="${escapeHtml(army.id)}" type="button">Cancel</button>
-        </div>
-      `
-      : targetProv
-      ? `
-        <div class="march-cue active">
-          <span>${army.movePoints} MP · Plan &rarr; <button class="inspect-order" data-action="inspect-target" data-prov-id="${finalProv.id}" type="button" title="Inspect destination">${escapeHtml(finalProv.name)}</button>${stop && stop !== finalProv ? `<br>Turn end: ${escapeHtml(stop.name)}` : ' · End Turn'}</span>
-          <button class="btn btn-xs btn-line" data-action="cancel-move" data-army-id="${escapeHtml(army.id)}" type="button">Cancel</button>
-        </div>
-      `
-      : `
-        <div class="march-cue">
-          ${icon('arrowRight', 15)}
-          <span>${army.movePoints} MP · Click a tile to plan. March on End Turn.</span>
-        </div>
-      `;
-
-    // Troop Roster (transparent full-figure unit artwork)
-    const rosterRows = [];
-    for (const sub of army.subCommanders || []) {
-      const u = getUnitDef(sub.unitId);
-      if (!u) continue;
-      const art = getUnitArtDataURL(u.spriteArchetype || 'mage', faction.color, faction.secondaryColor);
-      rosterRows.push(`
-        <div class="roster-row">
-          <span class="unit-art-thumb"><img src="${art}" alt="${escapeHtml(u.name)}" /></span>
-          <div class="roster-info">
-            <div class="roster-name">${escapeHtml(sub.name || u.name)}</div>
-            <div class="roster-meta">Attached ${escapeHtml(roleLabel(u))}</div>
-          </div>
-          <span class="unit-count-pill num">&times;1</span>
-        </div>
-      `);
-    }
-    for (const sq of army.squads || []) {
-      if (!sq || (sq.count || 0) <= 0) continue;
-      const u = getUnitDef(sq.unitId);
-      if (!u) continue;
-      const art = getUnitArtDataURL(u.spriteArchetype || 'infantry', faction.color, faction.secondaryColor);
-      rosterRows.push(`
-        <div class="roster-row">
-          <span class="unit-art-thumb"><img src="${art}" alt="${escapeHtml(u.name)}" /></span>
-          <div class="roster-info">
-            <div class="roster-name">${escapeHtml(u.name)}</div>
-            <div class="roster-meta">${escapeHtml(roleLabel(u))} · ${u.hp} HP · ${u.prot} prot</div>
-          </div>
-          <span class="unit-count-pill num">&times;${sq.count}</span>
-        </div>
-      `);
-    }
-
-    const rosterHtml = `
-      <div class="insp-section">
-        <div class="insp-section-head">
-          <span class="insp-section-title">Troop Roster</span>
-        </div>
-        <div class="roster-list">
-          ${rosterRows.join('') || '<div class="muted-note">Commander marching solo.</div>'}
-        </div>
-      </div>
-    `;
-
-    // Simple Tactics (3 clean buttons: Balanced | Aggressive | Defensive)
-    const tacticsHtml = `
-      <div class="insp-section">
-        <span class="insp-section-title">Tactics</span>
-        <div class="seg-row" role="group" aria-label="Army Tactics">
-          ${['balanced', 'aggressive', 'defensive'].map(id => `
-            <button class="seg-btn${tactic === id ? ' active' : ''}" aria-pressed="${tactic === id}"
-              data-action="set-tactic" data-army-id="${escapeHtml(army.id)}" data-tactic="${id}"
-              type="button">${id[0].toUpperCase() + id.slice(1)}</button>`).join('')}
-        </div>
-      </div>
-    `;
-
-    // Contextual Buttons (ONLY shown when relevant!)
-    const magePaths = Object.keys(paths).filter(path => paths[path] > 0);
-    const mage = magePaths.length > 0;
-    const canMerge = prov && !isSearching && !isSoloMageArmy(army) && GameState.canMergeArmiesInProvince(
-      state, prov.id, playerId, getTroopMergeOptions(state, army)
-    );
-    const squads = (army.squads || []).filter(s => s.count > 0);
-    const canSplit = squads.length >= 2 || squads[0]?.count >= 12;
-    const searched = prov?.searchedPaths?.[playerId] || [];
-    const provUnsearched = prov?.ownerId === playerId && magePaths.some(path => !searched.includes(path));
-    const spire = prov?.spire ? SPIRE_TYPES[prov.spire] : null;
-    const canClaimHere = Boolean(
-      prov && prov.ownerId === playerId && spire?.isThrone && prov.throneClaimedBy !== playerId
-    );
-
-    const ctxBtns = [];
-    const pendingClaim = state.orders.findIndex(o => o.kind === 'claim' && o.tile === prov.id);
-    const pendingTroops = state.orders.findIndex(o => o.participants?.includes(army.id));
-    if (pendingClaim !== -1) {
-      ctxBtns.push(`<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${pendingClaim}">Cancel Claim</button>`);
-    } else if (canClaimHere) {
-      ctxBtns.push(`
-        <button class="btn btn-crimson btn-sm" data-action="claim-throne" data-prov-id="${prov.id}" data-army-id="${escapeHtml(army.id)}" type="button">
-          ${icon('crown', 13)} <span>Claim Throne</span>
-        </button>
-      `);
-    }
-    if (mage) {
-      ctxBtns.push(`
-        <button class="btn btn-bronze btn-sm" data-action="cast-ritual" data-army-id="${escapeHtml(army.id)}" type="button">
-          ${icon('sparkle', 13)} <span>Cast Ritual</span>
-        </button>
-      `);
-    }
-    if (pendingTroops !== -1) {
-      const label = state.orders[pendingTroops].kind === 'split' ? 'Split' : 'Merge';
-      ctxBtns.push(`<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${pendingTroops}">Cancel ${label} · End Turn</button>`);
-    } else if (canMerge) {
-      ctxBtns.push(`
-        <button class="btn btn-iron btn-sm" data-action="merge-armies" data-prov-id="${prov.id}" type="button"
-          title="Combine non-researching combat squads here; keeps solo researching mages free">
-          ${icon('merge', 13)} <span>Merge Troops</span>
-        </button>
-      `);
-    }
-    if (canSplit && pendingTroops === -1) {
-      ctxBtns.push(`
-        <button class="btn btn-iron btn-sm" data-action="split-army" data-army-id="${escapeHtml(army.id)}" type="button"
-          title="Detach half the troops here on End Turn, before marching, for 50 gold" ${player.gold < 50 ? 'disabled' : ''}>
-          <span>Split</span> <span class="num">${icon('coin', 12)} 50</span>
-        </button>
-      `);
-    }
-    if (provUnsearched && !isSearching) {
-      ctxBtns.push(`
-        <button class="btn btn-iron btn-sm" data-action="toggle-site-search" data-army-id="${escapeHtml(army.id)}" type="button"
-          title="Search only this tile on End Turn${targetProv ? '; replaces the current march order' : ''}">
-          ${icon('eye', 13)} <span>Search Site Here</span>
-        </button>
-      `);
-    }
-
-    const gear = GameState.plannedGear(state, playerId);
-    if (gear?.items[army.id]) {
-      ctxBtns.push(`<button type="button" class="btn btn-line" data-action="cancel-order" data-index="${state.orders.indexOf(gear)}">Cancel all gear changes</button>`);
-    }
-    const ctxHtml = ctxBtns.length > 0 ? `<div class="insp-actions">${ctxBtns.join('')}</div>` : '';
-
-    // Collapsible "Unit Stats & Gear" Drawer (closed by default!)
-    const expanded = this.gearOpen;
-    const items = normalizeEquipmentItems(gear?.items[army.id] ?? army.items);
-    const offhandLocked = isOffhandLockedByTwoHand(items);
-    const statLabels = { prot: 'Armor', mr: 'Magic resist', morale: 'Morale', att: 'Attack', def: 'Defense', str: 'Strength', enc: 'Encumbrance' };
-    const equippedArts = Object.values(items).map((id) => ARTIFACTS_BY_ID[id]).filter(Boolean);
-    const stats = Object.entries(statLabels).map(([key, label]) => {
-      const base = cmdDef[key] ?? (key === 'prot' ? 0 : key === 'enc' ? 2 : 10);
-      let total = equippedArts.reduce((n, art) => n + (art.bonuses?.[key] || 0), base);
-      if (key === 'prot') {
-        for (const art of equippedArts) {
-          if (art.armorStats?.bodyProt && art.armorStats.bodyProt > base) {
-            total += art.armorStats.bodyProt - base;
-          }
-        }
-      } else if (key === 'enc') {
-        for (const art of equippedArts) {
-          total += (art.armorStats?.enc || 0) + (art.shieldStats?.enc || 0);
-        }
-        total = Math.max(1, total);
-      } else if (key === 'def') {
-        for (const art of equippedArts) {
-          if (art.armorStats?.defPenalty) total = Math.max(1, total - art.armorStats.defPenalty);
-        }
-      }
-      return `<div class="stat-cell"><span>${label}</span><strong>${total}</strong></div>`;
-    }).join('');
-    const forgeFilterFor = (slotId) =>
-      slotId === 'hand1' ? 'one_hand' : slotId === 'hand2' ? 'shield' : slotId.startsWith('misc') ? 'misc' : slotId;
-    const gearRows = EQUIPMENT_SLOTS
-      .map(({ id: slot, label }) => {
-        const artId = items[slot];
-        const art = artId ? ARTIFACTS_BY_ID[artId] : null;
-        if (slot === 'hand2' && offhandLocked) {
-          return `
-            <div class="gear-slot-row">
-              <span><span class="dim">${label}:</span> <span class="dim">Occupied (2H)</span></span>
-              <span class="dim" style="font-size:11px">2H</span>
-            </div>
-          `;
-        }
-        return `
-          <div class="gear-slot-row">
-            <span><span class="dim">${label}:</span> ${art ? escapeHtml(art.name) : '<span class="dim">Empty</span>'}</span>
-            ${
-              art
-                ? `<button class="btn btn-ghost btn-xs" data-action="unequip-slot" data-army-id="${escapeHtml(army.id)}" data-slot="${slot}" type="button">Unequip</button>`
-                : `<button class="btn btn-ghost btn-xs" data-action="open-forge" data-army-id="${escapeHtml(army.id)}" data-slot="${forgeFilterFor(slot)}" type="button">Equip</button>`
-            }
-          </div>
-        `;
-      })
-      .join('');
-
-    const statsDrawerHtml = `
-      <div class="stats-drawer">
-        <button
-          class="stats-drawer-toggle"
-          data-action="toggle-stats-drawer"
-          data-army-id="${escapeHtml(army.id)}"
-          type="button"
-          aria-expanded="${expanded ? 'true' : 'false'}"
-        >
-          <span>${expanded ? 'Back to troop roster' : 'Tactics &amp; Commander Gear'}</span>
-          ${icon(expanded ? 'chevronUp' : 'chevron', 13)}
-        </button>
-        ${
-          expanded
-            ? `
-              <div class="stats-drawer-body">
-                ${tacticsHtml}
-                <div class="stats-grid num">${stats}</div>
-                <div class="gear-list">${gearRows}</div>
-              </div>
-            `
-            : ''
-        }
-      </div>
-    `;
-
-    this.elInspectorBody.innerHTML = `${heroHtml}${marchCueHtml}${expanded ? '' : rosterHtml + ctxHtml}${statsDrawerHtml}`;
+    const host = state.armies.find((a) => a.id === this.selectedArmyId && a.alive !== false);
+    const raw = state.map.provinces[this.selectedProvinceId ?? host?.provinceId ?? -1];
+    const tile = raw ? GameState.resolveStructureAnchor(state, raw) || raw : null;
+    this.panel.render(state, tile);
+    this.command.render(state, tile);
+    this.muster.render(state);
   }
 }

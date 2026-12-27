@@ -1,14 +1,14 @@
 // Thrones of Ash — perspective relief, water and cartographic overlays.
 import { SPIRE_TYPES, MAGIC_PATHS } from '../data/constants.js';
 
-import { tileAt, tileCorners } from '../engine/grid.js';
+import { frontierMask, tileAt, tileCorners, getStructureAnchor, structureCenter } from '../engine/grid.js';
 import { buildLandmarks } from './landmarks.js';
 
 export const STRATEGIC_PITCH = 48;
 export const TILTED_PITCH = 34;
 
 const COLS = 361, ROWS = 245;
-const VERTEX_FLOATS = 16;
+const VERTEX_FLOATS = 19;
 const STRIP_WIDTH = 36, STRIPS = Math.ceil((COLS - 1) / STRIP_WIDTH);
 const SEA = 2;
 const INK_W = 3072, INK_H = 2048;
@@ -64,6 +64,11 @@ function distanceSq(x, z, a, b) {
   return (x - a.x - dx * t) ** 2 + (z - a.y - dz * t) ** 2;
 }
 
+function addPoly(ctx, points) {
+  points?.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  if (points) ctx.closePath();
+}
+
 function trace(ctx, points, close = true) {
   ctx.beginPath();
   for (const pt of points) ctx.lineTo(pt.x, pt.y);
@@ -93,6 +98,101 @@ function roadPaths(map) {
   return paths;
 }
 
+// Smooth the bends without opening holes between river tiles. Index segments
+// by nearby cells so carving the heightfield is independent of river length.
+// Each segment is [a, b, metres downstream at a, length, width at a, width at b].
+function riverSegments(map) {
+  const bins = new Map(), size = map.tileSize, travelled = new Map();
+  const steps = [[0,1],[1,0],[0,-1],[-1,0]];
+  const joins = [];
+  const place = (p, segment) => {
+    for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++) {
+      const q = tileAt(map,p.col+dx,p.row+dy);
+      if (!q) continue;
+      if (!bins.has(q.id)) bins.set(q.id,[]);
+      bins.get(q.id).push(segment);
+    }
+  };
+  for (const ids of map.rivers || []) {
+    const path = ids.map((id,i) => {
+      const p = map.provinces[id];
+      if (p.isBridge || !i || i === ids.length-1) return {id,col:p.col,row:p.row,x:p.x,y:p.y};
+      const bend = size * .34;
+      return {id,col:p.col,row:p.row,x:p.x+(hash(i,id,map.seed)-.5)*bend,
+        y:p.y+(hash(id,i,map.seed)-.5)*bend};
+    });
+    // Finish in open water or in the middle of the parent river, whichever the
+    // last tile actually touches.
+    const mouth = path.at(-1), prev = path.at(-2) || mouth, own = new Set(ids);
+    const heading = ([dx,dy]) => dx*(mouth.col-prev.col) + dy*(mouth.row-prev.row);
+    const exits = steps.map(d => ({d, q:tileAt(map,mouth.col+d[0],mouth.row+d[1])}))
+      .filter(({q}) => q && !own.has(q.id) && (q.isSea || q.isRiver || q.isBridge))
+      .sort((a,b) => (b.q.isSea - a.q.isSea) || heading(b.d) - heading(a.d));
+    const exit = exits[0];
+    const sea = exit?.q.isSea;
+    if (exit) {
+      const {d:[dx,dy], q} = exit;
+      path.push({col:q.col,row:q.row,x:q.x,y:q.y});
+      if (sea) path.push({col:q.col+dx,row:q.row+dy,x:q.x+dx*size,y:q.y+dy*size});
+    }
+    const segments = [];
+    let last = path[0], along = 0;
+    for (let i=0; i<path.length-1; i++) {
+      const p = path[i], a = path[i-1] || p, b = path[i+1];
+      for (let j=1; j<=6; j++) {
+        const t = j/6, u = 1-t;
+        const next = {x:p.x + ((a.x-p.x)*u*u+(b.x-p.x)*t*t)*.5,
+          y:p.y + ((a.y-p.y)*u*u+(b.y-p.y)*t*t)*.5};
+        const length = Math.hypot(next.x-last.x, next.y-last.y);
+        const width = step => mix(.62, 1, smooth(0, 14, step)) *
+          (sea ? 1 + .55*smooth((ids.length-1.2)*6, (ids.length+1)*6, step) : 1);
+        if (length > .01) segments.push({p, segment:[last,next,along,length,width(i*6+j-1),width(i*6+j)]});
+        along += length;
+        last = next;
+      }
+      if (p.id != null && !travelled.has(p.id)) travelled.set(p.id, along);
+    }
+    // A tributary arrives in phase with the river it joins.
+    const offset = exit && !sea ? (travelled.get(exit.q.id) ?? along) - along : 0;
+    for (const {p, segment} of segments) {
+      segment[2] += offset;
+      place(p, segment);
+    }
+    if (exit && !sea) joins.push({q:exit.q, last, along:along+offset, own:new Set(segments.map(s => s.segment))});
+  }
+  // The parent's bends are only known once every course is laid, so each
+  // tributary runs its last stretch to the parent's centre line here.
+  for (const {q, last, along, own} of joins) {
+    let best = Infinity, meet = null;
+    for (const s of bins.get(q.id) || []) if (!own.has(s)) {
+      const [a,b,,length] = s;
+      const t = clamp(((last.x-a.x)*(b.x-a.x)+(last.y-a.y)*(b.y-a.y))/(length*length), 0, 1);
+      const x = a.x+(b.x-a.x)*t, y = a.y+(b.y-a.y)*t, d = Math.hypot(x-last.x,y-last.y);
+      if (d < best) { best = d; meet = {x,y}; }
+    }
+    if (meet && best > .01) place(q, [last,meet,along,best,1,1]);
+  }
+  return bins;
+}
+
+// Nearest point on the river, in tile widths, with downstream coordinates.
+function riverAt(segments, x, z, size) {
+  let best = Infinity, found = null;
+  for (const s of segments) {
+    const [a,b,start,length,wa,wb] = s;
+    const dx = b.x-a.x, dz = b.y-a.y;
+    const t = clamp(((x-a.x)*dx+(z-a.y)*dz)/(length*length), 0, 1);
+    const width = mix(wa,wb,t);
+    const ex = x-a.x-dx*t, ez = z-a.y-dz*t;
+    const d = Math.hypot(ex,ez)/(size*width);
+    if (d < best) {
+      best = d;
+      found = {dist:d, along:start+length*t, across:(ex*dz-ez*dx)/length};
+    }
+  }
+  return found;
+}
+
 function canvas(w, h) {
   const c = document.createElement('canvas');
   c.width = w;
@@ -102,7 +202,9 @@ function canvas(w, h) {
 
 // Height floor, relief amplitude, surface colour, rock, frost.
 const BIOMES = {
-  peak:      [66, 158, 145, 144, 139, 1, 1],
+  peak:      [64, 128,  91,  95, 103, 1, .65],
+  river:     [12,   9, 103,  94,  75, .34, 0],
+  ford:      [12,   9, 125, 112,  89, .39, 0],
   plains:    [16,  22, 155, 151,  93, .05, 0],
   highlands: [45, 114, 144, 142, 135, 1, .73],
   forest:    [20,  34, 107, 127,  77, .13, 0],
@@ -113,7 +215,32 @@ const BIOMES = {
   wastes:    [27,  61, 120, 102,  96, .71, 0],
 };
 
+// Fog of war, one soft-edged texture shared by every surface: red is how well the
+// land is known, green whether anyone is watching it now.
+const sight = `
+uniform sampler2D uFog;
+uniform vec2 uFogSize;
+vec2 sight(vec2 p) { return textureLod(uFog,p/uFogSize,0.).rg; }
+`;
+
 const atmosphere = `
+${sight}
+uniform sampler2D uFogNoise;
+uniform float uFogTime;
+vec3 shroud(vec3 color, vec3 p) {
+  vec2 seen=sight(p.xz);
+  if(seen.g>.995) return color;
+  vec2 q=p.xz+vec2(uFogTime*5.,-uFogTime*2.2);
+  float smoke=texture(uFogNoise,q/52000.).r*.68+texture(uFogNoise,(q.yx+uFogTime*3.)/19000.).g*.32;
+  float watched=smoothstep(.12,.88,seen.g);
+  float known=smoothstep(.30,.72,seen.r+(smoke-.5)*.34);
+  color=clamp(color,0.,4.);
+  float grey=dot(color,vec3(.30,.58,.12));
+  vec3 memory=mix(vec3(grey),color,.34)*vec3(.50,.52,.57)+(smoke-.5)*.045;
+  vec3 dark=vec3(.066,.069,.076)+vec3(.052,.053,.057)*smoothstep(.30,.74,smoke);
+  dark+=vec3(.040,.040,.041)*smoothstep(.02,.40,seen.r);
+  return known<=0. ? dark : mix(dark,mix(memory,color,watched),known);
+}
 uniform float uDistance;
 uniform vec3 uEye;
 uniform vec2 uResolution;
@@ -123,7 +250,7 @@ vec3 haze(vec3 color, vec3 p) {
   vec3 lit = mix(color, vec3(.59,.68,.77), mist);
   vec2 position = gl_FragCoord.xy * 2. - uResolution;
   float edge = dot(position,position) / dot(uResolution,uResolution);
-  return lit*(1.-.23*smoothstep(.34,1.10,edge));
+  return shroud(lit,p)*(1.-.23*smoothstep(.34,1.10,edge));
 }
 `;
 
@@ -181,12 +308,14 @@ in vec3 P;
 in vec4 tint;
 uniform sampler2D uNoise;
 uniform float uTime;
+uniform vec4 uHoverSite;
 out vec4 color;
 ${atmosphere}
 ${shadows}
 void main(){
   vec3 normal=normalize(cross(dFdx(P),dFdy(P)));
   float light=shadow(P);
+  if(sight(P.xz).r<.48) discard;
   float cloud=cloudCover(P.xz,texture(uNoise,P.xz/35600.).rg,uTime);
   float diffuse=clamp((dot(normal,sun)+.18)/1.18,0.,1.)*light*(1.-cloud*.21);
   vec3 stone=mix(tint.rgb,vec3(dot(tint.rgb,vec3(.30,.58,.12))),.18);
@@ -215,12 +344,22 @@ void main(){
     stone*=.74+.4*fibre;
     stone+=vec3(.065,.028,.009)*patina;
   }
+  vec3 viewDir=normalize(uEye-P);
   vec3 lit=stone*daylight(normal,diffuse);
-  vec3 halfSun=normalize(sun+normalize(uEye-P));
+  vec3 halfSun=normalize(sun+viewDir);
   lit+=vec3(.13,.12,.11)*light*pow(max(0.,dot(halfSun,normal)),26.);
   float glow=max(0.,tint.w);
   lit=mix(lit,lit*.49,min(1.,glow));
   lit+=tint.rgb*glow*(.54+.07*sin(uTime*3.+P.x*.35));
+  if(uHoverSite.w>0.){
+    float d=length(P.xz-uHoverSite.xy);
+    if(d<uHoverSite.z){
+      float rim=pow(1.-clamp(dot(normal,viewDir),0.,1.),2.0);
+      float pulse=.88+.12*sin(uTime*5.2);
+      lit=mix(lit,lit*1.26+vec3(.16,.13,.06),uHoverSite.w*.65*pulse);
+      lit+=vec3(.96,.82,.46)*rim*uHoverSite.w*.58*pulse;
+    }
+  }
   color=vec4(haze(lit,P),1.);
 }`;
 
@@ -231,6 +370,7 @@ uniform mat4 uMVP;
 uniform vec2 uResolution;
 uniform float uTime;
 out vec4 tint;
+${sight}
 void main(){
   vec3 p=origin;
   float size=emitter.a;
@@ -245,7 +385,7 @@ void main(){
     gl_PointSize=1.;
     return;
   }
-  tint=vec4(emitter.rgb,alpha);
+  tint=vec4(emitter.rgb,alpha*smoothstep(.4,.9,sight(origin.xz).g));
   gl_Position=uMVP*vec4(p,1.);
   gl_PointSize=clamp(size*uResolution.y*1.635/gl_Position.w,1.,100.);
 }`;
@@ -264,14 +404,18 @@ layout(location=1) in vec3 normal;
 layout(location=2) in vec4 tint;
 layout(location=3) in vec4 biome;
 layout(location=4) in vec2 frostShore;
+layout(location=5) in vec3 river;
 uniform mat4 uMVP;
 out vec3 P;
 out vec3 N;
 out vec4 base;
 out vec4 climate;
-out float snowBias, shore;
+out float snowBias, shore, bank;
+${sight}
 void main(){
-  P=position; N=normal; base=tint; climate=biome; snowBias=frostShore.x; shore=frostShore.y;
+  bank=river.x;
+  // Unknown country lies flat, so its mountains can't be read from their outline.
+  P=vec3(position.x,mix(${SEA}.0,position.y,smoothstep(.22,.62,sight(position.xz).r)),position.z); N=normal; base=tint; climate=biome; snowBias=frostShore.x; shore=frostShore.y;
   gl_Position=uMVP*vec4(P,1.);
 }`;
 
@@ -281,12 +425,51 @@ in vec3 P;
 in vec3 N;
 in vec4 base;
 in vec4 climate;
-in float snowBias, shore;
+in float snowBias, shore, bank;
 uniform float uTime;
 uniform sampler2D uNoise, uInk, uMask;
+uniform highp usampler2D uRealms;
+uniform vec4 uMuster;
+uniform vec4 uHoverMuster;
+uniform vec4 uHoverRect;
+uniform float uLineScale;
 ${shadows}
 out vec4 color;
 ${atmosphere}
+
+// One integer texel per tile. Distances use continuous world coordinates,
+// not a mipmapped image, so the frontier stays sharp at either zoom extreme.
+vec3 kingdom(vec3 ground, vec2 uv) {
+  ivec2 dims=textureSize(uRealms,0);
+  vec2 cell=uv*vec2(dims);
+  vec2 px=max(vec2(.00001),sqrt(dFdx(cell)*dFdx(cell)+dFdy(cell)*dFdy(cell)));
+  float coastalPixel=clamp(length(vec2(dFdx(shore),dFdy(shore)))*uLineScale,.75,3.9);
+  uvec4 realm=texelFetch(uRealms,clamp(ivec2(cell),ivec2(0),dims-1),0);
+  if(realm.a==0u) return ground;
+  bool player=(realm.a&512u)!=0u;
+  vec3 dye=vec3(realm.rgb)/255.;
+  vec3 ribbon=dye*(.84/max(.36,max(dye.r,max(dye.g,dye.b))));
+  vec2 f=fract(cell);
+  vec4 sides=vec4(f.y,1.-f.x,1.-f.y,f.x);
+  vec4 scale=clamp(px.yxyx*uLineScale,vec4(.005),vec4(.026));
+  vec4 d=sides/scale;
+  vec4 edge=mix(vec4(100.),d,notEqual(realm.aaaa&uvec4(1,2,4,8),uvec4(0)));
+  vec4 elbow=mix(vec4(100.),max(d,d.yzwx),notEqual(realm.aaaa&uvec4(16,32,64,128),uvec4(0)));
+  vec4 band=min(edge,elbow);
+  float dist=min(min(band.x,band.y),min(band.z,band.w));
+  // Where the waterline cuts into the last land tile, turn the ribbon inland
+  // with the beach instead of losing the outside of the kingdom under water.
+  if(shore<30.) dist=min(dist,max(shore,0.)/coastalPixel);
+  float width=player?5.4:4.1;
+  float wash=1.-smoothstep(width,width+10.,dist);
+  vec3 result=mix(ground,dye,(player?.16:.10)+.34*wash);
+  vec3 gilt=player?vec3(.98,.80,.43):mix(ribbon,vec3(1.,.96,.84),.22);
+  vec3 line=mix(vec3(.083,.064,.052),gilt,smoothstep(1.,1.75,dist));
+  line=mix(line,ribbon,smoothstep(width*.58,width*.73,dist));
+  line=mix(line,vec3(.10,.082,.07),smoothstep(width-.9,width,dist));
+  return mix(result,line,.97*(1.-smoothstep(width-.10,width+.55,dist)));
+}
+
 void main(){
   vec2 p=P.xz, uv=p/uSize;
   vec4 field=texture(uNoise,p/35600.);
@@ -299,7 +482,8 @@ void main(){
   float rock=climate.x, dunes=climate.y, waste=climate.z, fen=climate.w;
   vec3 face=normalize(cross(dFdx(P),dFdy(P)));
   float coast=1.-smoothstep(6.,23.,shore);
-  vec3 normal=normalize(mix(normalize(N),face,.05+.06*rock+.39*coast));
+  float summit=rock*smoothstep(70.,132.,P.y);
+  vec3 normal=normalize(mix(normalize(N),face,.05+.06*rock+.39*coast+.23*summit));
   float slope=1.-max(0.,normal.y);
   float strand=1.-smoothstep(3.,16.,P.y);
   float stone=smoothstep(.085,.35,slope+.105*rock+.29*grain);
@@ -315,15 +499,19 @@ void main(){
   albedo+=vec3(.075,.059,.034)*tufts*(.65+.7*fleck.b);
   albedo=mix(albedo,vec3(.80,.68,.48)+grain*.3,strand*(1.-stone)*.77);
   // Use vertical texture projections on escarpments so cracks don't stretch
-  // with the top-down grass and road layers.
-  vec2 wall=vec2(P.y+grit.a*1.6+broad.a*7.,P.y*.18);
-  vec4 bedding=mix(texture(uNoise,vec2(p.y+wall.y,wall.x)/vec2(2120.,830.)),
-                   texture(uNoise,vec2(p.x-wall.y,wall.x)/vec2(2120.,830.)),face.z*face.z);
-  float crevice=1.-smoothstep(.01,.11,abs(grit.a*.56+bedding.g*.44-.5));
-  vec3 granite=mix(vec3(.32,.325,.36),vec3(.60,.575,.53),bedding.b*.52+grit.b*.48);
-  granite*=1.+grain*.62-.18*crevice+.26*(bedding.a-.5);
-  granite+=cliff*(vec3(.026,.045,.070)+.22*(bedding.r-.5)+.13*(bedding.g-.5));
-  albedo=mix(albedo,granite,max(stone*(.91-.41*waste),cliff));
+  // with the top-down grass and road layers. Skip 2 texture fetches on flat soil/grass.
+  float rockMix=max(stone*(.91-.41*waste),cliff);
+  if(rockMix>.004){
+    vec2 wall=vec2(P.y+grit.a*1.6+broad.a*7.,P.y*.18);
+    vec4 bedding=mix(texture(uNoise,vec2(p.y+wall.y,wall.x)/vec2(2120.,830.)),
+                     texture(uNoise,vec2(p.x-wall.y,wall.x)/vec2(2120.,830.)),face.z*face.z);
+    float crevice=1.-smoothstep(.01,.11,abs(grit.a*.56+bedding.g*.44-.5));
+    vec3 granite=mix(vec3(.32,.325,.36),vec3(.60,.575,.53),bedding.b*.52+grit.b*.48);
+    granite*=1.+grain*.62-.18*crevice+.26*(bedding.a-.5);
+    granite*=mix(vec3(1.),vec3(.63,.70,.81),summit);
+    granite+=cliff*(vec3(.026,.045,.070)+.22*(bedding.r-.5)+.13*(bedding.g-.5));
+    albedo=mix(albedo,granite,rockMix);
+  }
   float frost=smoothstep(76.,112.,P.y+snowBias*47.+grain*75.);
   frost*=smoothstep(.48,.87,normal.y+grain*.28)*snowBias;
   albedo=mix(albedo,vec3(.81,.84,.89)+grain*.32,clamp(frost*1.23,0.,1.));
@@ -337,6 +525,8 @@ void main(){
   float seam=(1.-smoothstep(.006,.047,abs(grit.a-.5+grain*.23)))*smoothstep(.37,.85,waste)*smoothstep(.37,.72,broad.r);
   albedo*=1.-.17*seam;
   float damp=1.-smoothstep(2.,7.,P.y);
+  vec3 gravel=mix(vec3(.29,.233,.178),vec3(.45,.428,.37),smoothstep(.37,.56,sand.b));
+  albedo=mix(albedo,gravel+grain,bank*(.3+.7*(1.-smoothstep(3.,16.,P.y))));
   albedo*=1.-damp*.21;
   float diffuse=max(0.,dot(normal,sun));
   float cloud=cloudCover(p,field.rg,uTime);
@@ -353,21 +543,47 @@ void main(){
   ink*=smoothstep(1.,12.,shore)*(1.-.63*cliff);
   lit=lit*(1.-ink.a)+ink.rgb*(.54+.26*visibility+.28*diffuse*visibility);
   vec3 mark=texture(uMask,vec2(uv.x,uv.y*.5)).rgb*(1.-coast);
-  float hover=texture(uMask,vec2(uv.x,.5+uv.y*.5)).r*(1.-coast);
+  // Grey in the mask is land the selected host can't reach this turn.
+  float beyond=min(mark.r,min(mark.g,mark.b));
+  mark-=beyond;
+  lit=mix(lit,vec3(dot(lit,vec3(.3,.59,.11)))*.42,beyond);
+  vec2 hoverCell=uv*vec2(textureSize(uRealms,0));
+  float inHover=(uHoverRect.z>0.&&hoverCell.x>=uHoverRect.x&&hoverCell.x<uHoverRect.x+uHoverRect.z&&hoverCell.y>=uHoverRect.y&&hoverCell.y<uHoverRect.y+uHoverRect.w)?1.:0.;
+  vec2 hLocal=(hoverCell-uHoverRect.xy)/max(uHoverRect.zw,vec2(1.));
+  float hEdge=inHover*smoothstep(.42,.49,max(abs(hLocal.x-.5),abs(hLocal.y-.5)));
+  float hover=inHover*(1.-coast);
   lit=mix(lit,vec3(.79,.33,.22),mark.r*.71);
   lit=mix(lit,vec3(.92,.80,.53),mark.g*.65);
   lit=mix(lit,vec3(.95,.82,.56),mark.b*.86);
-  lit+=vec3(.18,.15,.10)*hover;
+  lit+=vec3(.13,.11,.07)*hover+vec3(.32,.25,.13)*hEdge*(1.-coast);
+  lit=kingdom(lit,uv);
+  if(uMuster.z>0.){
+    float radius=length((p-uMuster.xy)/uMuster.zw);
+    float aa=max(.018,fwidth(radius));
+    float ring=1.-smoothstep(0.,aa*1.6,abs(radius-1.));
+    lit=mix(lit,vec3(.99,.80,.43),.10*(1.-smoothstep(.90,1.,radius))+.76*ring);
+  }
+  if(uHoverMuster.z>0.){
+    float hRad=length((p-uHoverMuster.xy)/uHoverMuster.zw);
+    float hAa=max(.020,fwidth(hRad));
+    float hRing=1.-smoothstep(0.,hAa*1.9,abs(hRad-1.));
+    float pulse=.84+.16*sin(uTime*5.5);
+    lit=mix(lit,vec3(1.,.92,.68),(.14*(1.-smoothstep(.82,1.,hRad))+.82*hRing)*pulse);
+  }
   color=vec4(haze(lit,P),1.);
 }`;
 
 const waterVS = `#version 300 es
 layout(location=0) in vec3 position;
+layout(location=5) in vec3 river;
 uniform mat4 uMVP;
 uniform vec2 uSize;
 out vec3 P;
-out float depth;
+out float depth, channel;
+out vec2 stream;
 void main(){
+  channel=river.x;
+  stream=river.yz;
   depth=${SEA}.0-position.y;
   P=position;
   // Extend only the outermost, deep-water ring out to the far plane.
@@ -383,7 +599,8 @@ precision highp float;
 uniform sampler2D uNoise, uWaves;
 uniform float uTime;
 in vec3 P;
-in float depth;
+in float depth, channel;
+in vec2 stream;
 out vec4 color;
 ${atmosphere}
 ${sunDirection}
@@ -396,8 +613,16 @@ void main(){
   vec3 chop=texture(uWaves,(crossSea+swell.rg*4.+uTime*vec2(1.1,-3.9))/157.).rgb-.5;
   vec3 ripple=texture(uWaves,(p+chop.rg*1.9-uTime*vec2(1.1,2.4))/64.).rgb-.5;
   float aa=min(fwidth(depth)*.46,.9);
+  // stream.x runs downstream and stream.y across it, so long threads of
+  // current slide along every bend. Open-water swell dies out in the channel.
+  float flow=smoothstep(.04,.62,channel);
+  vec4 thread=texture(uNoise,vec2((stream.x-uTime*17.)/5200.,stream.y/900.));
+  vec4 riffle=texture(uNoise,vec2((stream.x-uTime*25.)/1500.,(stream.y+thread.r*9.)/520.));
+  float braid=thread.g*.58+riffle.b*.42-.5;
   if(depth<0.) discard;
   vec2 gradient=swell.rg*.31+mat2(.77,.64,-.64,.77)*chop.rg*.27+ripple.rg*.26;
+  gradient=mix(gradient,vec2(braid,riffle.r-.5)*.34,flow);
+  swell*=1.-flow; chop*=1.-flow; ripple*=1.-flow;
   vec3 normal=normalize(vec3(gradient.x,1.,gradient.y));
   vec3 viewDir=normalize(uEye-P);
   vec3 skyGlint=normalize(vec3(-.32,.74,-.60));
@@ -433,6 +658,12 @@ void main(){
   float surf=breaker*smoothstep(.20,.66,lace)*(1.-smoothstep(2.,11.,depth));
   float lip=1.-smoothstep(.44,2.2+aa,wave);
   float foam=clamp(lip*(.38+.60*lace)+surf*.68,0.,.91);
+  // Same water as the sea, a little silted and streaked along the current.
+  ocean=mix(ocean,ocean*vec3(.90,.88,.86)+vec3(.012,.010,.004),flow);
+  ocean+=vec3(.11,.135,.135)*braid*flow;
+  ocean+=vec3(.12,.14,.135)*flow*smoothstep(.12,.30,braid)*(1.-smoothstep(3.,12.,depth));
+  float riverLip=(1.-smoothstep(.2,1.5+aa,depth+braid*1.6))*.24;
+  foam=mix(foam,riverLip,flow);
   color=vec4(haze(mix(ocean,vec3(.84,.92,.87),foam),P),1.);
 }`;
 
@@ -463,12 +694,42 @@ out vec4 fragColor;
 ${atmosphere}
 void main(){
   vec4 pine=texture(uPine,uv);
-  if(pine.a<.43) discard;
+  if(pine.a<.43 || sight(P.xz).r<.48) discard;
   vec3 col=pine.rgb/pine.a;
   float cap=smoothstep(.21,.52,col.g+.12*(1.-uv.y));
   vec3 needles=mix(vec3(.18,.22,.26),vec3(.82,.86,.91),cap);
   col=mix(col,needles,smoothstep(.18,.90,color.y));
   fragColor=vec4(haze(col*color.x,P),1.);
+}`;
+
+// Upright painted cutouts: only their art plane faces the viewer. The feet,
+// formation axes and shadows remain in the same world space as the gate.
+const tokenVS = `#version 300 es
+layout(location=0) in vec3 foot;
+layout(location=1) in vec3 dimensions;
+layout(location=2) in vec4 frame;
+uniform mat4 uMVP;
+uniform vec3 uRight, uUp;
+out vec3 P;
+out vec2 uv;
+void main(){
+  vec2 corner=vec2(gl_VertexID&1,(gl_VertexID>>1)&1);
+  uv=frame.xy+corner*frame.zw;
+  P=foot+uRight*((corner.x-.5)*dimensions.x)+uUp*((dimensions.z-corner.y)*dimensions.y);
+  gl_Position=uMVP*vec4(P,1.);
+}`;
+
+const tokenFS = `#version 300 es
+precision highp float;
+uniform sampler2D uTokens;
+in vec3 P;
+in vec2 uv;
+out vec4 fragColor;
+${atmosphere}
+void main(){
+  vec4 tex=texture(uTokens,uv);
+  if(tex.a<.20 || sight(P.xz).r<.48) discard;
+  fragColor=vec4(haze(tex.rgb/tex.a,P),smoothstep(.18,.72,tex.a));
 }`;
 
 function program(gl, vertex, fragment) {
@@ -551,6 +812,30 @@ function pineTexture() {
   return tree;
 }
 
+export { program, shadows, shadowVS, shadowFS, landmarkVS, landmarkFS, particleVS, particleFS, pineTexture };
+
+export function mapNoise() {
+  const rand = random(89271);
+  return Uint8Array.from({ length: 256 * 256 * 4 }, () => rand() * 256);
+}
+
+export function createSunBuffer(gl, texture, size) {
+  const buffer = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, buffer);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, texture, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  return buffer;
+}
+
 export class Map3D {
   constructor(element) {
     this.canvas = element;
@@ -566,8 +851,10 @@ export class Map3D {
       this.ready = this.hasMesh = false;
     };
     this._onRestore = () => {
+      const fog = this._fog;
       this._initWebGL();
       if (this.state) this.syncMap(this.state, this.lens);
+      if (fog) this.syncFog(...fog);
     };
     if (!element) return;
     element.addEventListener('webglcontextlost', this._onLost);
@@ -585,6 +872,11 @@ export class Map3D {
       this.water = program(gl, waterVS, waterFS);
       this.pines = program(gl, pineVS, pineFS);
       this.landmarks = program(gl, landmarkVS, landmarkFS);
+      this.tokens = program(gl, tokenVS, tokenFS);
+      this.tokenVAO = gl.createVertexArray();
+      this.tokenVertices = gl.createBuffer();
+      this.tokenIndices = gl.createBuffer();
+      this.lastCohorts = null;
       this.sun = program(gl, shadowVS, shadowFS);
       this.effects = program(gl, particleVS, particleFS);
       this.buildings = gl.createVertexArray();
@@ -599,25 +891,11 @@ export class Map3D {
       this.treeIndices = gl.createBuffer();
       this.landIndices = gl.createBuffer();
       this.waterIndices = gl.createBuffer();
-      this.textures = Array.from({ length: 6 }, () => gl.createTexture());
-      this.sunBuffer = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, this.sunBuffer);
-      gl.bindTexture(gl.TEXTURE_2D, this.textures[5]);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADOW_SIZE, SHADOW_SIZE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.textures[5], 0);
-      gl.drawBuffers([gl.NONE]);
-      gl.readBuffer(gl.NONE);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      this.textures = Array.from({ length: 9 }, () => gl.createTexture());
+      this.sunBuffer = createSunBuffer(gl, this.textures[5], SHADOW_SIZE);
       this.ink = canvas(INK_W, INK_H);
       this.mask = canvas(MASK_W, MASK_H * 2);
-      const rand = random(89271);
-      const noiseData = Uint8Array.from({ length: 256 * 256 * 4 }, () => rand() * 256);
-      for (const [slot, format, data] of [[0, gl.RGBA, noiseData], [4, gl.RGB, waveTexture()]]) {
+      for (const [slot, format, data] of [[0, gl.RGBA, mapNoise()], [4, gl.RGB, waveTexture()]]) {
         gl.bindTexture(gl.TEXTURE_2D, this.textures[slot]);
         gl.texImage2D(gl.TEXTURE_2D, 0, format, 256, 256, 0, format, gl.UNSIGNED_BYTE, data);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -630,7 +908,7 @@ export class Map3D {
       shadow.fillStyle = '#182025';
       shadow.fillRect(0, 0, pines.width, pines.height);
       this.pineShadow = pines;
-      this.lastMapSig = null;
+      this.lastMapSig = this.lastFog = null;
       this.ready = true;
     } catch (err) {
       console.warn('WebGL terrain unavailable', err);
@@ -645,7 +923,7 @@ export class Map3D {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, slot === 2 ? gl.LINEAR : gl.LINEAR_MIPMAP_LINEAR);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, slot === 1 || slot === 3);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, slot === 1 || slot === 3 || slot === 6);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     if (slot !== 2) gl.generateMipmap(gl.TEXTURE_2D);
   }
@@ -653,34 +931,38 @@ export class Map3D {
   resize(width, height, dpr) {
     this.width = width;
     this.height = height;
-    // Keep the text/sprite canvas at native DPR; bound terrain fill rate on 4K displays.
+    // Keep the overlay at native DPR; bound terrain fill rate on 4K displays.
     const scale = Math.min(dpr || 1, Math.sqrt(3200000 / (width * height)));
     const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
     if (this.canvas.width !== w) this.canvas.width = w;
     if (this.canvas.height !== h) this.canvas.height = h;
   }
 
-  syncMap(state, lens = 'political') {
+  syncMap(state, lens = 'political', cohorts = this.cohorts) {
     this.state = state;
     this.lens = lens;
+    this.cohorts = cohorts;
     const map = state.map || state;
     const provinces = map.provinces;
     if (!this.ready || !provinces?.length) return;
     // Rebuild relief mesh only when map geometry/biomes change, not on ownership flips.
     const sig = JSON.stringify([map.seed, map.width, map.height,
-      provinces.map(p => [p.terrain, p.elevation, p.road, !!p.poi])]);
+      provinces.map(p => [p.terrain, p.elevation, p.road, !!p.poi, p.structureAnchorId])]);
     if (this.lastMapSig !== sig) {
       this.worldW = map.width;
       this.worldH = map.height;
       this.dx = (map.width + 160) / (COLS - 1);
       this.dz = (map.height + 160) / (ROWS - 1);
       this.borders.clear();
-      for (const p of provinces) if (p.passable) this.borders.set(p.id, tileCorners(p, map.tileSize));
+    this.cols = map.cols;
+    this.rows = map.rows;
+    this.tileSize = map.tileSize;
+      for (const p of provinces) if (!p.isSea) this.borders.set(p.id, tileCorners(p, map.tileSize));
       this._buildRelief(map);
       this.lastMapSig = sig;
-      this.lastInk = this.lastMask = this.lastSites = null;
+      this.lastInk = this.lastMask = this.lastSites = this.lastCohorts = null;
     }
-    const siteSig = provinces.filter(p => p.poi).map(p => {
+    const siteSig = provinces.filter(p => p.poi && p.isStructureAnchor !== false).map(p => {
       const owner = state.nations?.[p.throneClaimedBy || p.ownerId];
       return `${p.id}:${p.poi}:${owner?.color}:${owner?.secondaryColor}`;
     }).join('|');
@@ -689,17 +971,98 @@ export class Map3D {
       this.lastSites = siteSig;
       this.lastInk = null;
     }
-    const inkSig = lens + provinces.map(p => lens === 'dominion' ? p.dominantNationId : p.ownerId).join('|');
+    if (this.lastCohorts !== cohorts) {
+      this._buildTokens(cohorts);
+      this.lastCohorts = cohorts;
+      this.lastInk = null;
+    }
+    const inkSig = lens + state.playerNationId + provinces.map(p => lens === 'dominion' ? p.dominantNationId : p.ownerId).join('|');
     if (inkSig !== this.lastInk || lens === 'sites') {
       this._bakeInk(map, state, lens);
       this.lastInk = inkSig;
     }
   }
 
+  // `levels` holds UNSEEN, REMEMBERED or VISIBLE for each tile.
+  syncFog(levels, cols, rows) {
+    if (!this.ready) return false;
+    const sig = levels.join('');
+    if (sig === this.lastFog) return false;
+    this.lastFog = sig;
+    this._fog = [levels, cols, rows];
+    const scale = 4, w = cols * scale, h = rows * scale;
+    let field = new Float32Array(w * h * 2), next = new Float32Array(w * h * 2);
+    for (let y = 0, n = 0; y < h; y++) for (let x = 0; x < w; x++, n += 2) {
+      const level = levels[Math.floor(y / scale) * cols + Math.floor(x / scale)];
+      field[n] = level ? 255 : 0;
+      field[n + 1] = level === 2 ? 255 : 0;
+    }
+    for (let pass = 0; pass < 4; pass++) {
+      const [dx, dy] = pass % 2 ? [0, 1] : [1, 0];
+      for (let y = 0, n = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 2; c++, n++) {
+        let sum = 0;
+        for (let k = -2; k <= 2; k++) sum += field[(clamp(y + dy * k, 0, h - 1) * w + clamp(x + dx * k, 0, w - 1)) * 2 + c];
+        next[n] = sum / 5;
+      }
+      [field, next] = [next, field];
+    }
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE8);
+    gl.bindTexture(gl.TEXTURE_2D, this.textures[8]);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    for (const [key, value] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
+      [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, key, value);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, w, h, 0, gl.RG, gl.UNSIGNED_BYTE, Uint8Array.from(field));
+    return true;
+  }
+
+  _buildTokens(cohorts) {
+    const gl = this.gl;
+    const tokens = [...(cohorts?.values() || [])].flat().flatMap(group => group.tokens);
+    this.tokenCount = tokens.length;
+    if (!tokens.length) return;
+    const sprites = [...new Set(tokens.map(t => t.sprite))];
+    const count = Math.ceil(Math.sqrt(sprites.length));
+    const cell = Math.min(128, Math.floor(gl.getParameter(gl.MAX_TEXTURE_SIZE) / count));
+    const side = count * cell, pad = 4;
+    const atlas = canvas(side, side), ctx = atlas.getContext('2d');
+    const frames = new Map();
+    sprites.forEach((sprite, i) => {
+      const x = i % count * cell + pad, y = Math.floor(i / count) * cell + pad;
+      const size = cell - 2 * pad;
+      ctx.drawImage(sprite, x, y, size, size);
+      frames.set(sprite, [x/side, y/side, size/side, size/side]);
+    });
+    this._upload(6, atlas);
+    const vertices = new Float32Array(tokens.length * 40);
+    const indices = new Uint32Array(tokens.length * 6);
+    tokens.forEach(({x,z,sprite,flip,height,baseline}, i) => {
+      const width = height * sprite.width / sprite.height;
+      const vertex = [x, this.surfaceHeight(x,z) + .35, z,
+        flip ? -width : width, height, baseline, ...frames.get(sprite)];
+      for (let j = 0; j < 4; j++) vertices.set(vertex, (4*i + j)*10);
+      const k = 4*i;
+      indices.set([k,k+1,k+2,k+2,k+1,k+3], i*6);
+    });
+    gl.bindVertexArray(this.tokenVAO);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.tokenVertices);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+    for (let i = 0; i < 3; i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, i === 2 ? 4 : 3, gl.FLOAT, false, 40, i * 12);
+    }
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.tokenIndices);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+  }
+
   _buildLandmarks(map, nations) {
     const gl = this.gl;
     const batch = buildLandmarks(map, nations, (x,z) => this.getElevation(x,z));
     this.sites = batch.sites;
+    this.bridges = batch.bridges;
+    this.landmarkDraws = [...batch.sites.values(), ...batch.bridges.values()];
+    this.landmarkIndexCount = batch.indices.length;
     this.particleCount = batch.particles.length / 7;
     for (const [vao, buffer, data] of [[this.emitters, this.emitterData, batch.particles],
       [this.buildings, this.buildingData, batch.vertices]]) {
@@ -733,6 +1096,12 @@ export class Map3D {
       return tile && !tile.isSea ? 1 : 0;
     };
     this.roads = roadPaths(map);
+    const channels = riverSegments(map);
+    const platforms = new Map();
+    for (const p of map.provinces) if (p.poi) {
+      const anchor = getStructureAnchor(map,p);
+      platforms.set(p.id, {...structureCenter(anchor,size), w:anchor.structureW || 1, h:anchor.structureH || 1, elevation:anchor.elevation});
+    }
     // Leave a passable verge under each canopy. Only test segments whose
     // bounds overlap the candidate tree's mesh row.
     const roadRows = Array.from({ length: ROWS }, () => []);
@@ -755,12 +1124,22 @@ export class Map3D {
         verts[off + 2] = z;
         // Interpolate the land mask between cell centres, then perturb just the
         // shore. Inland seas and headlands use the same continuously lit mesh.
-        const u = (x + (fractal(x / 66, z / 75, seed) - .5) * 48) / size - .5;
-        const v = (z + (fractal(x / 74, z / 64, seed + 74) - .5) * 48) / size - .5;
+        const u = (x + (fractal(x / 66, z / 75, seed) - .5) * size*.32) / size - .5;
+        const v = (z + (fractal(x / 74, z / 64, seed + 74) - .5) * size*.32) / size - .5;
         const c = Math.floor(u), row = Math.floor(v);
         const shore = (mix(mix(dry(c, row), dry(c + 1, row), u - c),
           mix(dry(c, row + 1), dry(c + 1, row + 1), u - c), v - row) - .48) * size * 1.25;
         verts[off + 15] = clamp(shore, -32, 32);
+        const nearby = channels.get(tileAt(map, Math.floor(x / size), Math.floor(z / size))?.id);
+        const river = nearby && riverAt(nearby, x, z, size);
+        let bank = 0;
+        if (river) {
+          bank = 1 - smooth(.24, .52, river.dist);
+          // The current carries past the beach before the swell takes over.
+          verts[off + 16] = bank * smooth(-46, -6, shore);
+          verts[off + 17] = river.along;
+          verts[off + 18] = river.across;
+        }
         if (shore < -14) {
           const shelf = 81 + 39 * noise(x / 116, z / 123, seed + 107);
           const edge = !i || !j || i === COLS - 1 || j === ROWS - 1;
@@ -770,6 +1149,7 @@ export class Map3D {
         let total = 0, floor = 0, amp = 0, rock = 0, frost = 0, r = 0, g = 0, b = 0;
         let desert = 0, forest = 0, fen = 0, waste = 0, nearest2 = Infinity;
         let terraceWeight = 0, terraceHeight = 0;
+        let gradeWeight = 0, gradeHeight = 0, passable2 = Infinity;
         const wx = x + (noise(x / 99, z / 98, seed + 89) - .5) * 42;
         const wz = z + (noise(x / 94, z / 97, seed + 97) - .5) * 39;
         const col = Math.floor(x / size), r0 = Math.floor(z / size);
@@ -778,6 +1158,10 @@ export class Map3D {
           const p = tileAt(map, col + dx, r0 + dz);
           if (!p || p.isSea) continue;
           const distance2 = (x - p.x) ** 2 + (z - p.y) ** 2;
+          if (p.passable) passable2 = Math.min(passable2, distance2);
+          const grade = Math.max(0, 1 - distance2 / (size*size*1.96)) ** 3;
+          gradeWeight += grade;
+          gradeHeight += p.elevation * grade;
           if (p.poi) {
             // Grade the approach across the grid seam, not just inside the
             // tile. Otherwise an adjacent ridge can hide the gate behind a lip.
@@ -819,17 +1203,25 @@ export class Map3D {
         let h = (floor + amp * mix(.39, relief, .29 + .71 * calm)) / total;
         const radius = Math.sqrt(nearest2) / size;
         if (tile?.terrain === 'peak') {
-          const ridge = 1 - smooth(.035, .55, radius);
-          h += ridge * (tile.elevation * .52 + 65 * (spine - .35));
+          const ridge = 1 - smooth(.015, .59, radius);
+          const spur = Math.abs(noise(x/38,z/61,seed+284)-.47);
+          h += ridge * (tile.elevation * .48 + 115*(spine-.35) + 36*(grit-.5) - 57*spur);
         } else if (tile?.passable && !tile.poi) {
           h = mix(h, tile.elevation, .55 * (1 - smooth(.10, .37, radius)));
+        }
+        // Keep passable grid seams visible from a grazing angle. Dampen the
+        // high-frequency relief at borders, not the jagged peaks in between.
+        const seam = Math.min(Math.abs(x/size - Math.round(x/size)), Math.abs(z/size - Math.round(z/size)));
+        if (gradeWeight) {
+          const verge = (1 - smooth(.09,.34,seam)) * (1 - smooth(.71,.97,Math.sqrt(passable2)/size));
+          h = mix(h, gradeHeight / gradeWeight, .72 * verge);
         }
         if (terraceWeight) h = mix(h, terraceHeight / terraceWeight, Math.min(1, terraceWeight));
         // Grade a saddle only where a tall foreground ridge would obscure a
         // landmark and its forecourt from the low camera south of the map.
         let approach = Infinity;
         const ridgeWeight = smooth(58, 80, h);
-        if (ridgeWeight) {
+        if (ridgeWeight && tile?.terrain !== 'peak') {
           for (let dz = 0; dz <= 2; dz++) for (let dx = -1; dx <= 1; dx++) {
             const site = tileAt(map, col + dx, r0 - dz);
             if (!site?.poi || z <= site.y) continue;
@@ -844,7 +1236,16 @@ export class Map3D {
         const cliff = smooth(.31, .59, hills + rock * .26);
         const coast = mix(smooth(0, 44, shore), smooth(-4, 13, shore), cliff);
         h = shore > 0 ? mix(SEA + .3, h, coast) : SEA + shore * .45;
-        if (tile?.poi) h = mix(h, tile.elevation, 1 - smooth(.29, .48, radius));
+        if (tile?.poi) {
+          const pad = platforms.get(tile.id);
+          const edge = Math.max(Math.abs(x-pad.x)/(size*pad.w), Math.abs(z-pad.y)/(size*pad.h));
+          h = mix(h, pad.elevation, 1-smooth(.34,.50,edge));
+        }
+        if (bank) {
+          const run = river.dist + (grit-.5)*.084 + (hills-.5)*.12;
+          const bed = mix(-12,13,smooth(.082,.32,run));
+          h = mix(h,bed,bank*smooth(-22,-4,shore));
+        }
         this.maxHeight = Math.max(this.maxHeight, h);
         verts[off + 1] = heights[k] = h;
         const tone = (.88 + hills * .23 + grit * .023) / (255 * total);
@@ -859,7 +1260,7 @@ export class Map3D {
         // The spare normal component stores canopy density until the normals pass.
         const grove = smooth(.46, .71, noise(x / 98, z / 99, seed + 215));
         const canopy = forest + grove * (.18 * frost / total + .080 * (1 - desert - waste / total));
-        const clear = tile?.poi ? smooth(.37, .54, radius) : calm;
+        const clear = tile?.poi || tile?.isBridge || tile?.isRiver ? 0 : calm;
         verts[off + 4] = canopy * clear * smooth(8, 26, shore) * mix(1, smooth(0, 26, approach - h), ridgeWeight);
       }
     }
@@ -913,9 +1314,12 @@ export class Map3D {
         const count = Math.floor(density * cluster * this.dx * this.dz / 31 + rand());
         for (let n = 0; n < count; n++) {
           const tx = x + rand() * this.dx, tz = z + rand() * this.dz, ty = this.getElevation(tx, tz);
-          if (ty < SEA + 3 || roadRows[j].some(([a, b]) => distanceSq(tx, tz, a, b) < 25)) continue;
           const height = 12 + rand() * 14;
-          trees.push(tx, ty, tz, height, (.83 + rand() * .39) * ao, verts[off + 14]);
+          const shade = (.83 + rand() * .39) * ao;
+          if (ty < SEA + 3 || roadRows[j].some(([a, b]) => distanceSq(tx, tz, a, b) < 25)) continue;
+          if (Math.abs(tx/size - Math.round(tx/size)) < .043 ||
+              Math.abs(tz/size - Math.round(tz/size)) < .043) continue;
+          trees.push(tx, ty, tz, height, shade, verts[off + 14]);
         }
       }
     }
@@ -927,7 +1331,7 @@ export class Map3D {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vertices);
     gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
     let offset = 0;
-    [3, 3, 4, 4, 2].forEach((size, i) => {
+    [3, 3, 4, 4, 2, 3].forEach((size, i) => {
       gl.enableVertexAttribArray(i);
       gl.vertexAttribPointer(i, size, gl.FLOAT, false, VERTEX_FLOATS * 4, offset);
       offset += size * 4;
@@ -989,46 +1393,51 @@ export class Map3D {
       stroke('#ac7748', 3.0, .77);
       stroke('#f2d19a', lens === 'logistics' ? 2.5 : 1.45, lens === 'logistics' ? .96 : .74);
     }
-    for (const {tile, radius} of this.sites.values()) {
+    for (const {x,y,radius} of this.sites.values()) {
       const r = radius * 1.36;
-      const shadow = ctx.createRadialGradient(tile.x, tile.y, 0, tile.x, tile.y, r);
+      const shadow = ctx.createRadialGradient(x,y,0,x,y,r);
       shadow.addColorStop(0, 'rgba(30,22,18,.86)');
       shadow.addColorStop(.53, 'rgba(36,26,18,.58)');
       shadow.addColorStop(.76, 'rgba(66,47,29,.26)');
       shadow.addColorStop(1, 'rgba(77,55,32,0)');
       ctx.fillStyle = shadow;
-      ctx.fillRect(tile.x-r, tile.y-r, 2*r, 2*r);
+      ctx.fillRect(x-r, y-r, 2*r, 2*r);
     }
+    for (const groups of this.cohorts?.values() || []) for (const group of groups) {
+      for (const {x, z, height, banner} of group.tokens) {
+        if (banner) continue;
+        const r = height * .37;
+        const contact = ctx.createRadialGradient(x,z,0,x,z,r);
+        contact.addColorStop(0, 'rgba(15,12,10,.81)');
+        contact.addColorStop(.64, 'rgba(19,16,13,.38)');
+        contact.addColorStop(1, 'rgba(19,16,13,0)');
+        ctx.fillStyle = contact;
+        ctx.fillRect(x-r,z-r,r*2,r*2);
+        ctx.fillStyle = 'rgba(18,15,15,.25)';
+        ctx.beginPath();
+        ctx.ellipse(x - SUN[0]*r, z - SUN[2]*r, r*1.18, r*.51, SHADOW_AZIMUTH, 0, 2*Math.PI);
+        ctx.fill();
+      }
+    }
+    const realms = new Uint16Array(map.cols * map.rows * 4);
+    const key = lens === 'dominion' ? 'dominantNationId' : 'ownerId';
     for (const p of map.provinces) {
-      if (!p.passable) continue;
-      const nationId = lens === 'dominion' ? p.dominantNationId : p.ownerId;
+      if (p.isSea) continue;
+      const nationId = p[key];
       const owner = Array.isArray(state.nations) ? state.nations.find(n => n.id === nationId) : state.nations?.[nationId];
       const corners = this.borders.get(p.id);
-      trace(ctx, corners);
-      stroke('#d8bf8f', 2.15, .10);
-      stroke('#281e16', 1.24, .42);
+      for (let i=0; i<4; i++) {
+        const q = tileAt(map,p.col+[0,1,0,-1][i],p.row+[-1,0,1,0][i]);
+        if (q && !q.isSea && (q.id < p.id || (p.structureAnchorId != null && p.structureAnchorId === q.structureAnchorId))) continue;
+        trace(ctx,[corners[i],corners[(i+1)%4]],false);
+        const divider = q && !q.isSea && p.zoneId !== q.zoneId;
+        if (divider) stroke('#ead9aa',4,.28);
+        stroke('#281e16',divider ? 2.6 : 1.34,divider ? .62 : owner ? .26 : .42);
+      }
       if (owner) {
-        const color = owner.color || '#945443';
-        ctx.save();
-        ctx.clip();
-        ctx.globalAlpha = lens === 'dominion' ? .15 : .065;
-        ctx.fillStyle = color;
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        // Only the outside of a kingdom gets the heavy double rule. Clipping
-        // leaves room for both colours where two rivals share the same edge.
-        ctx.beginPath();
-        for (const [edge, delta] of [-map.cols, 1, map.cols, -1].entries()) {
-          const q = map.provinces[p.id + delta];
-          if ((lens === 'dominion' ? q?.dominantNationId : q?.ownerId) === nationId) continue;
-          const a = corners[edge], b = corners[(edge + 1) % 4];
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-        }
-        stroke('#1c1610', 10, .75);
-        stroke(color, 7.8, .84);
-        stroke(owner.secondaryColor || '#cfb57f', 2.6, .82);
-        ctx.restore();
+        const rgb = parseInt((owner.color || '#945443').slice(1), 16);
+        const flags = frontierMask(map,p,key) | (nationId === state.playerNationId ? 512 : 256);
+        realms.set([rgb >> 16, rgb >> 8 & 255, rgb & 255, flags], (p.row * map.cols + p.col)*4);
       }
       if (lens === 'sites') {
         const spire = SPIRE_TYPES[p.spire];
@@ -1045,16 +1454,40 @@ export class Map3D {
       }
     }
     this._upload(1, this.ink);
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE7);
+    gl.bindTexture(gl.TEXTURE_2D, this.textures[7]);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16UI, map.cols, map.rows, 0, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, realms);
   }
 
-  updateHighlights(provinces, { selectedId, hoveredId, friendlyIds = [], hostileIds = [] }) {
-    const sig = `${selectedId}|${hoveredId}|${[...friendlyIds]}|${[...hostileIds]}`;
-    if (sig === this.lastMask || !this.ready) return;
+  updateHighlights(provinces, { selectedId, friendlyIds = [], hostileIds = [], crossings = [] }) {
+    if (!this.ready) return;
+    // Zero-allocation fast-path when highlight inputs are unchanged by reference
+    const prev = this._lastHighlightRefs;
+    if (prev && prev.selectedId === selectedId && prev.friendlyIds === friendlyIds &&
+        prev.hostileIds === hostileIds && prev.crossings === crossings &&
+        prev.fSize === (friendlyIds.size ?? friendlyIds.length) &&
+        prev.hSize === (hostileIds.size ?? hostileIds.length) &&
+        prev.cLen === crossings.length && this.lastMask) {
+      return;
+    }
+    this._lastHighlightRefs = {
+      selectedId, friendlyIds, hostileIds, crossings,
+      fSize: friendlyIds.size ?? friendlyIds.length,
+      hSize: hostileIds.size ?? hostileIds.length,
+      cLen: crossings.length,
+    };
+    const sig = `${selectedId}|${[...friendlyIds]}|${[...hostileIds]}|${crossings.map(s => s.special)}`;
+    if (sig === this.lastMask) return;
     this.lastMask = sig;
     const ctx = this.mask.getContext('2d');
     ctx.resetTransform();
-    ctx.fillStyle = 'black';
-    ctx.fillRect(0, 0, MASK_W, MASK_H * 2);
+    const reach = new Set([...friendlyIds, ...hostileIds]);
+    ctx.fillStyle = reach.size ? '#808080' : 'black';
+    ctx.fillRect(0, 0, MASK_W, MASK_H);
     ctx.scale(MASK_W / this.worldW, MASK_H / this.worldH);
     ctx.lineJoin = 'round';
     const mark = (id, color, width, wash = .05) => {
@@ -1074,12 +1507,44 @@ export class Map3D {
       ctx.stroke();
       ctx.restore();
     };
-    for (const id of hostileIds) mark(id, '#ff0000', 4, .155);
-    for (const id of friendlyIds) mark(id, '#00ff00', 3.3, .115);
+    if (reach.size) {
+      reach.add(selectedId);
+      ctx.save();
+      ctx.beginPath();
+      for (const id of reach) addPoly(ctx, this.borders.get(id));
+      ctx.fillStyle = 'black';
+      ctx.fill();
+      ctx.clip();
+      ctx.fillStyle = '#00ff00';
+      ctx.globalAlpha = .1;
+      ctx.fill();
+      // Stroking only the tiles just outside leaves one clean line around the whole reach.
+      ctx.strokeStyle = '#00ff00';
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 9;
+      const { cols, rows } = this;
+      const rim = new Set();
+      for (const id of reach) {
+        const col = id % cols, row = Math.floor(id / cols);
+        for (let r = Math.max(0, row - 1); r <= Math.min(rows - 1, row + 1); r++) {
+          for (let c = Math.max(0, col - 1); c <= Math.min(cols - 1, col + 1); c++) {
+            if (!reach.has(r * cols + c)) rim.add(r * cols + c);
+          }
+        }
+      }
+      for (const id of rim) {
+        ctx.beginPath();
+        addPoly(ctx, this.borders.get(id) || tileCorners(provinces[id], this.tileSize));
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    for (const id of hostileIds) mark(id, '#ff0000', 4, .2);
+    for (const {id,passable,special} of crossings) {
+      if (reach.size && passable && !special) continue;
+      mark(id, !passable ? '#c00000' : special ? '#007fdf' : '#00f060', 3.2, .09);
+    }
     mark(selectedId, '#0000ff', 6, .035);
-    // A second atlas row avoids reading a premultiplied canvas back to the CPU.
-    ctx.translate(0, this.worldH);
-    mark(hoveredId, '#ff0000', 6.5, .06);
     this._upload(2, this.mask);
   }
 
@@ -1168,10 +1633,33 @@ export class Map3D {
     this.lastStrip = clamp(Math.floor(((xMax + 80) / this.dx + 2) / STRIP_WIDTH), 0, STRIPS - 1);
     this.firstRow = clamp(Math.floor((zMin + 80) / this.dz) - 2, 0, ROWS - 2);
     this.endRow = clamp(Math.ceil((zMax + 80) / this.dz) + 2, 1, ROWS - 1);
+    const map = this.state?.map || this.state;
+    if (map?.tileSize && map.cols && map.rows) {
+      const ts = map.tileSize;
+      this.visibleBounds = Number.isFinite(xMin) && Number.isFinite(xMax) && Number.isFinite(zMin) && Number.isFinite(zMax)
+        ? {
+            minCol: clamp(Math.floor(xMin / ts) - 4, 0, map.cols - 1),
+            maxCol: clamp(Math.ceil(xMax / ts) + 4, 0, map.cols - 1),
+            minRow: clamp(Math.floor(zMin / ts) - 4, 0, map.rows - 1),
+            maxRow: clamp(Math.ceil(zMax / ts) + 4, 0, map.rows - 1),
+          }
+        : { minCol: 0, maxCol: map.cols - 1, minRow: 0, maxRow: map.rows - 1 };
+    }
+  }
+
+  surfaceHeight(x, z) {
+    const map = this.state.map || this.state, size = map.tileSize;
+    const p = tileAt(map, Math.floor(x/size), Math.floor(z/size));
+    if (p?.isBridge) {
+      const across = p.bridgeAxis === 'x' ? z-p.y : x-p.x;
+      const along = p.bridgeAxis === 'x' ? x-p.x : z-p.y;
+      if (Math.abs(across) <= size * 0.146) return 19.2 - Math.abs(along)*.12;
+    }
+    return Math.max(SEA, this.getElevation(x,z));
   }
 
   project(x, z, extraY = 0) {
-    const elev = Math.max(SEA, this.getElevation(x, z)) + extraY, m = this.mvp;
+    const elev = this.surfaceHeight(x,z) + extraY, m = this.mvp;
     const depth = m[3] * x + m[7] * elev + m[11] * z + m[15];
     if (depth < .1) return { x: -9999, y: -9999, depth, scale: 0, elev, visible: false };
     const sx = (1 + (m[0] * x + m[4] * elev + m[8] * z + m[12]) / depth) * this.width * .5;
@@ -1233,7 +1721,7 @@ export class Map3D {
     return { x: x + vx * seaT, y: z + vz * seaT, elev: SEA, water: true };
   }
 
-  render(timeSec) {
+  render(timeSec, selected, hoverTile = null, hoveredArmyForm = null, hoveredLandmarkId = null) {
     if (!this.ready || !this.hasMesh) return false;
     const gl = this.gl;
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
@@ -1254,6 +1742,14 @@ export class Map3D {
       gl.uniform2f(u.uResolution, this.canvas.width, this.canvas.height);
       if (u.uTime) gl.uniform1f(u.uTime, timeSec);
       if (u.uSize) gl.uniform2f(u.uSize, this.worldW, this.worldH);
+      if (u.uFog) {
+        gl.uniform1i(u.uFog, 8);
+        gl.uniform2f(u.uFogSize, this.worldW, this.worldH);
+      }
+      if (u.uFogNoise) {
+        gl.uniform1i(u.uFogNoise, 0);
+        gl.uniform1f(u.uFogTime, timeSec);
+      }
       if (u.uNoise) gl.uniform1i(u.uNoise, 0);
       if (u.uSunDepth) gl.uniform1i(u.uSunDepth, 5);
       return u;
@@ -1270,16 +1766,39 @@ export class Map3D {
     const terrain = use(this.terrain);
     gl.uniform1i(terrain.uInk, 1);
     gl.uniform1i(terrain.uMask, 2);
+    gl.uniform1i(terrain.uRealms, 7);
+    gl.uniform1f(terrain.uLineScale, this.canvas.height / this.height);
+    if (selected) gl.uniform4f(terrain.uMuster, selected.x, selected.z, selected.width*.57, selected.depth*.57+7);
+    else gl.uniform4f(terrain.uMuster, 0,0,0,0);
+    if (hoveredArmyForm && hoveredArmyForm !== selected) {
+      gl.uniform4f(terrain.uHoverMuster, hoveredArmyForm.x, hoveredArmyForm.z, hoveredArmyForm.width*.62 + 4, hoveredArmyForm.depth*.62 + 9);
+    } else {
+      gl.uniform4f(terrain.uHoverMuster, 0, 0, 0, 0);
+    }
+    if (hoverTile && !hoverTile.isSea) {
+      const map = this.state?.map || this.state;
+      const anchor = hoverTile.structureAnchorId != null ? map?.provinces?.[hoverTile.structureAnchorId] || hoverTile : hoverTile;
+      gl.uniform4f(terrain.uHoverRect, anchor.col, anchor.row, anchor.structureW || 1, anchor.structureH || 1);
+    } else {
+      gl.uniform4f(terrain.uHoverRect, -10, -10, 0, 0);
+    }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.landIndices);
     draw(this.landRows);
     const water = use(this.water);
     gl.uniform1i(water.uWaves, 4);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.waterIndices);
     draw(this.waterRows);
-    gl.bindVertexArray(this.buildings);
-    use(this.landmarks);
-    for (const {tile, start, count} of this.sites.values()) {
-      if (this.project(tile.x, tile.y).visible) gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, start * 4);
+    if (this.landmarkIndexCount > 0) {
+      gl.bindVertexArray(this.buildings);
+      const lm = use(this.landmarks);
+      const hoverSite = hoveredLandmarkId != null ? this.sites?.get(hoveredLandmarkId) : null;
+      if (hoverSite) {
+        gl.uniform4f(lm.uHoverSite, hoverSite.x, hoverSite.y, Math.max(24, hoverSite.radius * 1.35 + 12), 1.0);
+      } else {
+        gl.uniform4f(lm.uHoverSite, 0, 0, 0, 0);
+      }
+      // Single batched draw call for all 3D landmarks (hardware clips offscreen triangles in <0.05ms)
+      gl.drawElements(gl.TRIANGLES, this.landmarkIndexCount, gl.UNSIGNED_INT, 0);
     }
     gl.disable(gl.CULL_FACE);
     if (this.treeInstances.length) {
@@ -1288,6 +1807,16 @@ export class Map3D {
       gl.uniform3fv(trees.uRight, this.right);
       gl.uniform1i(trees.uPine, 3);
       draw(this.treeRows);
+    }
+    if (this.tokenCount) {
+      gl.bindVertexArray(this.tokenVAO);
+      const tokens = use(this.tokens);
+      gl.uniform3fv(tokens.uRight, this.right);
+      gl.uniform3fv(tokens.uUp, this.up);
+      gl.uniform1i(tokens.uTokens, 6);
+      gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+      gl.drawElements(gl.TRIANGLES, this.tokenCount*6, gl.UNSIGNED_INT, 0);
+      gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
     }
     if (this.particleCount) {
       gl.bindVertexArray(this.emitters);
@@ -1308,14 +1837,14 @@ export class Map3D {
     this.canvas?.removeEventListener('webglcontextrestored', this._onRestore);
     const gl = this.gl;
     if (gl) {
-      for (const item of [this.terrain, this.water, this.pines, this.landmarks, this.sun, this.effects]) if (item) gl.deleteProgram(item.prog);
+      for (const item of [this.terrain, this.water, this.pines, this.landmarks, this.sun, this.effects, this.tokens]) if (item) gl.deleteProgram(item.prog);
       for (const buffer of [this.vertices, this.treeData, this.treeIndices, this.landIndices, this.waterIndices,
-        this.buildingData, this.buildingIndices, this.emitterData]) if (buffer) gl.deleteBuffer(buffer);
-      for (const vao of [this.mesh, this.trees, this.buildings, this.emitters]) if (vao) gl.deleteVertexArray(vao);
+        this.buildingData, this.buildingIndices, this.emitterData, this.tokenVertices, this.tokenIndices]) if (buffer) gl.deleteBuffer(buffer);
+      for (const vao of [this.mesh, this.trees, this.buildings, this.emitters, this.tokenVAO]) if (vao) gl.deleteVertexArray(vao);
       if (this.sunBuffer) gl.deleteFramebuffer(this.sunBuffer);
       for (const texture of this.textures || []) gl.deleteTexture(texture);
     }
-    this.gl = this.state = null;
+    this.gl = this.state = this.cohorts = this.lastCohorts = null;
     this.ready = this.hasMesh = false;
   }
 }

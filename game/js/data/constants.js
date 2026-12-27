@@ -13,6 +13,14 @@ export const MAGIC_PATHS = {
 
 export const PATH_LIST = ['F', 'A', 'W', 'E', 'S', 'D', 'N', 'B'];
 
+// Hidden magic sites run from level 0 (any mage of the path) to this level.
+export const SITE_MAX_LEVEL = 4;
+
+/** "3 Fire, 1 Air" for a gem map such as { F: 3, A: 1 }. */
+export function describeGems(gems) {
+  return PATH_LIST.filter((p) => gems?.[p] > 0).map((p) => `${gems[p]} ${MAGIC_PATHS[p].name}`).join(', ');
+}
+
 export const RESEARCH_SCHOOLS = {
   conjuration: {
     id: 'conjuration',
@@ -178,6 +186,10 @@ export const TERRAIN_TYPES = {
   },
   ocean: { id: 'ocean', name: 'Sunless Sea', color: '#21444c', passable: false },
   peak: { id: 'peak', name: 'Jagged Peaks', color: '#888784', passable: false },
+  river: { id: 'river', name: 'Deep River', color: '#245266', passable: false, isRiver: true,
+    moveCost: 1, defenseBonus: 0, goldBase: 2, ironBase: 0, battleGround: '#2c4147', battleSky: '#131d24', gemBias: ['W', 'A', 'N'] },
+  ford: { id: 'ford', name: 'Bridge & Ford', color: '#585c52', passable: true, isBridge: true,
+    moveCost: 1, defenseBonus: 1, goldBase: 6, ironBase: 1, battleGround: '#434a3e', battleSky: '#171c1f', gemBias: ['W', 'E', 'A'] },
 };
 
 export const SPIRE_TYPES = {
@@ -201,7 +213,7 @@ export const SPIRE_TYPES = {
     goldBonus: 65,
     ironBonus: 18,
     color: '#e3bd72',
-    desc: 'Towering sovereign spire and heart of your Dominion.',
+    desc: 'A towering spire, and the seat of its ruler.',
   },
   throne_fire: {
     id: 'throne_fire',
@@ -329,6 +341,7 @@ export const POI_TYPES = {
   deep_quarry: landmark('deep_quarry', 'Deep Quarry', 30, 17, 'Stonecutters and ore haulers supply your citadels.'),
   gold_mine: landmark('gold_mine', 'Gold Mine', 86, 6, 'Rich seams beneath the rock fund a standing army.'),
   ancient_library: landmark('ancient_library', 'Ancient Library', 15, 1, 'Scribes decipher star charts and forgotten grimoires.', { researchBonus: 19, path: 'S', gemYield: { S: 1 } }),
+  temple_shrine: landmark('temple_shrine', 'Consecrated Shrine', 18, 0, 'A sacred shrine erected by a priest; spreads Dominion (+1/t) and permits sacred recruitment.', { dominionBonus: 1 }),
   fire_forge: shrine('fire_forge', 'Fire Forge', 'F', 'An undying flame beneath the old foundry.'),
   storm_cairn: shrine('storm_cairn', 'Storm Cairn', 'A', 'Forked lightning strikes these stones each solstice.'),
   tidal_shrine: shrine('tidal_shrine', 'Tidal Shrine', 'W', 'A stone font that rises and falls with the sea.'),
@@ -341,13 +354,17 @@ export const POI_TYPES = {
   monster_lair: landmark('monster_lair', 'Monster Lair', 12, 4, 'The beasts’ hoard yields 180 gold and 5 Earth Gems once.', { loot: { gold: 180, path: 'E', gems: 5 } }),
 };
 
-export const TILE_SIZE = 150;
+// All POIs occupy a single 1x1 tactical tile to prevent multi-tile movement exploits,
+// while preserving epic 3D landmark visual scale in landmarks.js.
+export const POI_FOOTPRINTS = Object.fromEntries(Object.keys(POI_TYPES).map(id => [id, { w: 1, h: 1 }]));
+
+export const TILE_SIZE = 64;
 
 export const MAP_PRESETS = {
   skirmish: {
     id: 'skirmish',
     name: 'Skirmish (Quick)',
-    cols: 24, rows: 16,
+    cols: 52, rows: 36,
     aiCount: 4,
     throneCount: 5,
     targetTurns: '18–28 turns (~30 min)',
@@ -355,7 +372,7 @@ export const MAP_PRESETS = {
   standard: {
     id: 'standard',
     name: 'Standard Realm',
-    cols: 30, rows: 20,
+    cols: 62, rows: 42,
     aiCount: 6,
     throneCount: 7,
     targetTurns: '25–40 turns (~60 min)',
@@ -363,7 +380,7 @@ export const MAP_PRESETS = {
   grand: {
     id: 'grand',
     name: 'Grand Pantheon',
-    cols: 36, rows: 24,
+    cols: 72, rows: 48,
     aiCount: 8,
     throneCount: 9,
     targetTurns: '30–40 turns (Grand Epic)',
@@ -391,11 +408,16 @@ export const BLESS_EFFECTS = [
 ];
 
 export const ARMY_STANCES = {
-  manual: { id: 'manual', name: 'Manual Command', icon: '⚔', desc: 'Direct movement and conquest orders.' },
+  manual: { id: 'manual', name: 'Move', icon: '⚔', desc: 'Standard march, intercept pursuit, and field battle orders.' },
+  sneak: { id: 'sneak', name: 'Sneak', icon: '🕶', desc: 'Stealth march (−1 MP): evades enemy pursuit locks and avoids garrison patrols.' },
+  hide: { id: 'hide', name: 'Hide', icon: '🌑', desc: 'Conceals host on this tile: immune to pursuit targeting and ambushes intruders (+2 Att, +1 Morale).' },
+  siege: { id: 'siege', name: 'Maintain Siege', icon: '🧱', desc: 'Sustains siege lines against adjacent hostile walls (+35% sapper wall damage/turn).' },
+  storm: { id: 'storm', name: 'Storm Castle', icon: '🔥', desc: 'Launches an immediate all-out assault against an adjacent enemy fortification.' },
+  preach: { id: 'preach', name: 'Preach', icon: '☀', desc: 'Priest preaches your faith to spread Dominion candles here each turn.' },
+  auto_research: { id: 'auto_research', name: 'Research', icon: '📜', desc: 'Mage studies arcane lore in friendly territory contributing full Research/turn.' },
+  auto_search: { id: 'auto_search', name: 'Site Search', icon: '✦', desc: 'Mage roams friendly territory discovering hidden Magic Sites & gems.' },
   auto_expand: { id: 'auto_expand', name: 'Auto-Expand', icon: '🏴', desc: 'Automatically marches into weaker independent or rival territories.' },
-  guard: { id: 'guard', name: 'Garrison & Guard', icon: '🛡', desc: 'Holds this tile and intercepts invaders with +1 Defence.' },
-  auto_search: { id: 'auto_search', name: 'Auto-Site Search', icon: '✦', desc: 'Mages automatically roam safe territory discovering hidden Magic Sites & gems.' },
-  auto_research: { id: 'auto_research', name: 'Arcane Study', icon: '📜', desc: 'Stays in friendly Spire/Citadel contributing maximum Research/turn.' },
+  guard: { id: 'guard', name: 'Hold Ground', icon: '🛡', desc: 'Holds current position ready to defend (+1 Defence).' },
 };
 
 export const MAGE_DOCTRINES = {

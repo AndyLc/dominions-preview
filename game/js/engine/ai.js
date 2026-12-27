@@ -7,6 +7,7 @@ import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
 import { floodGrid } from './grid.js';
+import { getBandPower } from './wilds.js';
 
 const FACTION_SCHOOL_PREFS = {
   valen: ['enchantment', 'alteration', 'construction', 'evocation', 'conjuration'],
@@ -158,6 +159,19 @@ function manageArtifacts(state, nation, myArmies, helpers) {
   }
 }
 
+// Mages burn only the gems they carry, so stock every war host (and any mage under threat) while it is in supply.
+// Runs after forging and rituals, which leaves them first call on the treasury.
+function loadBattleGems(state, myArmies, threatInfoByProv, helpers) {
+  const strongestFirst = myArmies
+    .filter((a) => a.alive && (a.isPretender || helpers.getArmyTotalCount(a) > 2 || threatInfoByProv.has(a.provinceId)))
+    .sort((a, b) => helpers.getArmyPower(b) - helpers.getArmyPower(a));
+  for (const army of strongestFirst) {
+    for (let i = -1; i < (army.subCommanders || []).length; i++) {
+      helpers.autoloadCommanderGems(state, army.id, i, { keep: 1, tidy: true });
+    }
+  }
+}
+
 function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helpers) {
   const rituals = helpers.getAvailableRitualsForNation(state, nation.id);
   if (!rituals || rituals.length === 0) return;
@@ -175,7 +189,7 @@ function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helper
     if (sp.kind === 'global') priority += 50;
     else if (sp.effect === 'ritual_summon') priority += 28;
     else if (sp.effect === 'site_search_ritual') {
-      const unsearched = ownedProvs.filter((p) => !(p.searchedBy || []).includes(nation.id));
+      const unsearched = ownedProvs.filter((p) => helpers.isUnsearchedLand(p, nation.id));
       priority += unsearched.length >= 2 ? 26 : -100;
     } else if (sp.effect === 'astral_strike' || sp.effect === 'ritual_damage') {
       priority += 22;
@@ -191,7 +205,7 @@ function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helper
 
   let targetProvId = nation.capitalProvinceId;
   if (chosen.effect === 'site_search_ritual') {
-    const unsearched = ownedProvs.filter((p) => !(p.searchedBy || []).includes(nation.id));
+    const unsearched = ownedProvs.filter((p) => helpers.isUnsearchedLand(p, nation.id));
     if (unsearched.length > 0) targetProvId = rng.pick(unsearched).id;
   } else if (chosen.effect === 'ritual_summon') {
     const fortWithArmy = ownedProvs.find(
@@ -272,11 +286,12 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
         helpers.removeRecruitItem(state, fort.id, 0);
       }
 
+      fort.recruitLoop = true;
       // Queue 1: Mage or War Commander if needed (one-time order — runs before repeating troops!)
       if (needCommander && (mageCmds.length > 0 || warCmds.length > 0)) {
         const cmd = mageCmds.length > 0 && rng.chance(0.75) ? rng.pick(mageCmds) : warCmds[0] || mageCmds[0];
         if (cmd) {
-          helpers.queueRecruit(state, fort.id, cmd.id, 1, false);
+          helpers.queueRecruit(state, fort.id, cmd.id, 1, true);
           needCommander = false;
         }
       }
@@ -291,7 +306,7 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
           ? helpers.getUnitRecruitCost(state, nation.id, coreUnit.id, 1)
           : { gold: coreUnit.costGold ?? 14, unique: coreUnit.costUnique ?? 0 };
         const batch = c.unique > 0 ? Math.min(2, Math.max(1, Math.floor((curUnique + 4) / c.unique))) : c.gold <= 14 ? 5 : c.gold <= 24 ? 3 : 2;
-        helpers.queueRecruit(state, fort.id, coreUnit.id, batch, true);
+        helpers.queueRecruit(state, fort.id, coreUnit.id, batch);
       }
 
       // Queue 3: Elite / Sacred / Ranged / Monster support (repeating)
@@ -301,15 +316,7 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
           ? helpers.getUnitRecruitCost(state, nation.id, supportUnit.id, 1)
           : { gold: supportUnit.costGold ?? 24, unique: supportUnit.costUnique ?? 0 };
         const batch = c.unique > 0 ? 1 : c.gold >= 45 ? 1 : c.gold >= 25 ? 2 : 3;
-        helpers.queueRecruit(state, fort.id, supportUnit.id, batch, true);
-      }
-    }
-
-    // Set auto-reinforce rally point toward primary strike army when in owned reachable territory
-    if (strikeArmy && strikeArmy.provinceId !== fort.id) {
-      const targetProv = state.map.provinces[strikeArmy.provinceId];
-      if (targetProv && targetProv.ownerId === nation.id) {
-        helpers.setRallyPoint(state, fort.id, targetProv.id, strikeArmy.id);
+        helpers.queueRecruit(state, fort.id, supportUnit.id, batch);
       }
     }
   }
@@ -423,7 +430,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
 
   // 2. Merge splinter armies occupying the same province into cohesive War Hosts
   // NEVER swallow designated site-searching / specialist solo mages into combat stacks!
-  const unsearchedOwnedCount = ownedProvs.filter((p) => !(p.searchedBy || []).includes(nationId)).length;
+  const unsearchedOwnedCount = ownedProvs.filter((p) => helpers.isUnsearchedLand(p, nationId)).length;
   const armiesByProv = new Map();
   for (const a of myInitialArmies) {
     if (!armiesByProv.has(a.provinceId)) armiesByProv.set(a.provinceId, []);
@@ -478,6 +485,8 @@ export function runAiTurn(state, nationId, rng, helpers) {
       garrisonNeededByProv.set(p.id, needed);
     }
   }
+
+  loadBattleGems(state, myArmies, threatInfoByProv, helpers);
 
   // Track which armies are locked to garrison duty (prefer smallest sufficient force, keep strong strike stacks free!)
   const garrisonArmyIds = new Set();
@@ -640,6 +649,18 @@ export function runAiTurn(state, nationId, rng, helpers) {
     }
   }
 
+  const home = state.map.provinces[nation.capitalProvinceId];
+  const raiders = (state.warbands || [])
+    .filter((b) => b.alive)
+    .map((b) => ({ tile: state.map.provinces[b.provinceId], band: b }))
+    .filter(({ tile }) => tile.ownerId === nationId || tile.neighbors.some((id) => state.map.provinces[id].ownerId === nationId))
+    .map(({ tile, band }) => ({
+      id: tile.id,
+      power: getBandPower(band),
+      hunters: 0,
+      capital: Boolean(home) && home.ownerId === nationId && Math.max(Math.abs(home.col - tile.col), Math.abs(home.row - tile.row)) <= 6,
+    }));
+
   for (const army of sortedArmies) {
     const curProv = state.map.provinces[army.provinceId];
     if (!curProv) continue;
@@ -691,6 +712,20 @@ export function runAiTurn(state, nationId, rng, helpers) {
       helpers.clearArmyMove(state, army.id);
       helpers.setArmyStance(state, army.id, 'guard');
       continue;
+    }
+
+    // Raiders of the wilds on or beside our land come first, while the host is close enough to catch them.
+    if (raiders.length) {
+      const reach = floodGrid(state.map, curProv.id, { budget: 9 }).cost;
+      const prey = raiders
+        .filter((r) => r.hunters < 2 && reach[r.id] <= (r.capital ? 9 : 6) && armyPower * (1 + r.hunters * 0.5) > r.power * 1.15)
+        .sort((a, b) => b.capital - a.capital || reach[a.id] - reach[b.id] || a.id - b.id)[0];
+      if (prey) {
+        prey.hunters++;
+        helpers.setArmyStance(state, army.id, 'manual');
+        helpers.setArmyMove(state, army.id, prey.id);
+        continue;
+      }
     }
 
     // 7d. Score adjacent hostile/independent targets with CAPPED power-ratio & +500 Throne priority!

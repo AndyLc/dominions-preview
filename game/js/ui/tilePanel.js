@@ -1,0 +1,271 @@
+// Right sidebar: what the selected tile is, who holds it, and what can be recruited there.
+import * as GameState from '../engine/gameState.js';
+import { FACTIONS_BY_ID } from '../data/factions.js';
+import { MAGIC_PATHS, POI_TYPES, TERRAIN_TYPES } from '../data/constants.js';
+import { getUnitDef } from '../data/units.js';
+import { countLabel, tileReport, tileSight, REMEMBERED, UNSEEN } from '../engine/vision.js';
+import { getPoiPortrait } from '../render/poiPortraits.js';
+import { getUnitArtDataURL } from '../render/sprites.js';
+import { commandersOn } from './commandPanel.js';
+import { cost, escapeHtml, roleLabel, tileDetails, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
+import { icon, pathIcon } from './icons.js';
+
+const TILE_ORDERS = ['claim', 'build', 'construct'];
+
+export class TilePanel {
+  constructor(hud) {
+    this.hud = hud;
+    this.card = document.getElementById('inspector-card');
+    this.hero = document.getElementById('inspector-hero');
+    this.art = document.getElementById('inspector-hero-art');
+    this.title = document.getElementById('inspector-title');
+    this.subtitle = document.getElementById('inspector-subtitle');
+    this.body = document.getElementById('inspector-body');
+    this.portraitKey = null;
+
+    this.toggle = document.getElementById('btn-toggle-inspector');
+
+    this.toggle.addEventListener('click', () => {
+      this.brief = !this.brief;
+      this._paintBrief();
+    });
+    this.body.addEventListener('click', (e) => hud.runAction(e));
+    this.body.addEventListener('pointerover', (e) => {
+      const el = e.target.closest?.('[data-inspect]');
+      if (el) hud.showUnitCard(el.dataset.inspect, { recruiting: el.dataset.action === 'open-muster' });
+      else hud.hideUnitCard();
+    });
+    this.card.addEventListener('pointerleave', () => hud.hideUnitCard());
+  }
+
+  render(state, tile) {
+    const moved = tile?.id !== this.tile?.id;
+    this.tile = tile;
+    this.card.classList.toggle('collapsed', !tile);
+    // A chosen commander is about the map, so the tile's details fold away until asked for.
+    const { selectedArmyId } = this.hud;
+    if (moved || selectedArmyId !== this.forArmyId) this.brief = Boolean(selectedArmyId);
+    this.forArmyId = selectedArmyId;
+    this._paintBrief();
+    if (moved) this.hud.hideUnitCard();
+    if (!tile) return;
+
+    const playerId = state.playerNationId;
+    this.faction = FACTIONS_BY_ID[state.nations[playerId].factionId] || {};
+    const own = tile.ownerId === playerId;
+    const foot = new Set(GameState.resolveStructureTiles(state, tile).map((t) => t.id));
+    const here = state.armies.filter((a) => a.alive !== false && foot.has(a.provinceId));
+    this.hosts = commandersOn(state, tile);
+
+    this._renderHeader(state, tile, own);
+    const scroll = moved ? 0 : this.body.scrollTop;
+    this.body.innerHTML = [
+      this._tileOrdersHtml(state, tile),
+      this._threatsHtml(state, tile),
+      own
+        ? this._holdingHtml(state, tile, here.find((a) => a.nationId === playerId && GameState.isGarrisonArmy(a)))
+        : this._foreignHtml(state, tile, here.filter((a) => a.nationId !== playerId)),
+      this._landHtml(state, tile, own),
+    ].join('');
+    this.body.scrollTop = scroll;
+  }
+
+  _paintBrief() {
+    this.card.classList.toggle('brief', this.brief);
+    this.toggle.setAttribute('aria-expanded', String(!this.brief));
+    this.toggle.title = this.brief ? 'Show tile details' : 'Hide tile details';
+  }
+
+  _renderHeader(state, tile, own) {
+    const unseen = !own && tileSight(state, tile.id) === UNSEEN;
+    const owner = unseen ? null : state.nations[tile.ownerId];
+    const faction = owner && FACTIONS_BY_ID[owner.factionId];
+    const poi = unseen ? null : POI_TYPES[tile.poi];
+
+    this.hero.classList.toggle('hidden', !poi);
+    const { clientWidth: width, clientHeight: height } = this.hero;
+    const key = poi ? `${tile.id}|${tile.poi}|${owner?.id}|${tile.looted ? 1 : 0}|${width}x${height}` : null;
+    if (key !== this.portraitKey) {
+      this.portraitKey = key;
+      const canvas = key && getPoiPortrait(tile, {
+        ownerColor: faction?.color,
+        secondaryColor: faction?.secondaryColor,
+        width: width || 400,
+        height: height || 132,
+      });
+      this.art.replaceChildren(...(canvas ? [canvas] : []));
+      this.hero.classList.toggle('hidden', !canvas);
+    }
+
+    const terrain = TERRAIN_TYPES[tile.terrain] || {};
+    this.title.textContent = unseen ? 'Unexplored land' : tile.name || poi?.name || terrain.name;
+    const kind = poi ? `${poi.name}${poi.isThrone ? ` · +${poi.ascensionPoints} pts` : ''}` : terrain.name || '';
+    const holder = own
+      ? ''
+      : owner
+        ? `<span class="badge badge-crimson">${escapeHtml(owner.name)}</span>`
+        : unseen ? '' : '<span class="badge">Independent</span>';
+
+    const yields = [];
+    if (!unseen) {
+      const income = own ? GameState.getTileIncomes(state, tile.ownerId)[tile.id] : null;
+      const gold = Math.round(income?.gold ?? tile.goldIncome ?? terrain.goldBase ?? 0);
+      const iron = Math.round(income?.iron ?? tile.ironIncome ?? 0);
+      if (gold) yields.push(`<span title="Gold each turn">${cost('gold', `+${gold}`)}</span>`);
+      if (iron) yields.push(`<span title="Iron each turn">${cost('iron', `+${iron}`)}</span>`);
+      yields.push(...this._gemChips(state, tile, own, poi));
+      if (tile.fortHp > 0) yields.push(`<span class="cost" title="Wall strength">${icon('castle', 11)}${Math.round(tile.fortHp)}</span>`);
+    }
+    this.subtitle.innerHTML = `
+      <span class="tile-kind">${escapeHtml(unseen ? '' : kind)}</span>${holder}
+      <span class="tile-yields num">${yields.join('')}</span>
+    `;
+  }
+
+  _gemChips(state, tile, own, poi) {
+    const playerId = state.playerNationId;
+    const gems = {};
+    const add = (path, n) => { gems[path] = (gems[path] || 0) + n; };
+    if (poi?.gemYield && (!own || tile.throneClaimedBy === playerId || !poi.isThrone)) {
+      for (const [path, n] of Object.entries(poi.gemYield)) add(path, n);
+    }
+    for (const s of tile.sites || []) {
+      if (s.discoveredBy?.includes(playerId) || (!own && s.landmark)) add(s.path, s.gemIncome || 1);
+    }
+    return Object.entries(gems).map(([path, n]) => `
+      <span class="cost" style="color:${MAGIC_PATHS[path]?.color}" title="${MAGIC_PATHS[path]?.name} gems each turn">${pathIcon(path, 12)}+${n}</span>
+    `);
+  }
+
+  _tileOrdersHtml(state, tile) {
+    const at = (state.orders || []).findIndex((o) => o.tile === tile.id && TILE_ORDERS.includes(o.kind));
+    if (at < 0) return '';
+    const order = state.orders[at];
+    const text = order.kind === 'claim'
+      ? 'Claiming the throne'
+      : `Building ${GameState.CONSTRUCTION_OPTIONS.find((c) => c.id === (order.structureKind || 'citadel'))?.name}`;
+    return `
+      <div class="march-cue active search-cue">
+        <span role="status">${escapeHtml(text)} · End Turn</span>
+        <button class="btn btn-xs btn-line" data-action="cancel-order" data-index="${at}" type="button">Cancel</button>
+      </div>
+    `;
+  }
+
+  // ---- our own land --------------------------------------------------------
+
+  _holdingHtml(state, tile, garrison) {
+    const info = GameState.getTileRecruitInfo(state, tile.id, state.playerNationId);
+    const queue = tile.recruitQueue || [];
+    const guards = troopTotal(garrison);
+    const inTraining = [...queue, ...(tile.training || [])].reduce((n, it) => n + (it.count || 1), 0);
+    const units = info.canRecruit ? info.units.map(getUnitDef).filter(Boolean) : [];
+    if (!units.length && !guards) return '';
+    return `
+      <section class="tile-section holding">
+        <div class="holding-line num">
+          <span>${guards ? `Garrison of ${guards}` : 'No garrison'}</span>
+          ${inTraining ? `<span>${inTraining} in training</span>` : ''}
+        </div>
+        ${units.length ? `<div class="recruit-bar">${units.map((u) => `
+          <button class="recruit-chip" data-action="open-muster" data-unit-id="${escapeHtml(u.id)}" data-inspect="${escapeHtml(u.id)}"
+            type="button" aria-label="Recruit ${escapeHtml(u.name)}"><img src="${unitArt(u, this.faction)}" alt="" />${unitMark(u)}</button>`).join('')}</div>` : ''}
+        <button class="btn ${units.length ? 'btn-bronze' : 'btn-line'}" data-action="open-muster" type="button"
+          title="Recruit, move troops and plan battles [R]">${icon('helmet', 14)} <span>${units.length ? 'Recruit' : 'Manage troops'}</span></button>
+      </section>
+    `;
+  }
+
+  // ---- dangers nearby ------------------------------------------------------
+
+  _threatsHtml(state, tile) {
+    const threats = GameState.getTileThreats?.(state, tile.id);
+    if (!threats) return '';
+    const { lair, bands = [], pillagedTurns = 0 } = threats;
+    const line = (art, name, text) =>
+      `<div class="threat-line">${icon(art, 14)}<span><strong>${escapeHtml(name)}</strong> ${escapeHtml(text)}</span></div>`;
+    const lines = [];
+    if (lair) {
+      const next = !lair.active || lair.nextRaidIn == null ? ''
+        : lair.nextRaidIn <= 1 ? ' Raiders are about to set out.' : ` Raiders set out in about ${lair.nextRaidIn} turns.`;
+      lines.push(line('skull', lair.name, `${lair.desc || ''}${next}`));
+    }
+    for (const band of bands) lines.push(line('swords', band.name, `${countLabel(band.count, band.estimated)}. ${band.intent || ''}`));
+    if (pillagedTurns > 0) lines.push(line('flame', 'Pillaged.', `No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.`));
+    return lines.length ? `<section class="threats">${lines.join('')}</section>` : '';
+  }
+
+  // ---- land that is not ours -----------------------------------------------
+
+  _foreignHtml(state, tile, rivals) {
+    const sight = tileSight(state, tile.id);
+    if (sight === UNSEEN) {
+      return '<div class="tile-note">None of your people have been here. Hosts, forts and land you hold reveal the country around them.</div>';
+    }
+    const report = sight === REMEMBERED ? tileReport(state, tile.id) : null;
+    const indie = GameState.getProvinceIndieInfo(tile);
+    const estimated = Boolean(tile.estimated || report || rivals.some((a) => a.estimated));
+    const row = (art, name, role, n) => `
+      <div class="indie-row">
+        <span class="unit-art-thumb"><img src="${art}" alt="" /></span>
+        <span class="indie-info"><span class="indie-name">${escapeHtml(name)}</span><span class="indie-role">${escapeHtml(role)}</span></span>
+        <span class="unit-count-pill num">${countLabel(n, estimated)}</span>
+      </div>
+    `;
+    const rows = [];
+    for (const army of rivals) {
+      const nation = state.nations[army.nationId];
+      const faction = FACTIONS_BY_ID[nation?.factionId];
+      const lead = army.estimated ? getUnitDef(troopsIn(army)[0]?.unitId) : getUnitDef(GameState.getLeadUnitId(army));
+      const names = troopsIn(army).slice(0, 3).map((s) => getUnitDef(s.unitId)?.name).filter(Boolean).join(', ');
+      rows.push(row(unitArt(lead, faction, 'knight'), army.estimated ? `${nation?.name} host` : army.name, names || 'No troops seen', GameState.getArmyTotalCount(army)));
+    }
+    for (const host of report?.hosts || []) {
+      const nation = state.nations[host.nationId];
+      rows.push(row(unitArt(null, FACTIONS_BY_ID[nation?.factionId], 'knight'), `${nation?.name || 'Unknown'} host`, 'May have moved on', host.count));
+    }
+    if (indie.hasIndies) {
+      for (const u of indie.units) {
+        const def = getUnitDef(u.unitId);
+        rows.push(`<div data-inspect="${escapeHtml(u.unitId || '')}">${row(
+          getUnitArtDataURL(u.archetype, '#5d5449', '#bfa570'), u.name, def ? roleLabel(def) : 'Militia', u.count)}</div>`);
+      }
+    }
+    const note = report
+      ? `<div class="scout-note is-old">${icon('eye', 13)}<span><strong>Last seen turn ${report.turn}.</strong> Anything may have changed since.</span></div>`
+      : estimated && rows.length
+        ? `<div class="scout-note">${icon('eye', 13)}<span>Scout estimates. Move a host next to this tile for a closer count.</span></div>`
+        : '';
+    return `
+      <section class="tile-section">
+        <header class="tile-section-head"><h3>Defenders</h3></header>
+        ${note}
+        ${rows.join('') || '<div class="stack-none">No defenders seen</div>'}
+      </section>
+    `;
+  }
+
+  _landHtml(state, tile, own) {
+    if (!own && tileSight(state, tile.id) === UNSEEN) return '';
+    const sites = (tile.sites || []).filter((s) => s.name && (s.discoveredBy?.includes(state.playerNationId) || (!own && s.landmark)));
+    const crossing = tile.passable === false && !GameState.canEnterTile(tile, {}) ? this._crossingNote(tile) : '';
+    const poi = POI_TYPES[tile.poi];
+    const claim = own && poi?.isThrone && tile.throneClaimedBy !== state.playerNationId && !this.hosts.length
+      ? '<div class="tile-note">Station a commander here to claim this throne.</div>'
+      : '';
+    return `
+      ${claim}
+      <footer class="land-note">
+        ${crossing ? `<div class="crossing-note">${icon('warning', 13)}<span>${crossing}</span></div>` : ''}
+        ${sites.map((s) => `<div class="site-line" style="--path:${MAGIC_PATHS[s.path]?.color}">${pathIcon(s.path, 13)}<strong>${escapeHtml(s.name)}</strong><span class="num">+${s.gemIncome || 1} each turn</span></div>`).join('')}
+        ${tileDetails(tile, state)}
+      </footer>
+    `;
+  }
+
+  _crossingNote(tile) {
+    if (tile.isRiver) return 'Impassable river. Cross at a ford, or with a flying or amphibious host.';
+    if (tile.terrain === 'peak' || tile.terrain === 'mountain') return 'Impassable peak. Only flying or mountaineer hosts can cross.';
+    return 'Impassable. Only flying or amphibious hosts can cross.';
+  }
+}

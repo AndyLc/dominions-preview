@@ -1,8 +1,8 @@
 // Seeded terrain, kingdoms, landmarks and independent warbands.
 import { SeededRNG } from '../rng.js';
-import { MAP_PRESETS, TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, TILE_SIZE } from '../data/constants.js';
+import { MAP_PRESETS, TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, POI_FOOTPRINTS, TILE_SIZE, SITE_MAX_LEVEL } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
-import { connectGrid, gridPath } from './grid.js';
+import { connectGrid, gridPath, tileAt, getStructureTiles } from './grid.js';
 import { getUnitDef } from '../data/units.js';
 
 // ---------------------------------------------------------------------------
@@ -262,6 +262,14 @@ function createMagicSite(idCounter, path, rng, discoveredBy = [], minYield = 1, 
   };
 }
 
+// Hashed rather than rolled so the level never shifts the rest of the map's random stream.
+function hiddenSiteLevel(tileId, salt) {
+  let h = Math.imul(tileId + 1, 2654435761) ^ Math.imul(salt + 7, 1597334677);
+  h = Math.imul(h ^ (h >>> 15), 2246822519);
+  const roll = ((h ^ (h >>> 13)) >>> 0) % 100;
+  return roll < 30 ? 0 : roll < 60 ? 1 : roll < 82 ? 2 : roll < 95 ? 3 : SITE_MAX_LEVEL;
+}
+
 // ---------------------------------------------------------------------------
 // Main Map Generation Entry Point
 // ---------------------------------------------------------------------------
@@ -294,9 +302,107 @@ export function generateMap(presetId = 'standard', nationIdsOrFactions = [], fac
   }
 
   const finalSeed = ((seed ?? Date.now()) >>> 0) || 0xA54E7091;
-  const rng = new SeededRNG(finalSeed);
   const preset = MAP_PRESETS[presetId] || MAP_PRESETS.standard;
-  return buildGrid(preset, nationIds, factionMap, finalSeed, rng);
+  return generateInterestingMap(preset, nationIds, factionMap, finalSeed);
+}
+
+function evaluateMapInterest(map, capitals, preset) {
+  const land = map.provinces.filter(p => !p.isSea);
+  const passable = land.filter(p => p.passable);
+  const riverTiles = land.filter(p => p.isRiver || p.isBridge).length;
+  const bridgeCount = passable.filter(p => p.isBridge).length;
+  const peakTiles = land.filter(p => p.terrain === 'peak').length;
+  const chokepoints = passable.filter(p => p.isBridge || (p.neighbors.length >= 2 && p.neighbors.length <= 5)).length;
+  const biomes = new Set(passable.map(p => p.terrain));
+  const riverCount = (map.rivers || []).length;
+
+  let defendedCapitals = 0;
+  for (const c of capitals) {
+    let hasBarrier = false;
+    for (let dy = -7; dy <= 7 && !hasBarrier; dy++) {
+      for (let dx = -7; dx <= 7 && !hasBarrier; dx++) {
+        if (Math.hypot(dx, dy) < 2.2) continue;
+        const q = tileAt(map, c.col + dx, c.row + dy);
+        if (q && (q.isRiver || q.terrain === 'peak' || q.isSea)) hasBarrier = true;
+      }
+    }
+    if (hasBarrier) defendedCapitals++;
+  }
+
+  const minRivers = preset.cols >= 70 ? 5 : preset.cols >= 60 ? 4 : 3;
+  const minBridges = preset.cols >= 70 ? 7 : preset.cols >= 60 ? 5 : 4;
+  const minRiverTiles = Math.max(24, Math.round(land.length * 0.032));
+  const minPeakTiles = Math.max(40, Math.round(land.length * 0.055));
+  const minChokes = Math.max(14, Math.round(passable.length * 0.025));
+
+  const passed =
+    riverCount >= minRivers &&
+    riverTiles >= minRiverTiles &&
+    bridgeCount >= minBridges &&
+    peakTiles >= minPeakTiles &&
+    chokepoints >= minChokes &&
+    biomes.size >= 5 &&
+    defendedCapitals >= Math.max(1, Math.ceil(capitals.length * 0.75));
+
+  const score =
+    Math.min(riverCount, minRivers + 3) * 18 +
+    Math.min(bridgeCount, minBridges + 5) * 9 +
+    Math.min(riverTiles / Math.max(1, land.length), 0.12) * 320 +
+    Math.min(peakTiles / Math.max(1, land.length), 0.18) * 200 +
+    Math.min(chokepoints, minChokes * 2) * 0.8 +
+    biomes.size * 10 +
+    defendedCapitals * 16;
+
+  return {
+    passed,
+    score,
+    metrics: {
+      seed: map.seed,
+      riverCount,
+      riverTiles,
+      bridgeCount,
+      peakTiles,
+      chokepoints,
+      biomes: biomes.size,
+      defendedCapitals,
+      totalCapitals: capitals.length,
+    },
+  };
+}
+
+function generateInterestingMap(preset, nationIds, factionMap, finalSeed) {
+  let bestMap = null;
+  let bestScore = -Infinity;
+  let bestMetrics = null;
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const attemptSeed = ((finalSeed + Math.imul(attempt, 0x9e3779b1)) >>> 0) || 1;
+    const rng = new SeededRNG(attemptSeed);
+    try {
+      const { map, capitals } = buildGrid(preset, nationIds, factionMap, finalSeed, rng);
+      const evalRes = evaluateMapInterest(map, capitals, preset);
+      if (evalRes.passed) {
+        map.interestMetrics = evalRes.metrics;
+        return map;
+      }
+      if (evalRes.score > bestScore) {
+        bestScore = evalRes.score;
+        bestMap = map;
+        bestMetrics = evalRes.metrics;
+      }
+    } catch (_) {
+      // Try next deterministic attempt offset if terrain prevented settling all nations
+    }
+  }
+
+  if (bestMap) {
+    bestMap.interestMetrics = bestMetrics;
+    return bestMap;
+  }
+  const fallbackRng = new SeededRNG(finalSeed);
+  const { map, capitals } = buildGrid(preset, nationIds, factionMap, finalSeed, fallbackRng);
+  map.interestMetrics = evaluateMapInterest(map, capitals, preset).metrics;
+  return map;
 }
 
 const GUARDS = {
@@ -314,6 +420,7 @@ const GUARDS = {
   highlands: ['ind_barbarian', 'ind_bandit'], tundra: ['ind_wolf', 'ind_barbarian'],
   wastes: ['ind_bandit', 'moloch_imp'], desert: ['ind_bandit', 'ind_archer'],
   coast: ['ind_spearman', 'ind_bandit'], plains: ['ind_bandit', 'ind_militia'],
+  ford: ['ind_spearman', 'ind_archer'],
 };
 
 function regionalGuard(terrain, distance, poi, rng) {
@@ -329,55 +436,314 @@ function regionalGuard(terrain, distance, poi, rng) {
   return defenders;
 }
 
-const elevation = { ocean: -34, peak: 126, highlands: 62, plains: 23, coast: 16, forest: 32, desert: 22, swamp: 12, wastes: 45, tundra: 41 };
+const elevation = { ocean: -34, river: -11, ford: 14, peak: 142, highlands: 55, plains: 23, coast: 16, forest: 32, desert: 22, swamp: 12, wastes: 45, tundra: 41 };
+
+function bridge(map, tile, axis) {
+  Object.assign(tile, { terrain: 'ford', isBridge: true, isRiver: false, bridgeAxis: axis, passable: true, road: true });
+  const step = axis === 'x' ? 1 : map.cols;
+  for (const sign of [-1, 1]) map.provinces[tile.id + sign * step].road = true;
+}
+
+// Prevent ugly 2x2 water/river puddles when carving branching rivers.
+function wouldFormRiverBlob(map, tile, pathSet) {
+  const isWater = (c, r) => {
+    const t = tileAt(map, c, r);
+    return Boolean(t && (t.isRiver || t.isBridge || pathSet.has(t.id)));
+  };
+  const { col, row } = tile;
+  for (let dy = -1; dy <= 0; dy++) {
+    for (let dx = -1; dx <= 0; dx++) {
+      let count = 0;
+      for (let oy = 0; oy <= 1; oy++) {
+        for (let ox = 0; ox <= 1; ox++) {
+          const c = col + dx + ox, r = row + dy + oy;
+          if ((c === col && r === row) || isWater(c, r)) count++;
+        }
+      }
+      if (count >= 4) return true;
+    }
+  }
+  return false;
+}
+
+// Follow the fall line toward oceans, inland lakes, or main river trunks.
+// Cardinal segments form continuous impassable barriers; straight segments get strategic bridges.
+function carveRivers(map, rng) {
+  const { cols, rows, provinces } = map;
+  const mainCourses = [
+    { dx: -1, dy: 0, lat: .26, lon: .34 },
+    { dx: -1, dy: 0, lat: .72, lon: .34 },
+    { dx: 1, dy: 0, lat: .30, lon: .66 },
+    { dx: 1, dy: 0, lat: .70, lon: .66 },
+    { dx: 0, dy: -1, lat: .30, lon: .50 },
+    { dx: 0, dy: 1, lat: .72, lon: .50 },
+  ];
+  if (cols >= 60) {
+    mainCourses.push({ dx: -1, dy: 0, lat: .50, lon: .42 });
+    mainCourses.push({ dx: 1, dy: 0, lat: .50, lon: .58 });
+  }
+  map.rivers = [];
+
+  const traceCourse = (course, allowTributary) => {
+    const { dx, dy, lat, lon } = course;
+    const isHoriz = dx !== 0;
+    const sources = provinces.filter(t => {
+      if (!t.passable || t.isBridge || t.isRiver) return false;
+      const inBand = isHoriz
+        ? Math.abs(t.row - rows * lat) < rows * .20 && Math.abs(t.col - cols * lon) < cols * .22
+        : Math.abs(t.col - cols * lon) < cols * .22 && Math.abs(t.row - rows * lat) < rows * .20;
+      if (!inBand) return false;
+      // A spring within sight of the shore looks like a river that missed the sea.
+      for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) {
+        if (tileAt(map, t.col + x, t.row + y)?.terrain === 'ocean') return false;
+      }
+      if (t.terrain === 'highlands') return true;
+      return [1, -1, cols, -cols].some(d => {
+        const n = provinces[t.id + d];
+        return n && (n.terrain === 'peak' || n.terrain === 'highlands');
+      });
+    });
+
+    const pool = rng.shuffle(sources).slice(0, 32);
+    let best = null, quality = -Infinity;
+    for (const source of pool) {
+      for (let trial = 0; trial < 4; trial++) {
+        const path = [source];
+        const pathSet = new Set([source.id]);
+        const crossings = [];
+        let turn = rng.int(2, 4);
+        let bend = rng.chance(.5) ? -1 : 1;
+        let endedInWater = false;
+        let mergedIntoRiver = false;
+
+        for (let guard = 0; guard < Math.max(cols, rows) * 2; guard++) {
+          const p = path.at(-1);
+          const next = tileAt(map, p.col + dx, p.row + dy);
+          if (!next) break;
+          if (next.terrain === 'ocean') { endedInWater = true; break; }
+          if (next.isRiver || next.isBridge) {
+            if (allowTributary && path.length >= 5) { mergedIntoRiver = true; }
+            break;
+          }
+          if (!next.passable || pathSet.has(next.id) || wouldFormRiverBlob(map, next, pathSet)) break;
+          path.push(next);
+          pathSet.add(next.id);
+
+          if (--turn > 0) continue;
+          const length = rng.chance(.42) ? rng.int(2, 3) : 1;
+          const sx = isHoriz ? 0 : bend;
+          const sy = isHoriz ? bend : 0;
+          for (let j = 1; j <= length; j++) {
+            const cur = path.at(-1);
+            const side = tileAt(map, cur.col + sx, cur.row + sy);
+            if (!side || side.terrain === 'ocean') { if (side?.terrain === 'ocean') endedInWater = true; break; }
+            if (side.isRiver || side.isBridge) { if (allowTributary && path.length >= 5) mergedIntoRiver = true; break; }
+            if (!side.passable || pathSet.has(side.id) || wouldFormRiverBlob(map, side, pathSet)) break;
+            const ahead = tileAt(map, side.col + dx, side.row + dy);
+            if (!ahead || (!ahead.passable && ahead.terrain !== 'ocean' && !(allowTributary && ahead.isRiver))) break;
+            path.push(side);
+            pathSet.add(side.id);
+          }
+          if (endedInWater || mergedIntoRiver) break;
+          turn = rng.int(2, 5);
+          if (rng.chance(.62)) bend *= -1;
+        }
+
+        const minLen = allowTributary ? 5 : 7;
+        if (path.length < minLen || (!endedInWater && !mergedIntoRiver)) continue;
+        // Avoid running parallel directly adjacent to an existing river except at the confluence tip
+        let badTouch = false;
+        for (let i = 0; i < path.length - (mergedIntoRiver ? 1 : 0); i++) {
+          const t = path[i];
+          if ([-cols, cols, -1, 1].some(d => provinces[t.id + d]?.isRiver || provinces[t.id + d]?.isBridge)) {
+            badTouch = true;
+            break;
+          }
+        }
+        if (badTouch) continue;
+
+        for (let i = 2; i < path.length - 1; i++) {
+          const p = path[i];
+          const prev = path[i - 1], nxt = path[i + 1];
+          const step = prev.row === nxt.row ? cols : prev.col === nxt.col ? 1 : 0;
+          if (!step || !provinces[p.id - step]?.passable || !provinces[p.id + step]?.passable) continue;
+          const since = i - (crossings.at(-1) ?? -1);
+          if (since >= 5 && (since >= 7 || rng.chance(.62))) crossings.push(i);
+        }
+        if (!crossings.length) {
+          // Ensure at least one crossing on any straight run if available
+          for (let i = 2; i < path.length - 1; i++) {
+            const p = path[i];
+            const prev = path[i - 1], nxt = path[i + 1];
+            const step = prev.row === nxt.row ? cols : prev.col === nxt.col ? 1 : 0;
+            if (step && provinces[p.id - step]?.passable && provinces[p.id + step]?.passable) {
+              crossings.push(i);
+              break;
+            }
+          }
+        }
+        if (!crossings.length) continue;
+        const maxGap = crossings.reduce((m, at, i) => Math.max(m, at - (crossings[i - 1] ?? 0)), path.length - crossings.at(-1));
+        if (maxGap > 10) continue;
+
+        const score = path.length * .42 + crossings.length * 2.2 -
+          Math.abs(source.row - rows * lat) * .6 - Math.abs(source.col - cols * lon) * .4 +
+          (mergedIntoRiver ? 2.5 : 0);
+        if (score > quality) { best = { path, crossings }; quality = score; }
+      }
+    }
+    if (!best) return false;
+    const { path, crossings } = best;
+    map.rivers.push(path.map(t => t.id));
+    for (const [i, p] of path.entries()) {
+      const prev = path[i - 1] || path[i + 1];
+      if (crossings.includes(i)) bridge(map, p, prev && prev.row === p.row ? 'y' : 'x');
+      else Object.assign(p, { terrain: 'river', passable: false, isRiver: true, road: false });
+    }
+    return true;
+  };
+
+  for (const c of mainCourses) traceCourse(c, false);
+
+  // Carve 2–4 tributary branches flowing into existing river valleys for realistic watersheds
+  const tribCourses = rng.shuffle([
+    { dx: 0, dy: 1, lat: .22, lon: .24 },
+    { dx: 0, dy: -1, lat: .78, lon: .26 },
+    { dx: 0, dy: 1, lat: .22, lon: .74 },
+    { dx: 0, dy: -1, lat: .78, lon: .74 },
+    { dx: 1, dy: 0, lat: .48, lon: .34 },
+    { dx: -1, dy: 0, lat: .52, lon: .66 },
+  ]);
+  let tribsAdded = 0;
+  const maxTribs = cols >= 60 ? 4 : 2;
+  for (const tc of tribCourses) {
+    if (tribsAdded >= maxTribs) break;
+    if (traceCourse(tc, true)) tribsAdded++;
+  }
+}
+
+function connectMainland(map) {
+  const {provinces, cols} = map;
+  // Repair a severed valley by opening a saddle rather than flooding a whole
+  // region. Only isolated, unbridgeable coastal rocks are lost to the sea.
+  for (;;) {
+    connectGrid(map);
+    const unseen = new Set(provinces.filter(p => p.passable).map(p => p.id));
+    const components = [];
+    while (unseen.size) {
+      const group = [unseen.values().next().value];
+      unseen.delete(group[0]);
+      for (const id of group) for (const n of provinces[id].neighbors) if (unseen.delete(n)) group.push(n);
+      components.push(group);
+    }
+    if (components.length <= 1) return;
+    const mainland = new Set(components.sort((a,b) => b.length - a.length)[0]);
+    const gap = provinces.find(p => p.terrain === 'peak' && [1,cols].some(step => {
+      const a = provinces[p.id-step], b = provinces[p.id+step];
+      return a?.passable && b?.passable && mainland.has(a.id) !== mainland.has(b.id);
+    }));
+    if (gap) {
+      Object.assign(gap, {terrain:'highlands', passable:true, road:true});
+      continue;
+    }
+    // Also allow bridging a river tile that separates two sizable land regions
+    const riverGap = provinces.find(p => p.isRiver && [1, cols].some(step => {
+      const a = provinces[p.id - step], b = provinces[p.id + step];
+      return a?.passable && b?.passable && mainland.has(a.id) !== mainland.has(b.id);
+    }));
+    if (riverGap) {
+      const horizBanks = provinces[riverGap.id - 1]?.passable && provinces[riverGap.id + 1]?.passable &&
+        mainland.has(riverGap.id - 1) !== mainland.has(riverGap.id + 1);
+      bridge(map, riverGap, horizBanks ? 'x' : 'y');
+      continue;
+    }
+    for (const group of components.slice(1)) for (const id of group) {
+      const p = provinces[id];
+      if (p.isBridge) {
+        Object.assign(p, {terrain:'river', isRiver:true, isBridge:false, bridgeAxis:null});
+      } else p.terrain = 'ocean';
+      p.passable = p.road = false;
+    }
+  }
+}
 
 function sculpt(map, rng) {
   const { cols, rows, provinces } = map;
-  const phases = Array.from({ length: 8 }, () => rng.range(0, 2 * Math.PI));
-  const lakeX = rng.range(.39, .61) * cols, lakeY = rng.range(.37, .63) * rows;
+  const phases = Array.from({ length: 12 }, () => rng.range(0, 2 * Math.PI));
+  // Primary central inland lake + optional secondary fjord/basin on larger maps
+  const lakes = [
+    { x: rng.range(.41, .59) * cols, y: rng.range(.38, .62) * rows, r: rng.range(.055, .072) },
+  ];
+  if (cols >= 60) {
+    const east = rng.chance(.5);
+    lakes.push({
+      x: (east ? rng.range(.72, .81) : rng.range(.19, .28)) * cols,
+      y: rng.range(.35, .65) * rows,
+      r: rng.range(.040, .052),
+    });
+  }
+  const westSpineBase = rng.range(.25, .31);
+  const eastSpineBase = rng.range(.69, .75);
+  const crossSpurY = rng.range(.42, .58);
+  const saddleStep = Math.max(7, Math.round(rows / 4.5));
+
   for (let row = 0; row < rows; row++) {
     for (let col = 0; col < cols; col++) {
       const u = (col + .5) / cols, v = (row + .5) / rows;
       const x = (u - .5) * 2.12, y = (v - .5) * 2.18;
       const a = Math.atan2(y, x);
-      const rim = 1 + .084 * Math.sin(5 * a + phases[0]) + .057 * Math.sin(9 * a + phases[1]) +
-        .047 * Math.cos(13 * a + phases[2]) + rng.range(-.04, .04);
-      const lake = Math.hypot((col - lakeX) / cols, 1.2 * (row - lakeY) / rows) < .058;
-      const sea = !col || !row || col === cols - 1 || row === rows - 1 || lake ||
-        (Math.abs(x) ** 2.45 + Math.abs(y) ** 2.45) ** (1 / 2.45) > rim;
-      const ridge = Math.min(...[.31, .68].map((c, i) => Math.abs(col - cols * c -
-        1.5 * Math.sin(row * .49 + phases[3 + i]) - (i ? 1 : -1) * y * 2)));
-      const peak = ridge < .62 && (row + Math.floor(phases[3])) % 5 !== 0 && rng.chance(.91);
-      const wet = Math.sin(col * .73 + phases[5]) + Math.cos(row * .84 + phases[6]) + rng.range(-.43, .43);
-      const cold = v + .08 * Math.sin(col * .65 + phases[7]);
-      const terrain = sea ? 'ocean' : peak ? 'peak' : ridge < 1.38 ? 'highlands' :
-        cold < .235 ? 'tundra' : cold > .69 && wet < .45 ? (wet < -.68 ? 'wastes' : 'desert') :
-        wet > 1.44 ? 'swamp' : wet > .25 ? 'forest' : wet < -1.48 ? 'wastes' : 'plains';
+      const rim = 1 + .088 * Math.sin(5 * a + phases[0]) + .062 * Math.sin(9 * a + phases[1]) +
+        .051 * Math.cos(13 * a + phases[2]) + rng.range(-.035, .035);
+      const inLake = lakes.some(l =>
+        Math.hypot((col - l.x) / cols, 1.18 * (row - l.y) / rows) <
+        l.r * (1 + .18 * Math.sin(4 * Math.atan2(row - l.y, col - l.x) + phases[8]))
+      );
+      const sea = !col || !row || col === cols - 1 || row === rows - 1 || inLake ||
+        (Math.abs(x) ** 2.42 + Math.abs(y) ** 2.42) ** (1 / 2.42) > rim;
+
+      // Two curved continental ranges + central cross-spurs forming natural defensive basins & passes
+      const westRidge = Math.abs(col - cols * westSpineBase -
+        2.6 * Math.sin(row * .26 + phases[3]) - 1.3 * Math.cos(row * .13 + phases[9]) + y * 1.9);
+      const eastRidge = Math.abs(col - cols * eastSpineBase -
+        2.6 * Math.sin(row * .25 + phases[4]) + 1.3 * Math.cos(row * .14 + phases[10]) - y * 1.9);
+      const centerSpur = (u > .33 && u < .67)
+        ? Math.abs(row - rows * crossSpurY - 2.3 * Math.sin(col * .24 + phases[11]))
+        : 99;
+      const ridge = Math.min(westRidge, eastRidge);
+      const isEast = eastRidge < westRidge;
+      const saddle = (row + Math.floor(phases[isEast ? 4 : 3] * 2)) % saddleStep;
+      const spurPass = (col + Math.floor(phases[11] * 2)) % 9;
+
+      const mainPeak = ridge < .98 + .32 * Math.sin(row * .61 + phases[8]) && saddle > 1 && !(saddle === 2 && isEast);
+      const spurPeak = centerSpur < .82 && spurPass > 2 && Math.abs(u - .5) > .05;
+      const peak = mainPeak || spurPeak;
+      const highlandBand = ridge < 2.55 || centerSpur < 2.15;
+
+      const wet =
+        Math.sin(col * .48 + phases[5]) +
+        Math.cos(row * .54 + phases[6]) +
+        .55 * Math.sin((col - row) * .29 + phases[9]) +
+        rng.range(-.36, .36);
+      const cold = v + .09 * Math.sin(col * .44 + phases[7]);
+      const terrain = sea ? 'ocean' : peak ? 'peak' : highlandBand ? 'highlands' :
+        cold < .22 ? 'tundra' : cold > .70 && wet < .48 ? (wet < -.62 ? 'wastes' : 'desert') :
+        wet > 1.35 ? 'swamp' : wet > .18 ? 'forest' : wet < -1.35 ? 'wastes' : 'plains';
+      const isPassRoad = !sea && !peak && ((ridge < 2.1 && saddle <= 1) || (centerSpur < 1.8 && spurPass <= 1));
       provinces.push({
         id: row * cols + col, col, row, x: (col + .5) * TILE_SIZE, y: (row + .5) * TILE_SIZE,
-        terrain, passable: !sea && !peak, road: false, ownerId: null, poi: null, spire: null,
+        terrain, passable: !sea && !peak, road: isPassRoad, ownerId: null, poi: null, spire: null,
+        isRiver: false, isBridge: false,
         throneClaimedBy: null, siegeTurns: 0, population: 0, goldIncome: 0, ironIncome: 0,
         dominion: {}, dominantNationId: null, sites: [], searchedBy: [], searchedPaths: {},
-        garrison: [], recruitQueue: [], rallyTargetProvinceId: null, rallyTargetArmyId: null, corpses: 0,
+        garrison: [], recruitQueue: [], corpses: 0,
       });
     }
   }
-  connectGrid(map);
-  // Keep one traversable mainland. A severed spit sinks rather than trapping a kingdom.
-  const unseen = new Set(provinces.filter(p => p.passable).map(p => p.id));
-  const components = [];
-  while (unseen.size) {
-    const group = [unseen.values().next().value];
-    unseen.delete(group[0]);
-    for (const id of group) for (const n of provinces[id].neighbors) if (unseen.delete(n)) group.push(n);
-    components.push(group);
-  }
-  for (const group of components.sort((a, b) => b.length - a.length).slice(1)) {
-    for (const id of group) Object.assign(provinces[id], { passable: false, terrain: 'ocean', neighbors: [] });
-  }
+  carveRivers(map, rng);
+  connectMainland(map);
   for (const p of provinces) {
     p.isSea = p.terrain === 'ocean';
-    if (!p.passable || p.terrain === 'highlands') continue;
+    if (!p.passable || p.isBridge || p.terrain === 'highlands') continue;
     if ([1, -1, cols, -cols].some(d => provinces[p.id + d]?.terrain === 'ocean') && rng.chance(.68)) p.terrain = 'coast';
   }
 }
@@ -408,29 +774,123 @@ function highest(pool, score) {
   return pick;
 }
 
+function footprint(map, p, type) {
+  const { w, h } = POI_FOOTPRINTS[type];
+  const tiles = [];
+  for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) {
+    const tile = tileAt(map, p.col + dx, p.row + dy);
+    if (!tile?.passable || tile.isBridge || tile.poi || tile.ownerId) return null;
+    tiles.push(tile);
+  }
+  return tiles;
+}
+
+function place(map, anchor, type) {
+  const { w, h } = POI_FOOTPRINTS[type];
+  const tiles = footprint(map, anchor, type);
+  const structureTiles = tiles.map(t => t.id);
+  for (const p of tiles) Object.assign(p, {
+    poi:type, spire:SPIRE_TYPES[type]?.id || null, structureAnchorId:anchor.id,
+    isStructureAnchor:p === anchor, structureW:w, structureH:h, structureTiles,
+  });
+}
+
 function settle(map, land, ids, factions, rng) {
-  const tiles = map.provinces, capitals = [];
-  const candidates = rng.shuffle(land);
+  const capitals = [], candidates = rng.shuffle(land);
+  const { w: capW, h: capH } = POI_FOOTPRINTS.great_spire;
+  const { w: mineW, h: mineH } = POI_FOOTPRINTS.iron_mine;
+
+  const opening = p => {
+    for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      const base = tileAt(map, p.col, p.row);
+      const via = tileAt(map, p.col + dx, p.row + dy);
+      const step2 = tileAt(map, p.col + 2 * dx, p.row + 2 * dy);
+      const end = tileAt(map, p.col + 3 * dx, p.row + 3 * dy);
+      if (base && via && step2 && end &&
+          base.neighbors.includes(via.id) && via.neighbors.includes(step2.id) && step2.neighbors.includes(end.id) &&
+          !via.isBridge && !via.ownerId && !via.poi &&
+          !step2.isBridge && !step2.ownerId && !step2.poi &&
+          !end.isBridge && !end.ownerId && !end.poi) return { via, step2, end };
+    }
+    return null;
+  };
+
+  // Connected 2-hop starting realm around the 1x1 capital (~10-18 land tiles)
+  const ring = p => {
+    const seen = new Set([p.id]);
+    const free = [];
+    const frontier = [{ tile: p, hop: 0 }];
+    for (let i = 0; i < frontier.length; i++) {
+      const { tile, hop } = frontier[i];
+      if (hop >= 2) continue;
+      for (const nId of tile.neighbors) {
+        if (seen.has(nId)) continue;
+        seen.add(nId);
+        const q = map.provinces[nId];
+        if (!q?.passable || q.isBridge || q.ownerId || q.poi) continue;
+        if (distance(p, q) > 2.35) continue;
+        free.push(q);
+        frontier.push({ tile: q, hop: hop + 1 });
+      }
+    }
+    return free;
+  };
+
+  const findMineAnchor = (p, nearby) => {
+    // Prefer a hop-2 tile (distance >= 1.8) so the epic 3D capital & iron mine have scenic breathing room
+    const spaced = nearby.filter(t => !t.poi && distance(p, t) >= 1.8 && footprint(map, t, 'iron_mine'));
+    const fallback = nearby.filter(t => !t.poi && footprint(map, t, 'iron_mine'));
+    const list = spaced.length ? spaced : fallback;
+    return list.length ? rng.pick(list) : null;
+  };
+
+  const defenseScore = p => {
+    let barriers = 0;
+    for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) {
+      const dist = Math.hypot(dx, dy);
+      if (dist < 2.6 || dist > 6.5) continue;
+      const q = tileAt(map, p.col + dx, p.row + dy);
+      if (q && (q.isRiver || q.terrain === 'peak' || q.isSea)) barriers++;
+    }
+    return Math.min(6, barriers * .35);
+  };
+
   for (const owner of ids) {
     const capital = highest(candidates, p => {
-      if (p.ownerId || p.neighbors.filter(i => !tiles[i].ownerId).length < 4) return -Infinity;
+      if (!footprint(map, p, 'great_spire')) return -Infinity;
+      const nearby = ring(p);
+      if (nearby.length < 9) return -Infinity;
+      const hasOpen = Boolean(opening(p));
+      const hasMine = Boolean(findMineAnchor(p, nearby));
       const separation = capitals.length ? Math.min(...capitals.map(c => distance(p, c))) :
-        -Math.abs(distance(p, { col: map.cols * .5, row: map.rows * .5 }) - map.rows * .31);
-      return separation + .52 * p.neighbors.length;
+        -Math.abs(distance(p, { col: map.cols * .5, row: map.rows * .5 }) - map.rows * .30);
+      return separation + .45 * Math.min(nearby.length, 16) + defenseScore(p) + (hasOpen ? 2.5 : -6) + (hasMine ? 3 : -8);
     });
     if (!capital) throw new Error('Not enough space for another kingdom');
     capitals.push(capital);
     const home = factions[owner]?.homeTerrain || 'plains';
-    Object.assign(capital, { poi: 'great_spire', terrain: home, ownerId: owner, road: true });
-    const nearby = rng.shuffle(capital.neighbors.map(i => tiles[i]).filter(q => !q.ownerId))
-      .sort((a, b) => distance(a, capital) - distance(b, capital));
-    for (const [i, q] of nearby.slice(0, ids.length > 10 ? 4 : 6).entries()) {
+    place(map, capital, 'great_spire');
+    const op = opening(capital);
+    if (op) {
+      place(map, op.end, rng.pick(['hamlet', 'village', 'hamlet']));
+      op.via.road = op.step2.road = op.end.road = true;
+    }
+    const nearby = rng.shuffle(ring(capital));
+    const mine = findMineAnchor(capital, nearby);
+    if (mine) place(map, mine, 'iron_mine');
+    const village = highest(nearby, q => {
+      if (q.poi) return -Infinity;
+      const dCap = distance(q, capital);
+      const dMine = mine ? distance(q, mine) : 4;
+      return (dCap >= 1.8 ? 4 : -2) + Math.min(dMine, 4) * 1.4;
+    });
+    if (village) place(map, village, 'village');
+    const mineTiles = mine ? getStructureTiles(map, mine) : [];
+    for (const q of [...getStructureTiles(map, capital), ...mineTiles, ...nearby]) {
       q.ownerId = owner;
-      if (i < 2) {
-        q.poi = i ? 'iron_mine' : 'village';
-        q.road = true;
-      }
+      if (q.poi) q.road = true;
       if (rng.chance(.28)) q.terrain = home;
+      if (q.poi === 'great_spire') q.terrain = home;
     }
   }
   return capitals;
@@ -445,52 +905,130 @@ const preferences = {
 function placeLandmarks(map, land, capitals, preset, rng) {
   const tiles = map.provinces;
   const hops = distances(land, capitals, tiles);
-  const pool = rng.shuffle(land.filter(p => !p.ownerId));
+  const pool = rng.shuffle(land.filter(p => !p.ownerId && !p.isBridge));
   const thrones = [], keys = rng.shuffle(THRONE_KEYS);
   for (let i = 0; i < preset.throneCount; i++) {
-    const throne = highest(pool, p => p.poi ? -Infinity :
-      Math.min(5, hops[p.id]) + Math.min(6, ...thrones.map(t => distance(t, p))) * 1.4 -
+    const type = keys[i % keys.length];
+    const throne = highest(pool, p => !footprint(map,p,type) ? -Infinity :
+      Math.min(8, hops[p.id]) + Math.min(9, ...thrones.map(t => distance(t, p))) * 1.4 -
       .24 * Math.hypot(p.col - map.cols / 2, p.row - map.rows / 2));
-    throne.poi = keys[i % keys.length];
+    place(map,throne,type);
     thrones.push(throne);
-  }
-  // Each kingdom opens onto a winnable, guarded objective within one march.
-  for (const c of capitals) {
-    const choices = pool.filter(p => !p.poi && hops[p.id] === 2 &&
-      p.neighbors.some(n => tiles[n].ownerId === c.ownerId && c.neighbors.includes(n)));
-    const outpost = highest(choices, p => -distance(c, p) - p.neighbors.filter(n => tiles[n].poi).length);
-    if (outpost) {
-      outpost.poi = rng.pick(['hamlet', 'village', 'hamlet']);
-      outpost.road = true;
-      const approach = outpost.neighbors.find(n => tiles[n].ownerId === c.ownerId && c.neighbors.includes(n));
-      tiles[approach].road = true;
-    }
   }
   const types = Object.keys(GUARDS).filter(k => !TERRAIN_TYPES[k]).concat('citadel', 'ancient_tower');
   const deck = [...rng.shuffle(types), ...rng.shuffle([...types, 'hamlet', 'village', 'town', 'iron_mine', 'citadel'])];
-  const count = Math.max(types.length, Math.round(pool.length * .18));
+  const count = Math.max(types.length, Math.round(pool.length * .055));
   for (let i = 0; i < count; i++) {
     const type = deck[i % deck.length];
+    const isMajor = ['citadel', 'city', 'town', 'border_keep', 'gold_mine', 'iron_mine', 'deep_quarry'].includes(type);
     const p = highest(pool, t => {
-      if (t.poi) return -Infinity;
+      if (!footprint(map,t,type)) return -Infinity;
       const occupied = t.neighbors.filter(n => tiles[n].poi).length;
+      if (occupied > 0) return -Infinity;
+      let nearbyMajor = 0;
+      if (isMajor) {
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          if (!dx && !dy) continue;
+          const q = tileAt(map, t.col + dx, t.row + dy);
+          if (q?.poi) nearbyMajor++;
+        }
+      }
       const pass = type === 'border_keep' || type === 'watchtower';
-      return -occupied * 2.4 + (preferences[type] === t.terrain ? 3 : 0) +
-        (pass ? (8 - t.neighbors.length) * .7 : 0) + (POI_TYPES[type]?.loot ? Math.min(hops[t.id], 5) : 0) + rng.next();
+      return -nearbyMajor * 3.2 + (preferences[type] === t.terrain ? 3 : 0) +
+        (pass ? (8 - t.neighbors.length) * .7 + (t.road ? 4 : 0) : 0) +
+        (POI_TYPES[type]?.loot ? Math.min(hops[t.id], 5) : 0) + rng.next();
     });
-    p.poi = type;
+    if (p) place(map,p,type);
   }
   for (const p of land) p.moveCost = p.road ? 1 : TERRAIN_TYPES[p.terrain].moveCost;
   for (const c of capitals) {
-    const link = highest(pool.filter(p => p.poi && hops[p.id] > 2), p => -distance(c, p) + (p.poi === 'citadel' ? 1 : 0));
+    const link = highest(pool.filter(p => p.isStructureAnchor && hops[p.id] > 3), p => -distance(c, p) + (p.poi === 'citadel' ? 1 : 0));
     if (!link) continue;
     for (const id of gridPath(map, c.id, link.id)) Object.assign(tiles[id], { road: true, moveCost: 1 });
   }
   const wild = pool.filter(p => !p.poi);
   const risk = new Map(wild.map(p => [p.id, rng.next() + (8 - p.neighbors.length) * .055 - (p.road ? .4 : 0)]));
   wild.sort((p, q) => risk.get(q.id) - risk.get(p.id));
-  for (const p of [...pool.filter(p => p.poi), ...wild.slice(0, Math.round(wild.length * .3))]) {
+  for (const p of [...pool.filter(p => p.isStructureAnchor), ...wild.slice(0, Math.round(wild.length * .18))]) {
     p.garrison = buildIndependentGarrison(p.terrain, hops[p.id], p.poi, rng);
+  }
+}
+
+const REGION_SUFFIX = {
+  forest:'Woods', highlands:'March', tundra:'Fells', plains:'Vale', swamp:'Fens',
+  desert:'Sands', wastes:'Barrens', coast:'Strand', peak:'Crags', river:'Basin', ford:'Ford',
+};
+
+function partitionZones(map, rng) {
+  const land = map.provinces.filter(p => !p.isSea);
+  const seeds = rng.shuffle(land.filter(p => p.passable && p.isStructureAnchor !== false));
+  const count = Math.min(34, Math.max(18, Math.round(land.length / 55)));
+  const nearest = new Float64Array(map.provinces.length).fill(Infinity);
+  const names = rng.shuffle(PROVINCE_NAMES.filter(name => !name.includes(' ')));
+  const zones = map.zones = [];
+  // Grow adjacent cells from spaced seeds in round-robin order. Treat each
+  // footprint as one parcel so a town cannot straddle two named regions.
+  const claim = (zone, tile) => {
+    for (const p of getStructureTiles(map,tile)) {
+      p.zoneId = zone.id;
+      zone.tileIds.push(p.id);
+    }
+  };
+  for (let id = 0; id < count; id++) {
+    const seed = id ? highest(seeds,p => nearest[p.id]) : seeds[0];
+    for (const p of seeds) nearest[p.id] = Math.min(nearest[p.id], distance(p,seed));
+    const zone = {id, tileIds:[]};
+    claim(zone,seed);
+    zones.push(zone);
+  }
+  const cardinal = [1,-1,map.cols,-map.cols];
+  for (let pass = 0; pass < 3; pass++) {
+    const heads = new Uint16Array(count);
+    let growing = true;
+    while (growing) {
+      growing = false;
+      for (const zone of zones) while (heads[zone.id] < zone.tileIds.length) {
+        const id = zone.tileIds[heads[zone.id]];
+        const step = cardinal.find(d => {
+          const t = map.provinces[id+d];
+          return !t.isSea && t.zoneId == null;
+        });
+        if (!step) { heads[zone.id]++; continue; }
+        claim(zone,map.provinces[id+step]);
+        growing = true;
+        break;
+      }
+    }
+    if (pass === 2) break;
+    // Pull coastal seeds towards their own interior before regrowing, so
+    // peninsulas do not become tiny regions while inland regions sprawl.
+    for (const t of land) t.zoneId = null;
+    for (const zone of zones) {
+      const tiles = zone.tileIds.map(id => map.provinces[id]);
+      const center = {
+        col: tiles.reduce((sum,t) => sum + t.col, 0) / tiles.length,
+        row: tiles.reduce((sum,t) => sum + t.row, 0) / tiles.length,
+      };
+      const seed = highest(tiles, t => t.passable && t.isStructureAnchor !== false ? -distance(t,center) : -Infinity);
+      zone.tileIds.length = 0;
+      claim(zone,seed);
+    }
+  }
+  // A solitary offshore peak may have no cardinal mainland neighbour.
+  for (const p of land) if (p.zoneId == null) claim(highest(zones,z => -distance(p,map.provinces[z.tileIds[0]])),p);
+  for (const zone of zones) {
+    const tiles = zone.tileIds.map(id => map.provinces[id]);
+    const freq = {};
+    let x = 0, y = 0;
+    for (const t of tiles) {
+      x += t.x; y += t.y;
+      freq[t.terrain] = (freq[t.terrain] || 0) + 1;
+    }
+    zone.terrain = highest(Object.keys(freq), k => freq[k]);
+    zone.name = `${names[zone.id]} ${REGION_SUFFIX[zone.terrain]}`;
+    zone.centerX = x / tiles.length;
+    zone.centerY = y / tiles.length;
+    for (const t of tiles) t.zoneName = zone.name;
   }
 }
 
@@ -505,40 +1043,52 @@ function buildGrid(preset, nationIds, factions, seed, rng) {
   const land = map.provinces.filter(p => p.passable);
   const capitals = settle(map, land, nationIds, factions, rng);
   placeLandmarks(map, land, capitals, preset, rng);
+  partitionZones(map,rng);
   const names = rng.shuffle(PROVINCE_NAMES);
   const prefixes = ['', 'Old ', 'New ', 'High ', 'Low ', 'Far ', 'Outer '];
   let index = 0, site = 1;
   for (const p of map.provinces) {
     const biome = TERRAIN_TYPES[p.terrain];
     p.elevation = elevation[p.terrain];
-    p.spire = SPIRE_TYPES[p.poi]?.id || null;
+    if (p.isStructureAnchor && p.structureTiles.length > 1) {
+      const cells = getStructureTiles(map,p);
+      p.elevation = Math.round(cells.reduce((sum,t) => sum + elevation[t.terrain],0) / cells.length);
+    }
     const def = POI_TYPES[p.poi];
-    p.fortHp = p.wallHp = p.fortMaxHp = p.maxWallHp = (def?.fortLevel || 0) * 100;
+    p.fortHp = p.wallHp = p.fortMaxHp = p.maxWallHp = p.isStructureAnchor ? (def?.fortLevel || 0) * 100 : 0;
     if (!p.passable) {
       p.name = biome.name;
       p.moveCost = null;
       continue;
     }
-    p.name = prefixes[Math.floor(index / names.length)] + names[index % names.length];
-    index++;
-    p.population = (def?.population || (p.spire ? 3600 : 0)) + rng.int(90, 450);
-    p.goldIncome = biome.goldBase + (def?.goldBonus || 0);
-    p.ironIncome = biome.ironBase + (def?.ironBonus || 0);
     const capital = p.spire === 'great_spire';
     if (p.ownerId) {
       p.dominantNationId = p.ownerId;
       p.dominion[p.ownerId] = capital ? 5 : 2;
     }
+    if (p.isStructureAnchor === false) {
+      const anchor = map.provinces[p.structureAnchorId];
+      p.name = anchor.name;
+      p.elevation = anchor.elevation;
+      continue;
+    }
+    p.name = p.poi ? prefixes[Math.floor(index / names.length)] + names[index++ % names.length] : p.zoneName;
+    p.population = (def?.population || (p.spire ? 3600 : 0)) + rng.int(90, 450);
+    p.goldIncome = biome.goldBase + (def?.goldBonus || 0);
+    p.ironIncome = biome.ironBase + (def?.ironBonus || 0);
     if (capital) {
       const paths = factions[p.ownerId]?.startingPaths || biome.gemBias;
       p.searchedBy.push(p.ownerId);
-      p.searchedPaths[p.ownerId] = [...paths];
+      p.searchedPaths[p.ownerId] = Object.fromEntries(paths.map((path) => [path, SITE_MAX_LEVEL]));
       p.sites.push(createMagicSite(site++, paths[0], rng, [p.ownerId]));
     } else if (def?.path && !def.isThrone) {
       p.sites.push({ id: `site_${site++}`, name: def.name, path: def.path, gemIncome: def.gemYield[def.path], landmark: true, discoveredBy: [] });
     } else if (rng.chance(.21)) {
-      p.sites.push(createMagicSite(site++, rng.pick(biome.gemBias), rng));
+      const hidden = createMagicSite(site++, rng.pick(biome.gemBias), rng);
+      hidden.level = hiddenSiteLevel(p.id, hidden.gemIncome);
+      if (hidden.level >= 3) hidden.gemIncome++;
+      p.sites.push(hidden);
     }
   }
-  return map;
+  return { map, capitals };
 }

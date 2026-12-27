@@ -82,6 +82,11 @@
 
           <div class="setup-scale-block">
             <div id="map-preset-selector" class="scale-pill-row" role="radiogroup" aria-label="Map Scale"></div>
+            <div class="setup-seed-row">
+              <label class="setup-seed-label" for="seed-input">World Seed</label>
+              <input id="seed-input" class="setup-seed-input mono" type="text" inputmode="numeric" maxlength="12" aria-label="World Map Seed" title="Deterministic map seed — identical seeds generate identical maps" />
+              <button id="btn-roll-seed" class="btn btn-xs btn-line" type="button" title="Roll a fresh random map seed">Roll</button>
+            </div>
           </div>
 
           <div class="setup-launch-block">
@@ -89,7 +94,7 @@
               <span>Begin Campaign</span>
             </button>
             <button id="btn-toggle-customize" class="btn btn-line customize-toggle" type="button" aria-expanded="false" aria-controls="pretender-drawer-body">
-              <span class="customize-toggle-text">Pretender</span>
+              <span class="customize-toggle-text">Customize</span>
             </button>
           </div>
 
@@ -110,6 +115,15 @@
                   <button class="seg-btn" data-difficulty="casual" type="button">Casual</button>
                   <button class="seg-btn active" data-difficulty="standard" type="button">Standard</button>
                   <button class="seg-btn" data-difficulty="ruthless" type="button">Ruthless</button>
+                </div>
+              </div>
+
+              <div class="customize-section">
+                <span class="field-label">Independents</span>
+                <div id="wilds-toggle" class="seg-row" role="radiogroup" aria-label="Independents">
+                  <button class="seg-btn" data-wilds="calm" type="button" title="Few raiders. They never take forts.">Calm</button>
+                  <button class="seg-btn active" data-wilds="wild" type="button" title="Lairs send out raiding bands every few turns.">Wild</button>
+                  <button class="seg-btn" data-wilds="savage" type="button" title="More and bigger bands, stronger guards. Capitals can fall.">Savage</button>
                 </div>
               </div>
 
@@ -172,26 +186,27 @@
 
         <!-- Center: Typographic Resource Readouts (Gold, Iron, Gems, Research) -->
         <div class="top-center" aria-label="Treasury and Research">
-          <div id="res-gold" class="metric-pill metric-gold" title="Gold Treasury &amp; Net Turn Income">
-            <span class="metric-svg" aria-hidden="true"></span>
-            <span class="metric-val num">0</span>
-            <span class="metric-delta num">+0</span>
+          <div id="res-gold-wrap" class="metric-popover-wrap">
+            <div id="res-gold" class="metric-pill metric-gold" tabindex="0" aria-describedby="gold-popover">
+              <span class="metric-svg" aria-hidden="true"></span>
+              <span class="metric-val num">0</span>
+              <span class="metric-delta num">+0</span>
+            </div>
+            <div id="gold-popover" class="metric-popover econ-popover" role="tooltip"></div>
           </div>
 
-          <div id="res-iron" class="metric-pill metric-iron" title="Iron Stockpile &amp; Turn Income">
-            <span class="metric-svg" aria-hidden="true"></span>
-            <span class="metric-val num">0</span>
-            <span class="metric-delta num">+0</span>
+          <div id="res-iron-wrap" class="metric-popover-wrap">
+            <div id="res-iron" class="metric-pill metric-iron" tabindex="0" aria-describedby="iron-popover">
+              <span class="metric-svg" aria-hidden="true"></span>
+              <span class="metric-val num">0</span>
+              <span class="metric-delta num">+0</span>
+            </div>
+            <div id="iron-popover" class="metric-popover econ-popover" role="tooltip"></div>
           </div>
 
-          <div id="res-gems-wrap" class="gems-popover-wrap">
-            <button id="res-gems" class="metric-pill metric-gems" type="button" aria-describedby="gems-popover" aria-controls="gems-popover" title="Gem reserves · Enter toggles details · Click opens rituals">
-              <svg class="ui-icon metric-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3l6.5 6.5L12 21 5.5 9.5 12 3z"/><path d="M5.5 9.5h13"/>
-              </svg>
-              <span id="gems-total-text" class="metric-val num">0</span>
-            </button>
-            <div id="gems-popover" class="gems-popover" role="tooltip"></div>
+          <div id="res-gems-wrap" class="gems-popover-wrap metric-popover-wrap">
+            <div id="res-gems" class="gem-strip" role="group" aria-label="Magic gems in the treasury"></div>
+            <div id="gems-popover" class="gems-popover econ-popover" role="tooltip"></div>
           </div>
 
           <button id="btn-research-progress" class="metric-pill metric-research" type="button" title="Active Arcane Research — Click to open Magic [G]">
@@ -206,8 +221,8 @@
 
         <!-- Right: 4 Clean Typographic Realm Actions -->
         <nav class="top-right" aria-label="Realm Actions">
-          <button id="nav-recruit" class="nav-btn" data-modal="recruit" type="button" title="Muster Troops [R]">
-            <span>Muster</span>
+          <button id="nav-manage" class="nav-btn" data-modal="manage" type="button" title="Manage every holding and commander [T]">
+            <span>Manage</span>
           </button>
           <button id="nav-grimoire" class="nav-btn" data-modal="grimoire" type="button" title="Magic — Research, Rituals &amp; Forge [G]">
             <span>Magic</span>
@@ -252,7 +267,12 @@
             </button>
             <button id="btn-map-tilt" class="cam-btn cam-btn-text" type="button" aria-pressed="false" title="Toggle deep 3D horizon tilt">
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l3.2-10h9.6L20 17H4z"/><path d="M7.5 12h9"/><path d="M12 7v10"/></svg>
-              <span>Deep Tilt</span>
+              <span>Tilt</span>
+            </button>
+            <span class="cam-sep" aria-hidden="true"></span>
+            <button id="btn-map-reveal" class="cam-btn cam-btn-text" type="button" aria-pressed="false" title="Lift the fog of war and show exact enemy strength everywhere [V]">
+              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 12S6.5 5.5 12 5.5 21.2 12 21.2 12 17.5 18.5 12 18.5 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.8"/></svg>
+              <span>Reveal</span>
             </button>
           </div>
 
@@ -266,26 +286,29 @@
           </button>
         </div>
 
-        <!-- Bottom-Left: Docked Living Host Quick-Select Cards -->
-        <div id="host-dock" class="host-dock" role="group" aria-label="Your Armies"></div>
+        <!-- Bottom-Left: commanders on the selected tile, and orders for the one picked -->
+        <div id="host-dock" class="host-dock hidden"></div>
 
         <!-- Right-Docked Art-First Inspector Card -->
         <aside id="inspector-card" class="inspector-card collapsed" aria-label="Selection Inspector">
           <div id="inspector-hero" class="inspector-hero">
             <div id="inspector-hero-art" class="inspector-hero-art"></div>
-            <div id="inspector-mode-tabs" class="inspector-mode-tabs hidden"></div>
-            <button id="btn-close-inspector" class="btn-icon-close inspector-close-btn" type="button" aria-label="Close Inspector" title="Close [Esc]">
-              <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
-            </button>
           </div>
           <div class="inspector-header">
             <div class="inspector-head-text">
               <h2 id="inspector-title" class="inspector-title">Tile</h2>
               <div id="inspector-subtitle" class="inspector-subtitle"></div>
             </div>
+            <button id="btn-toggle-inspector" class="btn-icon-close" type="button" aria-label="Tile details" aria-controls="inspector-body">
+              <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 15l6-6 6 6"/></svg>
+            </button>
+            <button id="btn-close-inspector" class="btn-icon-close" type="button" aria-label="Close panel" title="Close [Esc]">
+              <svg class="ui-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+            </button>
           </div>
           <div id="inspector-body" class="inspector-body"></div>
         </aside>
+        <aside id="unit-flyout" class="unit-flyout hidden" aria-label="Unit details" aria-live="polite"></aside>
 
         <!-- Bottom-Right: Antique-Gold Authority End Turn CTA -->
         <button id="btn-end-turn" class="btn btn-gold btn-end-turn" type="button" title="Resolve Simultaneous Turn [Space]">
@@ -295,6 +318,24 @@
             <span id="end-turn-hint" class="end-turn-hint">Space</span>
           </span>
         </button>
+
+        <!-- Recruitment screen: opened from a tile, a commander or with R -->
+        <section id="muster-screen" class="muster-screen hidden" role="dialog" aria-labelledby="muster-title">
+          <header class="muster-head">
+            <h2 id="muster-title">Recruit</h2>
+            <button id="btn-close-muster" class="btn btn-line btn-sm" type="button" title="Back to the map [Esc]">Back to map</button>
+          </header>
+          <div class="muster-left">
+            <div id="muster-roster" class="muster-roster muster-scroll"></div>
+            <div id="muster-card" class="muster-card muster-scroll"></div>
+          </div>
+          <div class="muster-main">
+            <div id="muster-views" class="muster-views"></div>
+            <div id="muster-hosts" class="muster-hosts muster-scroll"></div>
+            <div id="muster-plan" class="muster-plan"></div>
+          </div>
+          <div id="muster-strip" class="muster-strip"></div>
+        </section>
       </main>
     </section>
 

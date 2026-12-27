@@ -790,12 +790,29 @@ export class BattleRenderer {
     const { minX, maxX, minY, maxY } = this.bounds;
     const ratio = this._fieldRatio();
     const legacy = !this.tileSize && ratio < 1;
-    const hostScale = clamp(((this.armyDensityCount ?? 1680) - 160) / 1320, 0, 1);
-    const defaultDist = (legacy ? 585 : mix(220, 560, hostScale)) * ratio;
-    return {
-      targetX: (minX + maxX) / 2, targetZ: mix(minY, maxY, legacy ? .5 : .5 + .05 * hostScale),
-      yaw: 0, pitch: 42 * RAD, distance: defaultDist, fov: (legacy ? 41 : 48) * RAD,
-    };
+    const fov = (legacy ? 41 : 48) * RAD;
+    const widest = (legacy ? 585 : 560) * ratio;
+    const field = { targetX: (minX + maxX) / 2, targetZ: mix(minY, maxY, legacy ? .5 : .55), yaw: 0, pitch: 42 * RAD, distance: widest, fov };
+    const units = this.replay?.frames?.[0]?.units?.filter((u) => Number.isFinite(u.x) && Number.isFinite(u.y));
+    if (!units?.length) return field;
+
+    // Frame both hosts as they deploy, so a skirmish opens close and a grand battle opens wide.
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const { x, y } of units) {
+      x0 = Math.min(x0, x); x1 = Math.max(x1, x);
+      z0 = Math.min(z0, y); z1 = Math.max(z1, y);
+    }
+    const small = clamp(1 - units.length / 160, 0, 1);
+    const pitch = mix(42, 33, small) * RAD, tan = Math.tan(fov / 2);
+    const pad = this._unitHeight * mix(2.5, 1.1, small);
+    const halfW = (x1 - x0) / 2 + pad, halfD = (z1 - z0) / 2 + pad;
+    const near = halfD * Math.cos(pitch);
+    const distance = Math.max(
+      halfW / (tan * Math.max(.5, this.width / this.height || 1.6)) + near,
+      halfD * Math.sin(pitch) / tan + near,
+    );
+    if (distance >= widest) return field;
+    return { ...field, pitch, targetX: (x0 + x1) / 2, targetZ: (z0 + z1) / 2, distance: Math.max(distance, this.minDist * 1.5) };
   }
 
   // Angles (including FOV) are radians. Use immediate for deterministic replay captures.
@@ -947,8 +964,11 @@ export class BattleRenderer {
       if (!this.replay) return;
       e.preventDefault();
       const delta = e.deltaY * (e.deltaMode === 1 ? 25 : e.deltaMode === 2 ? this.height : 1);
-      const dolly = mix(.0015, .002, clamp(this._fieldRatio(), 0, 1));
-      this.setCamera3D({ distance: this._goal.distance * Math.exp(clamp(delta, -220, 220) * dolly) });
+      const dolly = e.ctrlKey
+        ? 0.0045
+        : mix(.0014, .0019, clamp(this._fieldRatio(), 0, 1));
+      const clamped = e.ctrlKey ? clamp(delta, -40, 40) : clamp(delta, -160, 160);
+      this.setCamera3D({ distance: this._goal.distance * Math.exp(clamped * dolly) });
     }, { passive: false });
 
     const pinchMetrics = () => {

@@ -5,12 +5,14 @@
 
 import * as GameState from './engine/gameState.js';
 import { buildEpicDebugBattle, EPIC_DEBUG_PRESETS } from './engine/debugBattles.js';
+import { knownState } from './engine/vision.js';
 import { MapRenderer } from './render/mapRenderer.js';
 import { BattleRenderer } from './render/battleRenderer.js';
 import { preloadSprites, getPortraitDataURL } from './render/sprites.js';
 import { getUnitDef } from './data/units.js';
 import { SetupView, SAVE_STORAGE_KEY } from './ui/setupView.js';
-import { CampaignHUD, getTroopMergeOptions, isSoloMageArmy } from './ui/hud.js';
+import { CampaignHUD } from './ui/hud.js';
+import { commandersOn } from './ui/commandPanel.js';
 import { ModalManager, confirmAction } from './ui/modals.js';
 import { icon, realmName } from './ui/icons.js';
 import { TERRAIN_TYPES, MAGIC_PATHS } from './data/constants.js';
@@ -37,7 +39,7 @@ class ThronesOfAshApp {
     this.state = null;
     this.screen = 'setup'; // 'setup' | 'campaign' | 'battle'
     this.selectedProvinceId = null;
-    this.selectedArmyId = null;
+    this.selectedArmyIds = [];
     this.moveModeArmyId = null;
     this.mapTiltEnabled = false;
 
@@ -108,6 +110,7 @@ class ThronesOfAshApp {
     this.elBtnMapTouchOrbit = document.getElementById('btn-map-touch-orbit');
     this.elBtnZoomCenter = document.getElementById('btn-zoom-center');
     this.elBtnMapTilt = document.getElementById('btn-map-tilt');
+    this.elBtnMapReveal = document.getElementById('btn-map-reveal');
 
     this.elNavButtons = Array.from(document.querySelectorAll('#top-bar .nav-btn[data-modal]'));
 
@@ -167,31 +170,45 @@ class ThronesOfAshApp {
       onOpenModal: (type, ctx) => this.openModal(type, ctx),
       onClearSelection: () => this._clearSelection(),
       onSelectProvince: (provId) => this.selectProvince(provId),
-      onSelectArmy: (armyId, provId) => this.selectArmy(armyId, provId),
-      onOrderArmyMove: (armyId, targetProvId) => this._orderArmyMove(armyId, targetProvId, true),
+      onSelectArmy: (armyId, provId, opts) => this.selectArmy(armyId, provId, opts),
       onCancelArmyMove: (armyId) => this._cancelArmyMove(armyId),
       onCancelOrder: index => this._cancelOrder(index),
       onBuildCitadel: (provId) => this._buildCitadel(provId),
       onClaimThrone: (provId, armyId) => this._claimThrone(provId, armyId),
-      onSetArmyTactic: (armyId, tactic) => this._setArmyTactic(armyId, tactic),
-      onMergeArmies: (provId) => this._mergeArmies(provId),
-      onSplitArmy: (armyId) => this._splitArmy(armyId),
+      onOpenMuster: (opts) => this._openMuster(opts),
+      onNextIdle: () => this._selectNextIdle(),
+      onSetFormation: (armyId, formation) => this._apply(GameState.setArmyFormation(this.state, armyId, formation)),
+      onSetSquadOrder: (armyId, unitId, order) =>
+        this._apply(GameState.setSquadOrder(this.state, armyId, unitId, order)),
+      onSetDoctrine: (armyId, subIndex, doctrine, script) =>
+        this._apply(GameState.setCommanderDoctrine(this.state, armyId, doctrine, script, null, subIndex)),
+      onSetBattlePlace: (armyId, who, place) =>
+        this._apply(GameState.setBattlePlace(this.state, armyId, who, place)),
+      onClearBattlePlaces: (armyId) => this._apply(GameState.clearBattlePlaces(this.state, armyId)),
+      onMoveTroops: (opts) => this._moveTroops(opts),
+      onRefuse: (text) => this.toast(text, 'error'),
       onToggleSiteSearch: (armyId) => this._toggleSiteSearch(armyId),
+      onBattleGems: (opts) => this._battleGems(opts),
+      onTogglePreach: (armyId) => this._togglePreach(armyId),
+      onSanctifyHost: (armyId) => this._sanctifyHost(armyId),
+      onConsecrateShrine: (provId, armyId) => this._consecrateShrine(provId, armyId),
+      onToggleArcaneStudy: (armyId) => this._toggleArcaneStudy(armyId),
+      onSetArmyStance: (armyId, stance) => this._setArmyStance(armyId, stance),
+      onConstructStructure: (armyId, kind, provId) => this._constructStructure(armyId, kind, provId),
+      onInterceptArmy: (armyId, targetArmyId) => this._interceptArmy(armyId, targetArmyId),
       onUnequipArtifact: (armyId, slot) => this._unequipArtifact(armyId, slot),
+      onOrderUnits: (provId, unitId, count) => this._orderUnits(provId, unitId, count),
+      onTakeBackUnits: (provId, unitId, count) => this._apply(GameState.takeBackUnits(this.state, provId, unitId, count)),
+      onSetRecruitLoop: (provId, on) => this._apply(GameState.setRecruitLoop(this.state, provId, on)),
+      onClearRecruitQueue: (provId) => this._apply(GameState.clearRecruitQueue(this.state, provId)),
+      onSetMusterDestination: (provId, target) =>
+        this._apply(GameState.setMusterDestination(this.state, provId, target)),
       onEndTurn: () => this.endTurn(),
     });
 
     this.modals = new ModalManager({
       onModalChange: (type) => this._syncNavActive(type),
       onCancelOrder: index => this._cancelOrder(index),
-      onQueueRecruit: (provId, unitId, count, repeat = false) =>
-        this._queueRecruit(provId, unitId, count, repeat),
-      onToggleRecruitRepeat: (provId, idx) => this._toggleRecruitRepeat(provId, idx),
-      onRemoveRecruitItem: (provId, idx) => this._removeRecruitItem(provId, idx),
-      onSetRally: (from, tile, army) => {
-        const res = GameState.setRallyPoint(this.state, from, tile, army);
-        if (!res.ok) this.toast(res.reason, 'error');
-      },
       onSetResearchTarget: (schoolId) => this._setResearchTarget(schoolId),
       onCastRitual: (spellId, targetProvId, casterArmyId) =>
         this._castRitual(spellId, targetProvId, casterArmyId),
@@ -201,6 +218,10 @@ class ThronesOfAshApp {
       onLocateProvince: (provId) => {
         this.selectProvince(provId);
         this._centerMap(provId);
+      },
+      onLocateArmy: (armyId) => {
+        this.selectArmy(armyId);
+        this._centerMap(this.selectedProvinceId);
       },
       onWatchBattleById: (battleId) => this._watchBattleById(battleId),
       onAudioChanged: () => this._savePrefs(),
@@ -224,9 +245,9 @@ class ThronesOfAshApp {
     this.mapRenderer = new MapRenderer(this.elMapCanvas, {
       onHoverProvince: () => {},
       onSelectProvince: (provId) => this._onMapSelectProvince(provId),
-      onIssueMove: (armyId, provId) => this._onMapSelectProvince(provId, armyId),
       onSelectArmy: (armyId, provId) => this._onMapSelectArmy(armyId, provId),
       onRightClickProvince: (provId) => this._onMapRightClickProvince(provId),
+      onInterceptArmy: (_armyId, targetArmyId) => this._onMapInterceptArmy(targetArmyId),
     });
 
     this.battleRenderer = new BattleRenderer(this.elBattleCanvas, {
@@ -319,6 +340,7 @@ class ThronesOfAshApp {
       sound.playClick();
       this._centerOnCapital();
     });
+    this.elBtnMapReveal?.addEventListener('click', () => this._toggleReveal());
     this.elBtnMapTilt?.addEventListener('click', () => {
       sound.playClick();
       this._toggleMapTilt();
@@ -478,6 +500,10 @@ class ThronesOfAshApp {
         return;
       }
       if (this.screen === 'campaign') {
+        if (this.hud.muster.isOpen) {
+          if (!this.hud.muster.drop()) this.hud.muster.close();
+          return;
+        }
         if (this.selectedArmyId || this.selectedProvinceId !== null) {
           this._clearSelection();
         } else {
@@ -503,11 +529,25 @@ class ThronesOfAshApp {
 
     if (this.screen !== 'campaign' || !this.state) return;
 
+    if (this.hud.muster.isOpen) {
+      if (e.key === 'r' || e.key === 'R') this.hud.muster.close();
+      if (space) e.preventDefault();
+      return;
+    }
+
     if (space) {
       e.preventDefault();
       this.endTurn();
+    } else if (/^[1-9]$/.test(e.key)) {
+      const tile = this.state.map.provinces[this.selectedProvinceId];
+      const army = commandersOn(this.state, tile)[Number(e.key) - 1];
+      if (army) this.selectArmy(army.id);
     } else if (e.key === 'r' || e.key === 'R') {
-      this.openModal('recruit');
+      this._openMuster();
+    } else if (e.key === 't' || e.key === 'T') {
+      this.openModal('manage');
+    } else if (e.key === 'n' || e.key === 'N') {
+      this._selectNextIdle();
     } else if (e.key === 'g' || e.key === 'G') {
       this.openModal('grimoire');
     } else if (e.key === 'f' || e.key === 'F') {
@@ -520,6 +560,8 @@ class ThronesOfAshApp {
       this.openModal('pantheon', { tab: 'chronicle' });
     } else if (e.key === 'c' || e.key === 'C') {
       this._centerOnCapital();
+    } else if (e.key === 'v' || e.key === 'V') {
+      this._toggleReveal();
     } else if (e.key === 'm' || e.key === 'M') {
       sound.toggleMute();
       this._savePrefs();
@@ -580,12 +622,7 @@ class ThronesOfAshApp {
     );
     const capId = player?.capitalProvinceId ?? startArmy?.provinceId ?? 0;
 
-    if (startArmy) {
-      this.selectArmy(startArmy.id, startArmy.provinceId);
-    } else {
-      this.selectProvince(capId);
-    }
-
+    this._clearSelection();
     this._centerMap(capId);
     this._saveCampaignToSlot(SAVE_STORAGE_KEY, true);
   }
@@ -610,59 +647,74 @@ class ThronesOfAshApp {
   // DIRECT, EFFORTLESS MAP SELECTION & ALWAYS-ACTIVE MOVE MODE
   // ==========================================================================
 
-  _syncMoveMode() {
-    if (!this.state || !this.selectedArmyId) {
-      this.moveModeArmyId = null;
-      this.mapRenderer?.setMoveMode?.(null);
-      return;
-    }
-    const army = this.state.armies.find(
-      (a) => a.id === this.selectedArmyId && a.nationId === this.state.playerNationId && a.alive !== false
+  /** The commander whose orders are shown: the one selected last. */
+  get selectedArmyId() {
+    return this.selectedArmyIds.at(-1) ?? null;
+  }
+
+  _selectedArmies() {
+    const playerId = this.state.playerNationId;
+    return this.state.armies.filter(
+      (a) => a.alive !== false && a.nationId === playerId && this.selectedArmyIds.includes(a.id)
     );
-    this.moveModeArmyId = army ? army.id : null;
+  }
+
+  _setSelection(provId, armyIds = []) {
+    this.selectedProvinceId = provId;
+    this.selectedArmyIds = armyIds;
+    this._syncSelection();
+    this._refreshUI();
+  }
+
+  _syncSelection() {
+    const ids = this.selectedArmyIds;
+    this.moveModeArmyId = this.selectedArmyId;
+    this.mapRenderer?.setSelectedProvince?.(this.selectedProvinceId);
+    this.mapRenderer?.setSelectedArmy?.(this.selectedArmyId, ids);
     this.mapRenderer?.setMoveMode?.(this.moveModeArmyId);
   }
 
+  /** Hosts can disband or merge away. Drop them here, so nothing is ordered through a stale id. */
+  _pruneSelection() {
+    const alive = new Set(this._selectedArmies().map((a) => a.id));
+    if (alive.size === this.selectedArmyIds.length) return;
+    this.selectedArmyIds = this.selectedArmyIds.filter((id) => alive.has(id));
+    this._syncSelection();
+  }
+
   _clearSelection() {
-    this.selectedArmyId = null;
-    this.selectedProvinceId = null;
-    this._syncMoveMode();
-    this.mapRenderer?.setSelectedArmy?.(null);
-    this.mapRenderer?.setSelectedProvince?.(null);
-    this._refreshUI();
+    this._setSelection(null);
   }
 
   selectProvince(provId) {
     if (!this.state) return;
-    if (provId === null || provId === undefined) {
-      this._clearSelection();
-      return;
-    }
-    this.selectedArmyId = null;
-    this.selectedProvinceId = provId;
-    this._syncMoveMode();
-    this.mapRenderer?.setSelectedArmy?.(null);
-    this.mapRenderer?.setSelectedProvince?.(provId);
-    this._refreshUI();
+    this._setSelection(provId ?? null);
   }
 
-  selectArmy(armyId, provId = null) {
+  /** `toggle` adds or removes a host from a group. `collapse` lets a second click deselect. */
+  selectArmy(armyId, provId = null, { toggle = false, collapse = false } = {}) {
     if (!this.state) return;
     const army = this.state.armies.find((a) => a.id === armyId && a.alive !== false);
     if (!army) {
       this._clearSelection();
       return;
     }
-    if (army.nationId !== this.state.playerNationId) {
+    if (army.nationId !== this.state.playerNationId || GameState.isGarrisonArmy(army)) {
       this.selectProvince(army.provinceId);
       return;
     }
-    this.selectedArmyId = army.id;
-    this.selectedProvinceId = army.provinceId;
-    this._syncMoveMode();
-    this.mapRenderer?.setSelectedProvince?.(this.selectedProvinceId);
-    this.mapRenderer?.setSelectedArmy?.(army.id);
-    this._refreshUI();
+    const ids = this.selectedArmyIds;
+    if (toggle && ids.includes(army.id)) {
+      this._setSelection(this.selectedProvinceId, ids.filter((id) => id !== army.id));
+    } else if (toggle) {
+      this._setSelection(army.provinceId, [...ids, army.id]);
+    } else if (collapse && ids.length === 1 && ids[0] === army.id) {
+      this._setSelection(army.provinceId);
+    } else {
+      this._setSelection(army.provinceId, [army.id]);
+      const dock = document.getElementById('host-dock');
+      this.mapRenderer?.revealTile?.(army.provinceId, { width: dock.offsetWidth, height: dock.offsetHeight });
+    }
   }
 
   setMoveMode(armyId) {
@@ -675,57 +727,84 @@ class ThronesOfAshApp {
     }
   }
 
-  _onMapSelectArmy(armyId, provId) {
+  _onMapSelectArmy(armyId) {
     if (!this.state) return;
     const army = this.state.armies.find((a) => a.id === armyId && a.alive !== false);
     if (!army) return;
     sound.playClick();
-    if (army.nationId === this.state.playerNationId) {
-      this.selectArmy(army.id, provId ?? army.provinceId);
-    } else {
-      this.selectProvince(provId ?? army.provinceId);
+    // The tile comes first and shows who stands there. Clicking the same troops again picks a commander.
+    const tile = GameState.resolveStructureAnchor(this.state, army.provinceId);
+    const here = commandersOn(this.state, tile);
+    if (this.selectedProvinceId !== tile.id || !here.length) {
+      this.selectProvince(tile.id);
+      return;
     }
+    this.selectArmy(here[(here.findIndex((a) => a.id === this.selectedArmyId) + 1) % here.length].id);
   }
 
-  _onMapSelectProvince(provId, movingArmyId = null) {
+  _onMapSelectProvince(provId) {
     if (!this.state) return;
     if (provId === null || provId === undefined) {
       this._clearSelection();
       return;
     }
-
-    const army = movingArmyId && this.state.armies.find(a => a.id === movingArmyId &&
-      a.nationId === this.state.playerNationId && a.alive);
-    const origin = army && this.state.map.provinces[army.provinceId];
-    if (origin && origin.id !== provId) {
-      this._orderArmyMove(army.id, provId);
-      return;
-    }
+    // Left-click ALWAYS selects the tile and deselects any active army (never issues a move)
     sound.playClick();
     this.selectProvince(provId);
   }
 
   _onMapRightClickProvince(provId) {
     if (!this.state || provId === null || provId === undefined) return;
-    const playerId = this.state.playerNationId;
-    const activeArmy = this.selectedArmyId
-      ? this.state.armies.find(
-          (a) => a.id === this.selectedArmyId && a.nationId === playerId && a.alive !== false
-        )
-      : null;
-
-    if (!activeArmy) {
+    const armies = this._selectedArmies();
+    if (!armies.length) {
       this.selectProvince(provId);
       return;
     }
+    this._orderEach(armies, (army) => {
+      if (provId !== army.provinceId) return GameState.setArmyMove(this.state, army.id, provId);
+      if (army.targetProvinceId != null || army.interceptArmyId) GameState.clearArmyMove(this.state, army.id);
+      return { ok: true };
+    }, 'Cannot march there.');
+  }
 
-    if (provId === activeArmy.provinceId) {
-      if (activeArmy.targetProvinceId != null) this._cancelArmyMove(activeArmy.id);
-      else this.selectProvince(provId);
+  _onMapInterceptArmy(targetArmyId) {
+    if (!this.state || !targetArmyId) return;
+    const armies = this._selectedArmies();
+    if (!armies.length) {
+      const target = this.state.armies.find((a) => a.id === targetArmyId && a.alive !== false);
+      if (target) this.selectProvince(target.provinceId);
       return;
     }
+    this._orderEach(armies, (army) => GameState.setArmyIntercept(this.state, army.id, targetArmyId), 'Cannot pursue that army.');
+  }
 
-    this._orderArmyMove(activeArmy.id, provId);
+  /** Gives one order to every selected host, and names those that can't carry it out. */
+  _orderEach(armies, order, failure) {
+    const refused = [];
+    let reason = null;
+    const planned = this.state.orders.length;
+    for (const army of armies) {
+      const res = order(army);
+      if (res?.ok !== false) continue;
+      refused.push(army.name);
+      reason ??= res.reason || res.error || failure;
+    }
+    if (refused.length) this.toast(armies.length > 1 ? `${refused.join(', ')}: ${reason}` : reason, 'error');
+    if (this.state.orders.length < planned) this.toast('Building cancelled: this commander is moving instead.', 'info');
+    if (refused.length < armies.length) sound.playIronClank();
+    this._refreshUI();
+  }
+
+  _interceptArmy(armyId, targetArmyId) {
+    if (!this.state) return;
+    const res = GameState.setArmyIntercept(this.state, armyId, targetArmyId);
+    if (res && res.ok === false) {
+      this.toast(res.reason || 'Cannot intercept target army.', 'error');
+      return;
+    }
+    sound.playIronClank();
+    this.selectArmy(armyId);
+    this.toast(res.message || 'Follow & Attack order issued', 'good');
   }
 
   _toggleMapTilt() {
@@ -749,8 +828,8 @@ class ThronesOfAshApp {
   }
 
   _syncInspectorInsets() {
-    const card = this.hud?.elInspectorCard;
-    const right = !card || card.classList.contains('collapsed') ? 0 : (card.offsetWidth || 328) + 20;
+    const card = this.hud?.panel.card;
+    const right = !card || card.classList.contains('collapsed') ? 0 : (card.offsetWidth || 440) + 20;
     this.mapRenderer?.setDrawerInsets?.({ left: 0, right });
   }
 
@@ -766,19 +845,6 @@ class ThronesOfAshApp {
   // STRATEGIC ORDERS & ENGINE MUTATIONS
   // ==========================================================================
 
-  _orderArmyMove(armyId, targetProvId, keepInspector = false) {
-    if (!this.state) return;
-    const res = GameState.setArmyMove(this.state, armyId, targetProvId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot march there.', 'error');
-      return;
-    }
-
-    sound.playIronClank();
-    if (keepInspector) this.selectProvince(targetProvId);
-    else this.selectArmy(armyId);
-  }
-
   _cancelArmyMove(armyId) {
     if (!this.state) return;
     GameState.clearArmyMove(this.state, armyId);
@@ -791,58 +857,67 @@ class ThronesOfAshApp {
     if (GameState.cancelOrder(this.state, index)) this._refreshUI();
   }
 
-  _setArmyTactic(armyId, tactic) {
-    if (!this.state) return;
-    let formation = 'line';
-    let doctrine = 'balanced';
-    if (tactic === 'aggressive') {
-      formation = 'wedge';
-      doctrine = 'evocation';
-    } else if (tactic === 'defensive') {
-      formation = 'phalanx';
-      doctrine = 'buff';
-    }
-    GameState.setArmyFormation(this.state, armyId, formation);
-    GameState.setCommanderDoctrine(this.state, armyId, doctrine);
+  _apply(result) {
+    if (result === false || result?.ok === false) return;
     sound.playClick();
     this._refreshUI();
   }
 
-  _mergeArmies(provId) {
+  /** Opens the recruitment screen on the selected tile. Troops raised there join `armyId` if it is given. */
+  _openMuster({ armyId = null, unitId = null } = {}) {
     if (!this.state) return;
-    const army = this.state.armies.find(a => a.id === this.selectedArmyId && a.alive);
-    if (!army || army.provinceId !== provId || army.nationId !== this.state.playerNationId) return;
-    if (isSoloMageArmy(army)) {
-      this.toast('Solo mages stay separate to preserve arcane research.');
+    const { state } = this;
+    const lead = state.armies.find((a) => a.id === (armyId || this.selectedArmyId) && a.alive !== false);
+    const tile = GameState.resolveStructureAnchor(state, lead?.provinceId ?? this.selectedProvinceId ?? -1);
+    if (!tile || (tile.ownerId !== state.playerNationId && !commandersOn(state, tile).length)) {
+      this.toast('Select a tile you hold, or one of your commanders, first.');
       return;
     }
-    const opts = getTroopMergeOptions(this.state, army);
-    if (!GameState.canMergeArmiesInProvince(this.state, provId, army.nationId, opts)) {
-      this.toast('No other combat troops here to merge.');
-      return;
+    if (lead && GameState.getTileRecruitInfo(state, tile.id, state.playerNationId).canRecruit) {
+      GameState.suggestMusterDestination(state, tile.id, lead.id);
     }
-    const res = GameState.mergeArmiesInProvince(
-      this.state, provId, army.nationId, opts
-    );
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Could not merge armies.', 'error');
-      return;
-    }
-    sound.playIronClank();
+    sound.playClick();
+    this.hud.muster.open(tile.id, { armyId: lead?.id, unitId });
     this._refreshUI();
-    this.toast(res.message, 'good');
   }
 
-  _splitArmy(armyId) {
-    if (!this.state || armyId !== this.selectedArmyId) return;
-    const res = GameState.splitArmy(this.state, armyId);
-    if (!res.ok) {
-      this.toast(res.reason || 'Could not split this army.', 'error');
+  _selectNextIdle() {
+    const idle = this.hud.idleHosts();
+    if (!idle.length) {
+      this.toast('Every commander has orders.');
       return;
     }
-    sound.playIronClank();
+    const next = idle[(idle.findIndex((a) => a.id === this.selectedArmyId) + 1) % idle.length];
+    this.selectArmy(next.id);
+    this._centerMap(next.provinceId);
+  }
+
+  /** Moves chosen troops and attached leaders to another host, the garrison or a new host. */
+  _moveTroops({ fromArmyId, target, units, subs }) {
+    if (!this.state) return;
+    const s = this.state;
+    // Leaders are taken from the end, so the positions of those still to move stay valid.
+    const leaders = [...subs].sort((a, b) => b - a);
+    const results = [];
+    let toArmyId = target;
+    if (target === 'detach') {
+      const res = GameState.detachTroopsFree(s, fromArmyId, units, leaders.shift() ?? null);
+      results.push(res);
+      toArmyId = res.newArmyId;
+    } else {
+      for (const { unitId, count } of units) {
+        results.push(target === 'garrison'
+          ? GameState.transferTroopsToGarrison(s, fromArmyId, unitId, count)
+          : GameState.transferTroopsBetweenArmies(s, fromArmyId, target, unitId, count));
+      }
+    }
+    if (toArmyId && target !== 'garrison') {
+      for (const i of leaders) results.push(GameState.transferSubCommanderBetweenArmies(s, fromArmyId, toArmyId, i));
+    }
+    const failed = results.find((r) => !r?.ok);
+    if (failed) this.toast(failed?.reason || 'Those troops cannot move there.', 'error');
+    else sound.playIronClank();
     this._refreshUI();
-    this.toast(res.message, 'good');
   }
 
   _toggleSiteSearch(armyId) {
@@ -858,6 +933,142 @@ class ThronesOfAshApp {
     sound.playClick();
     this._refreshUI();
     this.toast(nextStance === 'search_here' ? 'Search ordered for this tile' : 'Site search cancelled');
+  }
+
+  _battleGems({ armyId, subIndex, op, path, count }) {
+    if (!this.state) return;
+    const s = this.state;
+    let res;
+    let msg = null;
+    if (op === 'move') {
+      res = count > 0
+        ? GameState.transferGemsToCommander(s, armyId, subIndex, path, count)
+        : GameState.transferGemsToTreasury(s, armyId, subIndex, path, -count);
+    } else if (op === 'return') {
+      res = GameState.transferGemsToTreasury(s, armyId, subIndex);
+      if (res.ok) msg = `${res.name} returned ${res.moved} gems to the treasury`;
+    } else if (op === 'keep') {
+      const on = !GameState.getCommanderGemInfo(s, armyId, subIndex)?.keepStocked;
+      res = GameState.setKeepStocked(s, armyId, subIndex, on);
+      if (on && res.ok) GameState.autoloadCommanderGems(s, armyId, subIndex);
+      if (res.ok) msg = on ? `${res.name} refills each turn on your land` : `${res.name} no longer refills`;
+    } else if (op === 'fill') {
+      res = GameState.autoloadCommanderGems(s, armyId, subIndex);
+      if (res.ok) {
+        msg = `${res.name} loaded ${GameState.describeGems(res.loaded)}`;
+        if (GameState.countGems(res.short)) msg += `. Still short ${GameState.describeGems(res.short)}`;
+      }
+    } else {
+      const army = s.armies.find((a) => a.id === armyId);
+      const all = [-1, ...army.subCommanders.keys()].map((i) => GameState.autoloadCommanderGems(s, armyId, i));
+      const loaded = all.filter((r) => r.ok);
+      res = loaded.length ? { ok: true } : { ok: false, reason: 'No mage here needs or can get more gems.' };
+      msg = `${loaded.length} ${loaded.length === 1 ? 'mage' : 'mages'} loaded for battle`;
+    }
+    if (!res.ok) {
+      this.toast(res.reason, res.full ? 'info' : 'error');
+      return;
+    }
+    sound.playClick();
+    this._refreshUI();
+    if (msg) this.toast(msg, 'good');
+  }
+
+  _togglePreach(armyId) {
+    if (!this.state) return;
+    const army = this.state.armies.find((a) => a.id === armyId);
+    if (!army) return;
+    const nextStance = army.stance === 'preach' ? 'hold' : 'preach';
+    const res = GameState.setArmyStance(this.state, armyId, nextStance);
+    if (res && res.ok === false) {
+      this.toast(res.reason || res.error || 'Cannot preach here.', 'error');
+      return;
+    }
+    sound.playClick();
+    this._refreshUI();
+    this.toast(nextStance === 'preach' ? 'Preaching Dominion (+2 Dom on End Turn)' : 'Preaching halted');
+  }
+
+  _sanctifyHost(armyId) {
+    if (!this.state) return;
+    const res = GameState.sanctifyHost(this.state, armyId);
+    if (res && res.ok === false) {
+      this.toast(res.reason || 'Cannot sanctify host.', 'error');
+      return;
+    }
+    sound.playClick();
+    this._refreshUI();
+    this.toast(res.message || 'Sanctification ordered for End Turn', 'good');
+  }
+
+  _consecrateShrine(provId, armyId) {
+    if (!this.state) return;
+    const res = GameState.consecrateShrine(this.state, provId, armyId);
+    if (res && res.ok === false) {
+      this.toast(res.reason || 'Cannot consecrate shrine here.', 'error');
+      return;
+    }
+    sound.playIronClank();
+    this._refreshUI();
+    this.toast(res.message || 'Shrine consecration ordered for End Turn', 'good');
+  }
+
+  _toggleArcaneStudy(armyId) {
+    if (!this.state) return;
+    const army = this.state.armies.find((a) => a.id === armyId);
+    if (!army) return;
+    const nextStance = army.stance === 'auto_research' ? 'hold' : 'auto_research';
+    const res = GameState.setArmyStance(this.state, armyId, nextStance);
+    if (res && res.ok === false) {
+      this.toast(res.reason || 'Cannot toggle arcane study.', 'error');
+      return;
+    }
+    sound.playClick();
+    this._refreshUI();
+    this.toast(nextStance === 'auto_research' ? 'Mage dedicated to Arcane Study' : 'Arcane Study halted');
+  }
+
+  _setArmyStance(armyId, stance) {
+    if (!this.state) return;
+    const res = GameState.setArmyStance(this.state, armyId, stance);
+    if (res && res.ok === false) {
+      this.toast(res.reason || 'Cannot change commander stance.', 'error');
+      return;
+    }
+    sound.playIronClank();
+    this._refreshUI();
+    const labels = {
+      sneak: 'Sneak stance enabled (−1 MP stealth march)',
+      hide: 'Host Hidden — concealed from enemy intercept (+2 Att ambush)',
+      siege: 'Maintaining Siege (+35% breach power)',
+      storm: 'Storm Castle ordered for End Turn',
+      auto_search: 'Auto-search on: this host searches your land until you stop it',
+      manual: 'Returned to standard stance',
+    };
+    if (labels[stance]) this.toast(labels[stance], stance === 'storm' ? 'good' : undefined);
+  }
+
+  _constructStructure(armyId, structureKind, provId) {
+    if (!this.state) return;
+    const res = GameState.constructStructure(this.state, armyId, structureKind, provId);
+    if (res && res.ok === false) {
+      this.toast(res.reason || 'Cannot construct structure here.', 'error');
+      return;
+    }
+    sound.playIronClank();
+    this._refreshUI();
+    this.toast(res.message || 'Construction ordered for End Turn', 'good');
+  }
+
+  _orderUnits(provId, unitId, count) {
+    if (!this.state) return;
+    const res = GameState.orderUnits(this.state, provId, unitId, count);
+    if (!res.ok) {
+      this.toast(res.reason || 'Cannot recruit that here.', 'error');
+      return;
+    }
+    sound.playIronClank();
+    this._refreshUI();
   }
 
   _buildCitadel(provId) {
@@ -882,31 +1093,6 @@ class ThronesOfAshApp {
     sound.playClick();
     this._refreshUI();
     this.toast(res.message, 'good');
-  }
-
-  _queueRecruit(provId, unitId, count, repeat = false) {
-    if (!this.state) return;
-    const res = GameState.queueRecruit(this.state, provId, unitId, count, Boolean(repeat));
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot recruit unit.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this._refreshUI();
-  }
-
-  _toggleRecruitRepeat(provId, idx) {
-    if (!this.state) return;
-    GameState.toggleRecruitRepeat(this.state, provId, idx);
-    sound.playClick();
-    this._refreshUI();
-  }
-
-  _removeRecruitItem(provId, idx) {
-    if (!this.state) return;
-    GameState.removeRecruitItem(this.state, provId, idx);
-    sound.playClick();
-    this._refreshUI();
   }
 
   _setResearchTarget(schoolId) {
@@ -983,6 +1169,7 @@ class ThronesOfAshApp {
 
   endTurn() {
     if (!this.state || this.screen !== 'campaign' || this.modals.currentType === 'victory') return;
+    this.hud.muster.close();
     sound.playWarHorn();
     const report = GameState.resolveTurn(this.state);
     this._syncSelectionAfterMovement();
@@ -1541,6 +1728,10 @@ class ThronesOfAshApp {
       }
       return `${left} / ${start} left${note}`;
     };
+    const gemsLine = (side) => {
+      const spent = GameState.describeGems(b[side]?.gemsSpent);
+      return spent ? `<div class="outcome-stat-label">Gems spent: ${escapeHtml(spent)}</div>` : '';
+    };
     this.elBattleAttCount.textContent = `(${attLeft})`;
     this.elBattleDefCount.textContent = `(${defLeft})`;
 
@@ -1554,10 +1745,12 @@ class ThronesOfAshApp {
           <div class="outcome-stat-box">
             <div class="outcome-stat-label">${escapeHtml(attName)}</div>
             <div class="outcome-stat-val num">${survivorLabel('attacker', attLeft, attStart)}</div>
+            ${gemsLine('attacker')}
           </div>
           <div class="outcome-stat-box">
             <div class="outcome-stat-label">${escapeHtml(defName)}</div>
             <div class="outcome-stat-val num">${survivorLabel('defender', defLeft, defStart)}</div>
+            ${gemsLine('defender')}
           </div>
         </div>
         <div class="outcome-actions">
@@ -1735,10 +1928,7 @@ class ThronesOfAshApp {
 
   openModal(type, ctx = {}) {
     if (this.modals.currentType === 'victory') return;
-    if (type === 'recruit') {
-      const prov = this.state?.map.provinces[this.selectedProvinceId];
-      if (prov?.ownerId === this.state?.playerNationId) ctx = { provinceId: prov.id, ...ctx };
-    } else if (type === 'grimoire' || type === 'armory') {
+    if (type === 'grimoire' || type === 'armory') {
       ctx = { armyId: this.selectedArmyId, provinceId: this.selectedProvinceId, ...ctx };
     }
     this.elToastContainer.replaceChildren();
@@ -1759,11 +1949,23 @@ class ThronesOfAshApp {
     });
   }
 
+  _toggleReveal() {
+    if (!this.state) return;
+    this.state.revealMap = !this.state.revealMap;
+    sound.playClick();
+    this._refreshUI();
+    this.toast(this.state.revealMap ? 'Whole map revealed, with exact numbers.' : 'Fog of war restored.');
+  }
+
   _refreshUI() {
     if (!this.state) return;
-    this.hud.update(this.state, {
+    this._pruneSelection();
+    this.elBtnMapReveal?.setAttribute('aria-pressed', String(Boolean(this.state.revealMap)));
+    this.mapRenderer?.setState?.(this.state);
+    this.hud.update(knownState(this.state), {
       selectedProvinceId: this.selectedProvinceId,
       selectedArmyId: this.selectedArmyId,
+      selectedArmyIds: this.selectedArmyIds,
     });
     this._syncInspectorInsets();
     if (this.modals.isOpen()) {
@@ -1772,7 +1974,7 @@ class ThronesOfAshApp {
   }
 
   toast(message, variant = 'info') {
-    if (!this.elToastContainer) return;
+    if (!this.elToastContainer || !message) return;
     const el = document.createElement('div');
     el.className = `toast toast-${variant}`;
     el.textContent = message;
@@ -1796,7 +1998,7 @@ class ThronesOfAshApp {
       closeBattle: () => this.closeBattle(),
       endTurn: () => this.endTurn(),
       selectProvince: (provId) => this.selectProvince(provId),
-      selectArmy: (armyId, provId) => this.selectArmy(armyId, provId),
+      selectArmy: (armyId, provId, opts) => this.selectArmy(armyId, provId, opts),
       setMoveMode: (armyId) => this.setMoveMode(armyId),
       getProvinceScreenPos: (provId) => {
         const prov = this.state?.map?.provinces?.find((p) => p.id === provId);

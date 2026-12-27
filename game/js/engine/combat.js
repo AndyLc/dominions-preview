@@ -11,7 +11,14 @@ import { getUnitDef } from '../data/units.js';
 import { SPELLS, SPELLS_BY_ID, ARTIFACTS_BY_ID, normalizeEquipmentItems } from '../data/spells.js';
 
 const MAX_ROUNDS = 220;
+// Squad orders: how long "hold" and "guard" troops keep station, and how close a foe breaks it.
+const HOLD_ROUNDS = 12;
+const GUARD_ROUNDS = 60;
+const ENGAGE_TILES = 7;
+const GUARD_TILES = 4;
 export const MAX_ENTITIES_PER_SIDE = 840;
+// Mages hold back gems once their side outweighs the enemy by this factor in hit points.
+const GEM_CONSERVE_ODDS = 6;
 const MAX_SUMMONS_PER_SIDE = 140;
 export const TILE_SIZE = 4;
 export const TILES_W = 288;
@@ -209,7 +216,7 @@ function applyShieldBreakage(def, dmgRoll, dmgType, effects, round, logs, logCou
   return false;
 }
 
-function getKnownCombatSpells(sideSpec) {
+export function getKnownCombatSpells(sideSpec) {
   const researchLevels = sideSpec.researchLevels || {};
   const faction = FACTIONS_BY_ID[sideSpec.factionId];
   const nationalSet = new Set(faction?.nationalSpells || []);
@@ -353,7 +360,7 @@ function createCombatant(opts) {
     items,
     doctrine,
     customScript,
-    gemBudget,
+    carriedGems,
     sideSpec,
     opponentSpec,
     context,
@@ -367,7 +374,12 @@ function createCombatant(opts) {
   const sacredSet = new Set(faction?.sacredUnitIds || []);
   const isSacred = Boolean(unitDef.isSacred || traits.has('sacred') || sacredSet.has(unitDef.id));
   const blessSet = new Set(sideSpec.blessIds || []);
-  const blessEligible = Boolean(sideSpec.inFriendlyDominion || hasPretenderInBattle || unitDef.isPretender);
+  const blessEligible = Boolean(
+    sideSpec.inFriendlyDominion ||
+    sideSpec.sanctifiedHost ||
+    hasPretenderInBattle ||
+    unitDef.isPretender
+  );
   const blessed = isSacred && blessSet.size > 0 && blessEligible;
 
   const artList = isCommander ? extractArtifactList(items) : [];
@@ -558,7 +570,9 @@ function createCombatant(opts) {
     // Spellcasting config
     doctrine: doctrine || 'balanced',
     customScript: Array.isArray(customScript) ? customScript.slice(0, 5) : [],
-    gemBudgetRemaining: typeof gemBudget === 'number' ? gemBudget : 3,
+    // Gems this caster personally carries; battle spells never draw on anything else.
+    gems: carriedGems || {},
+    gemsSpent: {},
 
     // Stats for MVP
     damageDealt: 0,
@@ -793,7 +807,18 @@ function createCombatant(opts) {
     }
   }
   if (sideSpec.guardStance) {
+    u.def += 2;
+    u.morale += 1;
+  }
+  if (sideSpec.sanctifiedHost) {
+    u.att += 1;
+    u.morale += 2;
+    u.mr += 1;
+  }
+  if (sideSpec.drilledHost) {
+    u.att += 1;
     u.def += 1;
+    u.morale += 1;
   }
   if (sideSpec.formation === 'phalanx') {
     u.def += 1;
@@ -933,7 +958,9 @@ function createCombatant(opts) {
   }
   if (u.blightPoisonAura) u.startModifiers.push('-Blight Miasma (-2 Prot)');
   if (side === 'defender' && context.defenderFortBonus) u.startModifiers.push(`+Fortified (+${context.defenderFortBonus} Prot)`);
-  if (sideSpec.guardStance) u.startModifiers.push('+Guard Stance');
+  if (sideSpec.guardStance) u.startModifiers.push('+Fortified Guard (+2 Def, +1 Mor)');
+  if (sideSpec.sanctifiedHost) u.startModifiers.push('+Sanctified (+1 Att, +2 Mor, +1 MR)');
+  if (sideSpec.drilledHost) u.startModifiers.push('+Battle-Drilled (+1 Att/Def/Mor)');
   if (u.equippedItemNames.length > 0) u.startModifiers.push(`+${u.equippedItemNames.length} Artifact${u.equippedItemNames.length > 1 ? 's' : ''}`);
 
   u.hasMagic = Object.keys(u.paths).length > 0;
@@ -1307,9 +1334,14 @@ function deploySide(field, combatants, side, formation, hostSize) {
   const siege = [];
   const casters = [];
 
+  const placed = new Map();
   for (const u of combatants) {
     if (u.side !== side) continue;
-    if ((u.isPretender && u.weapon.range === 0 && u.hp >= 180) ||
+    if (u.place) {
+      const key = u.isCommander ? u.id : `${u.armyId}|${u.unitId}`;
+      if (!placed.has(key)) placed.set(key, []);
+      placed.get(key).push(u);
+    } else if ((u.isPretender && u.weapon.range === 0 && u.hp >= 180) ||
         (u.role === 'monster' && u.size >= 4 && !u.weapon.range)) {
       vanguard.push(u);
     } else if (u.role === 'mage' || (u.isCommander && u.hasMagic && u.weapon.range > 0)) {
@@ -1384,14 +1416,68 @@ function deploySide(field, combatants, side, formation, hostSize) {
     const wingY = midY + (wing ? 1 : -1) * (11 + 32 * scale);
     deploy(riders, frontX - 2, wingY, Math.round(11 + 12 * scale), 2, 1, 1);
   }
+  // The planned field reaches from the rear of the host to a few steps ahead of its usual front line.
+  const depth = 30 + 38 * scale;
+  const breadth = 60 + 50 * scale;
+  for (const list of placed.values()) {
+    const { x, y } = list[0].place;
+    const { role, size } = list[0];
+    const perTile = role === 'siege' || size >= 4 ? 1 : role === 'cavalry' || role === 'flyer' ? 2 : 3;
+    const width = Math.max(1, Math.min(48, Math.round(Math.sqrt((list.length / perTile) * 3))));
+    deploy(list, Math.round(frontX + 6 - depth * (1 - x)), midY + (y - 0.5) * breadth, width, perTile,
+      perTile === 1 ? 1.4 : 1, 1);
+  }
+}
+
+/**
+ * Where a unit stands when its army has no plan for it, on the same 0-1 field as `place`.
+ * Riders and flyers split between two wings, so they have two places.
+ */
+export function defaultBattlePlaces(unitDef, formation = 'line') {
+  const { role, isCommander, isPretender } = unitDef;
+  const range = unitDef.weapon?.range || 0;
+  const at = (back) => ({ x: (24 - back) / 30, y: 0.5 });
+  if (role === 'monster' && !range && !isCommander) return [at(0)];
+  if (isPretender && !range && (unitDef.hp || 0) >= 180) return [at(0)];
+  if (role === 'mage' || isCommander || isPretender) return [at(formation === 'guard_cmd' ? 6 : 11)];
+  if (role === 'siege') return [at(14)];
+  if (role === 'flyer' || role === 'cavalry') return [{ x: at(2).x, y: 0.26 }, { x: at(2).x, y: 0.74 }];
+  return [at(role === 'archer' || range ? 8 : 1)];
 }
 
 // ---------------------------------------------------------------------------
 // Roster Materialization (with Smooth Entity Cap for Massive Armies)
 // ---------------------------------------------------------------------------
 
+// Specs without explicit carried gems (debug battles) issue each mage up to `limit` of every gem in the vault.
+function gemsFromVault(vault, limit = 3) {
+  const gems = {};
+  for (const [path, count] of Object.entries(vault || {})) {
+    const n = Math.min(Number(count) || 0, limit);
+    if (n > 0) gems[path] = n;
+  }
+  return gems;
+}
+
+function reportGemsSpent(combatants, side) {
+  const totals = {};
+  const byCommander = [];
+  for (const u of combatants) {
+    if (u.side !== side || !Object.keys(u.gemsSpent).length) continue;
+    for (const [path, n] of Object.entries(u.gemsSpent)) totals[path] = (totals[path] || 0) + n;
+    byCommander.push({
+      armyId: u.armyId,
+      subCommanderIndex: u.subCommanderIndex,
+      name: u.name,
+      spent: { ...u.gemsSpent },
+    });
+  }
+  return { totals, byCommander };
+}
+
 function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
-  const rawEntries = []; // { unitDef, count, isCommander, subCommanderIndex, armyId, squadIndex, currentHp, items, doctrine, customScript, gemBudget }
+  const vault = side === 'attacker' ? context.attackerGemVault : context.defenderGemVault;
+  const rawEntries = []; // { unitDef, count, isCommander, subCommanderIndex, armyId, squadIndex, currentHp, items, doctrine, customScript, gems }
 
   if (Array.isArray(sideSpec.unitsOverride) && sideSpec.unitsOverride.length > 0) {
     sideSpec.unitsOverride.forEach((entry, idx) => {
@@ -1409,7 +1495,7 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         items: entry.items || entry.artifacts,
         doctrine: entry.doctrine,
         customScript: entry.customScript,
-        gemBudget: entry.gemBudget,
+        gems: entry.gems || gemsFromVault(vault, entry.gemBudget),
       });
     });
   } else if (Array.isArray(sideSpec.armies)) {
@@ -1429,7 +1515,8 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             items: army.items,
             doctrine: army.doctrine,
             customScript: army.customScript,
-            gemBudget: army.gemBudget,
+            place: army.place,
+            gems: army.gems || gemsFromVault(vault, army.gemBudget),
           });
         }
       }
@@ -1450,7 +1537,8 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             items: sub.items,
             doctrine: sub.doctrine || army.doctrine,
             customScript: sub.customScript || army.customScript,
-            gemBudget: sub.gemBudget ?? army.gemBudget,
+            place: sub.place,
+            gems: sub.gems || gemsFromVault(vault, sub.gemBudget ?? army.gemBudget),
           });
         });
       }
@@ -1466,6 +1554,8 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             subCommanderIndex: -1,
             armyId: army.id,
             squadIndex: sIdx,
+            order: army.squadOrders?.[sq.unitId],
+            place: army.squadPlaces?.[sq.unitId],
           });
         });
       }
@@ -1547,7 +1637,7 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         items: cmd.items,
         doctrine: cmd.doctrine,
         customScript: cmd.customScript,
-        gemBudget: cmd.gemBudget,
+        carriedGems: { ...cmd.gems },
         sideSpec,
         opponentSpec,
         context,
@@ -1555,7 +1645,11 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         hasPretenderInBattle,
       })
     );
+    if (cmd.place) combatants[combatants.length - 1].place = cmd.place;
   }
+
+  const leaders = new Map();
+  for (const c of combatants) if (c.armyId && !leaders.has(c.armyId)) leaders.set(c.armyId, c);
 
   for (const sq of troopEntries) {
     const sKey = `${side}_${sq.armyId || 'gar'}_${sq.unitDef.id}_${sq.squadIndex}`;
@@ -1579,6 +1673,12 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
           hasPretenderInBattle,
         })
       );
+      const u = combatants[combatants.length - 1];
+      if (sq.place) u.place = sq.place;
+      if (sq.order) {
+        u.order = sq.order;
+        u.leader = leaders.get(sq.armyId) || null;
+      }
     }
   }
 
@@ -1918,13 +2018,13 @@ function chooseSpellForCaster(
   caster,
   round,
   knownSpells,
-  gemVault,
   allies,
   enemies,
   sideSummonCount,
   field,
   activeBattleEnchantments = null,
-  roundCataclysmCasts = null
+  roundCataclysmCasts = null,
+  conserveGems = false
 ) {
   const scriptedId = caster.doctrine === 'custom' && round <= 5 ? caster.customScript[round - 1] : null;
   const doc = caster.doctrine === 'custom' ? 'balanced' : caster.doctrine;
@@ -1937,8 +2037,8 @@ function chooseSpellForCaster(
     const pLvl = getEffectivePathLevel(caster, sp.path);
     if (pLvl < sp.pathLevel) continue;
     if (sp.gemCost > 0) {
-      const availGems = gemVault[sp.path] || 0;
-      if (availGems < sp.gemCost || caster.gemBudgetRemaining < sp.gemCost) continue;
+      if ((caster.gems[sp.path] || 0) < sp.gemCost) continue;
+      if (conserveGems && scriptedId !== sp.id) continue;
     }
 
     // Strict non-stacking guard for battlefield-wide enchantments & same-round cataclysmic AoEs
@@ -2036,8 +2136,6 @@ function executeSpell({
   allies,
   enemies,
   allCombatants,
-  gemVault,
-  gemsSpentTracker,
   sideSpec,
   opponentSpec,
   context,
@@ -2111,9 +2209,8 @@ function executeSpell({
   caster.action = 'cast';
 
   if (spell.gemCost > 0) {
-    gemVault[spell.path] = Math.max(0, (gemVault[spell.path] || 0) - spell.gemCost);
-    caster.gemBudgetRemaining = Math.max(0, caster.gemBudgetRemaining - spell.gemCost);
-    gemsSpentTracker[spell.path] = (gemsSpentTracker[spell.path] || 0) + spell.gemCost;
+    caster.gems[spell.path] -= spell.gemCost;
+    caster.gemsSpent[spell.path] = (caster.gemsSpent[spell.path] || 0) + spell.gemCost;
   }
 
   const pColor = MAGIC_PATHS[spell.path]?.glow || '#e8c468';
@@ -3984,11 +4081,6 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
   const atkKnownSpells = getKnownCombatSpells(attackerSpec);
   const defKnownSpells = getKnownCombatSpells(defenderSpec);
 
-  const atkGemVault = { ...(context.attackerGemVault || {}) };
-  const defGemVault = { ...(context.defenderGemVault || {}) };
-  const atkGemsSpent = {};
-  const defGemsSpent = {};
-
   const frames = [];
   const allLogs = [];
   const unitLogs = {};
@@ -4149,6 +4241,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     const allies = [];
     let enemies = [];
     let sideSummonCount = 0;
+    let conserveGems = false;
 
     for (const caster of casters) {
       // Re-check alive/conscious/non-routing RIGHT before casting (earlier spells can kill/KO/rout!)
@@ -4169,6 +4262,9 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
             enemies.push(u);
           }
         }
+        // Mages do not waste gems on a fight that is already won.
+        const sideHp = (list) => list.reduce((sum, u) => sum + u.hp, 0);
+        conserveGems = sideHp(enemies) * GEM_CONSERVE_ODDS < sideHp(allies);
       }
       if (enemies.length === 0) continue;
 
@@ -4176,13 +4272,13 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         caster,
         round,
         isAtk ? atkKnownSpells : defKnownSpells,
-        isAtk ? atkGemVault : defGemVault,
         allies,
         enemies,
         sideSummonCount,
         field,
         activeBattleEnchantments,
-        roundCataclysmCasts
+        roundCataclysmCasts,
+        conserveGems
       );
       if (!spell) continue;
 
@@ -4196,8 +4292,6 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         allies,
         enemies,
         allCombatants: combatants,
-        gemVault: isAtk ? atkGemVault : defGemVault,
-        gemsSpentTracker: isAtk ? atkGemsSpent : defGemsSpent,
         sideSpec: isAtk ? attackerSpec : defenderSpec,
         opponentSpec: isAtk ? defenderSpec : attackerSpec,
         context,
@@ -4286,7 +4380,10 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       const enemiesCount = u.side === 'attacker' ? (uPursuing ? onMapDef : livingDef.length) : (uPursuing ? onMapAtk : livingAtk.length);
       if (enemiesCount === 0) return;
 
-      const flank = !uPursuing && u.traits.has('flying') && !u.weapon.range &&
+      const holding = !uPursuing && u.order === 'hold' && round <= HOLD_ROUNDS;
+      const guarding = !uPursuing && u.order === 'guard' && round <= GUARD_ROUNDS;
+      const flank = !uPursuing && !holding && !guarding && !u.weapon.range &&
+        (u.order === 'rear' || u.traits.has('flying')) &&
         (u.side === 'attacker' ? backlineDef : backlineAtk);
       // A distant cavalry wing should not pull both infantry lines off the road.
       const holdLane = !uPursuing && !flank && u.role !== 'cavalry' && !u.weapon.range &&
@@ -4294,6 +4391,17 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       const target = field.findNearestEnemy(u, flank, holdLane ? 9 : 1, uPursuing);
       if (!target) return;
       setUnitHeading(u, target.x - u.x, target.y - u.y);
+      const threat = Math.max(Math.abs(target.tx - u.tx), Math.abs(target.ty - u.ty));
+      if (holding && threat > ENGAGE_TILES) return;
+      if (guarding && threat > ENGAGE_TILES) {
+        const lord = u.leader;
+        if (lord?.alive && !lord.fled && !lord.routing) {
+          if (Math.max(Math.abs(lord.tx - u.tx), Math.abs(lord.ty - u.ty)) > GUARD_TILES) {
+            field.advance(u, lord.tx, lord.ty, 0, null, false);
+          }
+          return;
+        }
+      }
       const rangeSq = u.weapon.range && u.ammo ? (missileReach(u) * .96) ** 2 : 0;
       field.advance(u, target.tx, target.ty, rangeSq, target, uPursuing);
     };
@@ -4647,6 +4755,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
   for (const u of combatants) {
     unitMeta[u.id] = buildUnitCardMeta(u);
   }
+  const atkGems = reportGemsSpent(combatants, 'attacker');
+  const defGems = reportGemsSpent(combatants, 'defender');
 
   return {
     id: context.battleId || `battle_${seed}`,
@@ -4678,7 +4788,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       survivingSummons: atkSurvivingSummons,
       totalAlive: atkSummary.survivedCount + atkSurvivingSummons,
       losses: atkLosses,
-      gemsSpent: atkGemsSpent,
+      gemsSpent: atkGems.totals,
+      gemsByCommander: atkGems.byCommander,
     },
     defender: {
       nationId: defenderSpec.nationId || null,
@@ -4695,7 +4806,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       survivingSummons: defSurvivingSummons,
       totalAlive: defSummary.survivedCount + defSurvivingSummons,
       losses: defLosses,
-      gemsSpent: defGemsSpent,
+      gemsSpent: defGems.totals,
+      gemsByCommander: defGems.byCommander,
     },
     permanentSurvivors: {
       attacker: atkSummary.survivedCount,
