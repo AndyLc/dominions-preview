@@ -465,12 +465,16 @@ class ThronesOfAshApp {
     });
 
     // Global keyboard shortcuts
+    window.addEventListener('pointerdown', () => { this.clickedLast = true; }, true);
     window.addEventListener('keydown', (e) => this._handleKeydown(e));
   }
 
   _handleKeydown(e) {
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     const space = e.code === 'Space' || e.key === ' ';
+    // A button keeps focus after a mouse click, so Space would press it again instead of ending the turn.
+    if (space && this.clickedLast) document.activeElement?.closest('button, a, [role="button"]')?.blur();
+    if (e.key === 'Tab' || e.key.startsWith('Arrow')) this.clickedLast = false;
     if (space && document.activeElement?.closest('button, a, input, select, textarea, [role="button"], [contenteditable]')) return;
     const confirming = e.key === 'Enter' && document.activeElement?.classList.contains('confirming');
     if (e.repeat && (space || confirming || e.key === 'Escape' || e.key === 'F10')) {
