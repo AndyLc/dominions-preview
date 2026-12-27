@@ -4,6 +4,9 @@ import { MAP_PRESETS, TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, POI_FOOTPRINTS, TIL
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { connectGrid, gridPath, tileAt, getStructureTiles } from './grid.js';
 import { getUnitDef } from '../data/units.js';
+import { strikeValue } from '../data/arms.js';
+import { settlePeoples } from '../data/peoples.js';
+import { describePeople } from '../data/independents.js';
 
 // ---------------------------------------------------------------------------
 // Atmospheric Dark-Fantasy Province & Magic Site Names (120 unique names)
@@ -83,14 +86,13 @@ const THRONE_INDIE_IDS = new Set([
 
 function computeIndieUnitPower(unitDef) {
   if (!unitDef) return 12;
-  const weapon = unitDef.weapon || { dmg: 8, attacks: 1 };
   const pathSum = Object.values(unitDef.paths || {}).reduce((s, v) => s + v, 0);
   let pow =
     (unitDef.hp || 10) * 0.55 +
     (unitDef.prot || 6) * 0.85 +
     (unitDef.att || 9) * 0.9 +
     (unitDef.def || 9) * 0.75 +
-    ((unitDef.str || 10) + (weapon.dmg || 6)) * 0.65 * Math.min(2.2, weapon.attacks || 1) +
+    strikeValue(unitDef) * 0.65 +
     pathSum * 14;
   if (unitDef.isPretender) pow *= 1.35;
   if (unitDef.traits?.includes('ethereal')) pow *= 1.25;
@@ -114,6 +116,10 @@ export function getProvinceIndieInfo(prov) {
   const empty = {
     hasIndies: false,
     totalCount: 0,
+    name: '',
+    people: '',
+    peopleDesc: '',
+    color: '#706451',
     leadUnitId: null,
     leadArchetype: 'militia',
     leadName: '',
@@ -178,6 +184,7 @@ export function getProvinceIndieInfo(prov) {
     return (b._squadPow * bSig) - (a._squadPow * aSig) || b.count - a.count;
   });
 
+  const folk = describePeople(prov.people?.id);
   const lead = leadPool[0] || units[0];
   const power = Math.round(totalPower);
 
@@ -195,6 +202,10 @@ export function getProvinceIndieInfo(prov) {
   return {
     hasIndies: true,
     totalCount,
+    name: prov.people?.name || '',
+    people: folk?.name || '',
+    peopleDesc: folk?.desc || '',
+    color: folk?.color || empty.color,
     leadUnitId: lead.unitId,
     leadArchetype: lead.archetype,
     leadName: lead.name,
@@ -405,6 +416,7 @@ function generateInterestingMap(preset, nationIds, factionMap, finalSeed) {
   return map;
 }
 
+// How strong each kind of place is. settlePeoples hands the ground to a fitting people of the same strength.
 const GUARDS = {
   hamlet: ['ind_militia', 'ind_bandit'], village: ['ind_militia', 'ind_archer'],
   town: ['ind_spearman', 'ind_archer'], city: ['ind_heavy_inf', 'ind_knight'],
@@ -1090,5 +1102,8 @@ function buildGrid(preset, nationIds, factions, seed, rng) {
       p.sites.push(hidden);
     }
   }
+  settlePeoples(map, new SeededRNG((seed ^ 0x5F0C1A) >>> 0), {
+    powerOf: id => computeIndieUnitPower(getUnitDef(id)), isCommander: id => Boolean(getUnitDef(id)?.isCommander), poiTypes: POI_TYPES,
+  });
   return { map, capitals };
 }

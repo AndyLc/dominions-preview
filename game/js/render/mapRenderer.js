@@ -17,7 +17,7 @@ import { TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, MAGIC_PATHS, ARMY_STANCES } from
 import { canEnterTile, floodGrid, frontierMask, getNeighborCrossability, getStructureAnchor,
   gridPath, hostileStops, structureCenter, tileAt, tileCorners, tileMoveCost, turnPath, marchTurns } from '../engine/grid.js';
 import { getUnitDef } from '../data/units.js';
-import { getIndependent } from '../data/independents.js';
+import { whoIs } from '../data/independents.js';
 import { getArmyCapabilities, getLeadUnitId, isLeaderless, getProvinceIndieInfo, getArmyTotalCount, getProvinceDefensePower } from '../engine/gameState.js';
 import { getTileThreats } from '../engine/wilds.js';
 import { canSeeArmy, countLabel, knownState, sightLevels, tileReport, tileSight, REMEMBERED, UNSEEN, VISIBLE } from '../engine/vision.js';
@@ -256,6 +256,7 @@ function summarizeIndies(prov) {
     ...entry, size: getUnitDef(entry.unitId)?.size || 2,
   }));
   return {
+    name: info.name, people: info.people, color: info.color,
     totalCount: info.totalCount,
     style: THREAT_STYLE[info.threatLevel],
     lead: entries.find(e => e.isCommander) || entries.find(e => e.unitId === info.leadUnitId),
@@ -2125,8 +2126,8 @@ export class MapRenderer {
       for (const [i, plan] of plans.entries()) {
         const band = bands?.includes(armies[i]) ? armies[i] : null;
         const army = band ? null : armies[i], nation = army && this._getNation(army.nationId);
-        const people = band && getIndependent(band.kind);
-        const pCol = band ? people.color : nation?.color || '#706451';
+        const people = band && whoIs(band);
+        const pCol = band ? people.color : nation?.color || (!army && indie?.color) || '#706451';
         const sCol = band ? '#cdb58a' : nation?.secondaryColor || indie?.style.accent || '#dfb868';
         const width = plan.width*pack, x = left + width/2;
         left += width + gap*pack;
@@ -3067,12 +3068,13 @@ export class MapRenderer {
 
     if (indieInfo && indieInfo.entries.length > 0) {
       lines.push({
-        text: `Independents (${countLabel(indieInfo.totalCount, prov.estimated)})`,
+        text: `${indieInfo.name || 'Independents'} (${countLabel(indieInfo.totalCount, prov.estimated)})`,
         color: indieInfo.style.accent,
         size: 11,
         bold: true,
         gapTop: 5,
       });
+      if (indieInfo.people) lines.push({ text: indieInfo.people, color: '#b9b2a4', size: 11 });
       for (const e of indieInfo.entries) {
         lines.push({ text: `  ${countLabel(e.count, prov.estimated)} ${e.name}`, color: '#e8decc', size: 12, bold: false });
       }

@@ -12,6 +12,7 @@ import {
 import { marchTurns } from '../engine/grid.js';
 import { armyOrderStatus, cost, escapeHtml, goalName, troopsIn, unitArt, unitMark } from './format.js';
 import { icon, pathIcon } from './icons.js';
+import { inspectInto } from './unitCard.js';
 
 export function getCommanderPaths(commander) {
   const unit = getUnitDef(commander.commanderUnitId || commander.unitId);
@@ -62,12 +63,7 @@ export class CommandPanel {
     this.root = document.getElementById('host-dock');
     this.tab = null;
     this.root.addEventListener('click', (e) => this._onClick(e));
-    this.root.addEventListener('pointerover', (e) => {
-      const el = e.target.closest?.('[data-inspect]');
-      if (el) hud.showUnitCard(el.dataset.inspect);
-      else hud.hideUnitCard();
-    });
-    this.root.addEventListener('pointerleave', () => hud.hideUnitCard());
+    inspectInto(this.root, hud.armyCard);
   }
 
   _onClick(e) {
@@ -110,6 +106,7 @@ export class CommandPanel {
     const key = `${army?.id}|${state.turn}`;
     if (key !== this.shownKey) {
       this.shownKey = key;
+      this.hud.armyCard.clear();
       this.tab = null;
       this.gemPathsOpen = null;
     }
@@ -186,7 +183,7 @@ export class CommandPanel {
     return `
       <section class="command-panel" aria-label="Orders for ${escapeHtml(army.name)}">
         <header class="command-head">
-          <img class="command-art" src="${unitArt(unit, this._faction(state), 'knight')}" alt="" data-inspect="${escapeHtml(unit.id)}" />
+          <button class="command-art" data-inspect="${escapeHtml(unit.id)}" type="button" aria-label="${escapeHtml(unit.name)}, show details"><img src="${unitArt(unit, this._faction(state), 'knight')}" alt="" /></button>
           <div class="command-id">
             <h3>${escapeHtml(army.name || unit.name)}</h3>
             <div class="command-facts num">
@@ -220,9 +217,9 @@ export class CommandPanel {
   _compositionHtml(state, army) {
     const faction = this._faction(state);
     const cell = (unit, count, label, fallback) => `
-      <span class="comp-cell" data-inspect="${escapeHtml(unit.id)}" role="img" aria-label="${escapeHtml(label)}">
+      <button class="comp-cell" data-inspect="${escapeHtml(unit.id)}" type="button" aria-label="${escapeHtml(label)}">
         <img src="${unitArt(unit, faction, fallback)}" alt="" />${count ? unitMark(unit) : ''}${count ? `<span class="num">${count}</span>` : icon('crown', 9)}
-      </span>`;
+      </button>`;
     const cells = (army.subCommanders || []).map((s) => {
       const unit = getUnitDef(s.unitId);
       return unit ? cell(unit, 0, `${s.name || unit.name}, attached leader`, 'mage') : '';
@@ -318,7 +315,7 @@ export class CommandPanel {
         : button('claim-throne', 'crown', 'Claim throne', 'Claim this throne on End Turn', { key: true, attrs: `data-prov-id="${anchor.id}"` })),
       fort && stance('storm', 'swords', 'Storm', `Assault ${fort.name} on End Turn without waiting for a breach`, true),
       fort && stance('siege', 'castle', 'Siege', `Keep breaking the walls of ${fort.name}, 35% faster`, true),
-      stance('sneak', 'eye', 'Sneak', 'March unseen, with 1 less move'),
+      stance('sneak', 'eye', 'Sneak', 'March unseen, with 1 less move unless every unit is stealthy'),
       stance('hide', 'shield', 'Hide', 'Stay out of sight. +2 Attack and +1 Morale when ambushing'),
       drawer('construct', 'castle', 'Build', 'Build a watchtower, citadel or shrine here', busy),
       priest && button('toggle-preach', 'sparkle', 'Preach', 'Spread 2 Dominion here each turn', { on: army.stance === 'preach' }),

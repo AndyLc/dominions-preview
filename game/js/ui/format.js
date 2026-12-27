@@ -4,6 +4,8 @@ import { icon } from './icons.js';
 import * as GameState from '../engine/gameState.js';
 import { tileSight, UNSEEN } from '../engine/vision.js';
 import { UNITS } from '../data/units.js';
+import { FACTIONS_BY_ID } from '../data/factions.js';
+import { PEOPLES } from '../data/peoples.js';
 import { POI_TYPES, TERRAIN_TYPES } from '../data/constants.js';
 
 export const troopsIn = (army) => (army?.squads || []).filter((s) => s.count > 0);
@@ -13,8 +15,25 @@ export const troopTotal = (army) => troopsIn(army).reduce((n, s) => n + s.count,
 export const cost = (kind, value, extra = '') =>
   `<span class="cost cost-${kind}${extra}">${icon(kind === 'iron' ? 'anvil' : 'coin', 11)}${value}</span>`;
 
-export function unitArt(unit, faction, fallback = 'infantry') {
-  return getUnitArtDataURL(unit?.spriteArchetype || fallback, faction?.color || '#4c6b8a', faction?.secondaryColor || '#cfb57f');
+/** Free folk have no banner of their own, so each unit wears the colour of the first people that fields it. */
+const FOLK_COLOR = {};
+for (const people of Object.values(PEOPLES)) {
+  for (const id of [...people.mixes.flat().map(([unitId]) => unitId), ...[people.lead, people.seer].flat()]) {
+    if (id) FOLK_COLOR[id] ??= people.color;
+  }
+}
+
+/** Reads a banner back from markup: a colour, or the id of a faction. */
+export const bannerOf = (value) => (value?.startsWith('#') ? value : FACTIONS_BY_ID[value] || null);
+
+/** `banner` is a faction, or the bare colour of a people. */
+export function unitColors(unit, banner) {
+  const flag = typeof banner === 'string' ? { color: banner } : banner || FACTIONS_BY_ID[unit?.factionId];
+  return [flag?.color || FOLK_COLOR[unit?.id] || '#4c6b8a', flag?.secondaryColor || '#cfb57f'];
+}
+
+export function unitArt(unit, banner, fallback = 'infantry') {
+  return getUnitArtDataURL(unit?.spriteArchetype || fallback, ...unitColors(unit, banner));
 }
 
 const ROLE_ICONS = { cavalry: 'horseshoe', pike: 'sword', archer: 'target', flyer: 'arrowUp', mage: 'star', monster: 'skull' };

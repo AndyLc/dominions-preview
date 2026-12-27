@@ -57,6 +57,7 @@ const SVG_PATHS = {
   target: `<circle cx="12" cy="12" r="7.5"/><circle cx="12" cy="12" r="3.5"/><path d="M12 2.5v3"/><path d="M12 18.5v3"/><path d="M2.5 12h3"/><path d="M18.5 12h3"/>`,
   refresh: `<path d="M19 8a7.5 7.5 0 1 0 1.4 6.5"/><path d="M19.5 3.5V8H15"/>`,
   maximize: `<path d="M4.5 9V4.5H9"/><path d="M15 4.5h4.5V9"/><path d="M19.5 15v4.5H15"/><path d="M9 19.5H4.5V15"/>`,
+  cuirass: `<path d="M8 3 4 5.5 5.5 10v9.5L12 22l6.5-2.5V10L20 5.5 16 3c-.5 2.4-1.9 3.6-4 3.6S8.5 5.4 8 3z"/><path d="M12 10v8"/>`,
   helmet: `<path d="M5.5 12.5a6.5 6.5 0 0 1 13 0v5.5l-3 1.5-3.5-1.5-3.5 1.5-3-1.5v-5.5z"/><path d="M8.5 12.5h7"/><path d="M12 6v12"/>`,
 };
 

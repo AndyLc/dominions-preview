@@ -11,6 +11,9 @@
 // roam/range  how far from home it wanders, and how far it goes to hunt or raid.
 // spreads   founds new homes when its own is full. holds: moves into places it takes.
 // captors   takes people alive; `haul` how many before it heads home.
+// local     by terrain, the peoples of peoples.js who live this way there (null: the kind itself).
+import { getPeople, PEOPLES } from './peoples.js';
+
 const wants = (land, rich, site, hosts, corpses = 0) => ({ land, rich, site, hosts, corpses });
 
 const LIVING = ['game', 'beast', 'folk', 'empire', 'outlaw', 'green', 'dwarf', 'fae', 'reptile', 'bug', 'giant', 'heaven'];
@@ -61,27 +64,27 @@ export const INDEPENDENTS = {
     names: ['Screech Flock', 'Carrion Flock', 'Split-Tongue Flock', 'Grey-Feather Flock'] },
 
   // --- Outlaws and wild peoples ----------------------------------------------
-  brigands: { group: 'Bandits', name: 'Brigands', noun: 'brigands', home: 'Brigand camp', look: 'hideout', side: 'outlaw', mood: 'hostile', color: '#8f3a2a',
+  brigands: { local: { forest: ['outlaws', 'amazons'], plains: ['highwaymen', 'deserters'], desert: ['dune_raiders'], wastes: ['scavengers', 'deserters', null], highlands: ['highwaymen', 'hill_clans', null] }, group: 'Bandits', name: 'Brigands', noun: 'brigands', home: 'Brigand camp', look: 'hideout', side: 'outlaw', mood: 'hostile', color: '#8f3a2a',
     foes: ['folk', 'empire', 'game'], terrain: ['highlands', 'wastes', 'desert', 'plains', 'forest'], sites: ['hamlet'], deep: 6, per: 3, mix: [['ind_bandit', .7], ['ind_archer', .3], ['ind_heavy_inf', .4, 14]], leader: ['ind_captain', 1], size: .95, guard: 1, moves: 4, roam: 4, range: 20, raids: 5,
     growth: .06, trickle: .025, merges: true, holds: true, wants: wants(1, 1, 4, 0), gem: 'E', loot: 1.2,
     habits: ['Raids rich land', 'Attacks free villages', 'Takes in runaways'], desc: 'They go for villages, mines and rich land, yours or anyone’s.',
     names: ['Rope-Cutters', 'Crow Band', 'Broken Oath', 'Mud Riders', 'Red Hoods', 'Lean Company', 'Gallows Band', 'Knife Road Men'] },
-  barbarians: { group: 'Barbarians', name: 'Barbarians', noun: 'barbarians', home: 'War camp', look: 'warcamp', side: 'outlaw', mood: 'hostile', color: '#8a4a26', caps: { mountaineer: true },
+  barbarians: { local: { tundra: ['fell_clans', 'fell_hunters'], highlands: ['hill_clans', 'fell_clans'], wastes: ['ogres', null] }, group: 'Barbarians', name: 'Barbarians', noun: 'barbarians', home: 'War camp', look: 'warcamp', side: 'outlaw', mood: 'hostile', color: '#8a4a26', caps: { mountaineer: true },
     foes: ['folk', 'empire', 'green', 'dwarf'], terrain: ['tundra', 'highlands', 'wastes'], deep: 8, per: 1, mix: [['ind_barbarian', 1]], leader: ['nifl_jarl', 16], size: 1.25, guard: 1.1, moves: 5, roam: 4, range: 40, raids: 7,
     growth: .07, trickle: .015, merges: true, edge: true, holds: true, wants: wants(2, .6, 5, 2), gem: 'F', loot: 1.1,
     habits: ['Comes from beyond the map', 'Crosses mountains', 'Marches on settled land'], desc: 'They come over the mountains looking for something better than what they left.',
     names: ['Raven Clan', 'Bear-Shirt Clan', 'The Long March', 'Skull-Road Clan', 'Iron-Hair Clan'] },
-  nomads: { group: 'Horse peoples', name: 'Horse nomads', noun: 'riders', home: 'Nomad camp', look: 'warcamp', side: 'outlaw', mood: 'hostile', color: '#a06a30',
+  nomads: { local: { plains: ['horse_clans', 'wild_centaurs'], desert: ['dune_raiders', 'horse_clans'] }, group: 'Horse peoples', name: 'Horse nomads', noun: 'riders', home: 'Nomad camp', look: 'warcamp', side: 'outlaw', mood: 'hostile', color: '#a06a30',
     foes: ['folk', 'game', 'green'], terrain: ['plains', 'desert'], deep: 7, per: 1, mix: [['ind_nomad', 1]], size: 1, guard: .8, moves: 7, roam: 6, range: 14, raids: 4,
     growth: .07, trickle: .01, edge: true, drifts: 9, wants: wants(2, .8, 2, 2), gem: 'A', loot: 1.1,
     habits: ['Moves its camp every few turns', 'Raids at speed'], desc: 'The camp packs up and moves on every few turns. Catch it while you know where it is.',
     names: ['Dust Riders', 'White-Mare Horde', 'Sky-Drum Horde', 'Far-Grass Horde'] },
-  goblins: { group: 'Tribes', name: 'Goblins', noun: 'goblins', home: 'Goblin camp', look: 'camp', side: 'green', mood: 'hostile', color: '#5f6b34',
+  goblins: { local: { highlands: ['kobolds', null], wastes: ['ratfolk', null], swamp: ['kobolds', 'ratfolk'] }, group: 'Tribes', name: 'Goblins', noun: 'goblins', home: 'Goblin camp', look: 'camp', side: 'green', mood: 'hostile', color: '#5f6b34',
     foes: ['dwarf', 'folk', 'empire', 'game', 'bug', 'reptile'], terrain: ['highlands', 'wastes', 'swamp', 'forest'], deep: 6, per: 3, mix: [['krag_goblin_archer', .45], ['krag_boyz', .55], ['krag_warg_rider', .4, 15]], leader: ['krag_goblin_shaman', 14], size: 1, guard: 1, moves: 4, roam: 5, range: 14, raids: 5,
     growth: .15, trickle: .01, spreads: true, holds: true, merges: true, wants: wants(2, .5, 4, 2), gem: 'E', loot: .8,
     habits: ['Breeds fast and founds new camps', 'Fights dwarves', 'Tribes join into hordes'], desc: 'One camp becomes three if nobody burns it. Tribes that meet march together.',
     names: ['Rat-Skull Tribe', 'Yellow-Fang Tribe', 'Broken-Pot Tribe', 'Mud-Ear Tribe', 'Snag-Knife Tribe', 'Burnt-Toe Tribe'] },
-  lizardfolk: { group: 'Tribes', name: 'Lizardfolk', noun: 'lizardfolk', home: 'Fen village', look: 'mire', side: 'reptile', mood: 'watchful', color: '#49705f', caps: { amphibious: true },
+  lizardfolk: { local: { swamp: ['bog_folk', null] }, group: 'Tribes', name: 'Lizardfolk', noun: 'lizardfolk', home: 'Fen village', look: 'mire', side: 'reptile', mood: 'watchful', color: '#49705f', caps: { amphibious: true },
     foes: ['green', 'dead'], terrain: ['swamp'], deep: 5, per: 2, mix: [['ind_lizard', 1]], leader: ['ind_shaman', 1], size: .9, guard: 1, moves: 4, roam: 4, range: 4, raids: 99,
     growth: .09, trickle: .01, merges: true, spreads: true, gem: 'W', loot: 1,
     habits: ['Patrols its fens', 'Swims rivers', 'Fights intruders'], desc: 'The fen is theirs. They do not follow you out of it unless you give them cause.',
@@ -158,7 +161,7 @@ export const INDEPENDENTS = {
     growth: .04, trickle: .01, tempo: 1.4, wants: wants(2, .4, 5, 3), wallHit: 45, gem: 'E', loot: 1.3,
     habits: ['Slow', 'Drives out weaker creatures', 'Wounds close by themselves'], desc: 'Slow, hungry and hard to kill. Smaller creatures leave when trolls move in.',
     names: ['Moss-Backs', 'Bridge Kin', 'Marrow-Eaters', 'Wet-Stone Kin'] },
-  giants: { group: 'Giants', name: 'Giants', noun: 'giants', home: 'Giants’ hold', look: 'lair', side: 'giant', mood: 'hostile', color: '#6d7480', caps: { mountaineer: true },
+  giants: { local: { highlands: ['hill_giants', 'ogres'] }, group: 'Giants', name: 'Giants', noun: 'giants', home: 'Giants’ hold', look: 'lair', side: 'giant', mood: 'hostile', color: '#6d7480', caps: { mountaineer: true },
     foes: ['folk', 'dwarf', 'beast', 'green', 'empire'], terrain: ['highlands', 'tundra'], sites: ['monster_lair'], deep: 8, per: 2, mix: [['nifl_frost_giant', 1]], leader: ['nifl_jarl', 18], size: 1.8, guard: 1.2, moves: 4, roam: 4, range: 7, raids: 2,
     growth: .03, trickle: .01, tempo: 1.6, wants: wants(2, .5, 7, 3), wallHit: 45, gem: 'F', loot: 1.5,
     habits: ['Sleeps for long spells', 'Breaks walls', 'Drives out weaker creatures'], desc: 'They sleep for long spells, then lay waste to the land nearby.',
@@ -170,7 +173,7 @@ export const INDEPENDENTS = {
     names: ['Vhargul the Cinder Wyrm', 'Old Smoke', 'Skarnath the Burner', 'Mother Ember'] },
 
   // --- The sea ---------------------------------------------------------------
-  pirates: { group: 'Pirates', name: 'Reavers', noun: 'reavers', home: 'Reaver cove', look: 'cove', side: 'outlaw', mood: 'hostile', color: '#3f5f78', caps: { sea: true, amphibious: true },
+  pirates: { local: { coast: ['wreckers', null, 'shore_reavers'] }, group: 'Pirates', name: 'Reavers', noun: 'reavers', home: 'Reaver cove', look: 'cove', side: 'outlaw', mood: 'hostile', color: '#3f5f78', caps: { sea: true, amphibious: true },
     foes: ['folk', 'empire', 'deep'], terrain: ['coast'], deep: 7, per: 2, mix: [['ind_pirate', .75], ['ind_archer', .25], ['ind_heavy_inf', .3, 14]], leader: ['ind_captain', 1], size: .95, guard: 1, moves: 7, roam: 8, range: 40, inland: 3, raids: 3,
     growth: .06, trickle: .02, wants: wants(1, 1, 4, 0), gem: 'W', loot: 1.4,
     habits: ['Sails', 'Raids any coast, then leaves', 'Never goes far inland'], desc: 'They cross open sea and land where nobody is watching. A guarded coast turns them away.',
@@ -209,3 +212,22 @@ export const ELEMENT_GEM = { summon_air_elem: 'A', summon_fire_elem: 'F', summon
 export const COMMON_KINDS = ['wolves', 'stags', 'hoburgs', 'empire', 'brigands', 'goblins', 'griffins', 'pirates', 'seabeasts', 'dead', 'infernals', 'celestials'];
 
 export const getIndependent = (id) => INDEPENDENTS[id] || INDEPENDENTS.brigands;
+
+const blended = new Map();
+
+/** A band's or home's own people: they behave as their kind does, under their own name and arms. */
+export function whoIs({ kind, people }) {
+  const K = getIndependent(kind), P = getPeople(people);
+  if (!P) return K;
+  const key = `${K.id}:${people}`;
+  if (!blended.has(key)) {
+    blended.set(key, Object.assign(Object.create(K), {
+      name: P.name, noun: P.noun, home: P.home, color: P.color, desc: P.desc, mix: P.mixes[0], mixes: P.mixes,
+      leader: [P.lead, K.leader?.[1] ?? 1], names: [], people: P,
+    }));
+  }
+  return blended.get(key);
+}
+
+/** Whoever holds a tile (`tile.people.id`) is either a people or a kind. */
+export const describePeople = (id) => PEOPLES[id] || INDEPENDENTS[id] || null;

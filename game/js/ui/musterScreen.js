@@ -6,8 +6,10 @@ import { getUnitDef } from '../data/units.js';
 import { BattlePlan } from './battlePlan.js';
 import { armyOrderStatus, cost, escapeHtml, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
 import { icon } from './icons.js';
-import { unitCardHtml } from './unitCard.js';
+import { cardFor, UnitCardSlot } from './unitCard.js';
 
+/** Identical troops drawn one by one before the rest of a run is given as a number. */
+const RUN_SHOWN = 12;
 const WAITING = { capacity: 'Needs room', gold: 'Needs gold', iron: 'Needs iron', army: 'Needs an army', ready: 'Still training' };
 
 export class MusterScreen {
@@ -16,9 +18,13 @@ export class MusterScreen {
     this.root = document.getElementById('muster-screen');
     this.title = document.getElementById('muster-title');
     this.els = Object.fromEntries(
-      ['roster', 'card', 'hosts', 'plan', 'views', 'strip'].map((k) => [k, document.getElementById(`muster-${k}`)])
+      ['roster', 'card', 'army', 'hosts', 'plan', 'views', 'strip'].map((k) => [k, document.getElementById(`muster-${k}`)])
     );
     this.plan = new BattlePlan(this.els.plan, (name, ...args) => this._call(name, ...args));
+    // Recruits are read on the left. Where there is room, the armies have a card of their own on the right.
+    this.card = new UnitCardSlot(this.els.card, () => hud.state, { sticky: true });
+    this.armyCard = new UnitCardSlot(this.els.army, () => hud.state, { sticky: true });
+    this.roomy = matchMedia('(min-width: 1240px)');
     this.tileId = null;
     this.planArmyId = null;
     this._clearPicks();
@@ -33,7 +39,9 @@ export class MusterScreen {
     this.tileId = tileId;
     this.planArmyId = null;
     this.focusArmyId = armyId;
-    this.inspected = unitId ? { unitId, recruiting: true } : null;
+    this.card.reset();
+    this.armyCard.reset();
+    if (unitId) this.card.hover(unitId, { recruiting: true });
     this.tab = getUnitDef(unitId)?.isCommander ? 'commanders' : 'troops';
     this._clearPicks();
     this.fresh = true;
@@ -91,9 +99,11 @@ export class MusterScreen {
 
     const inspect = (e) => {
       const el = e.target.closest?.('[data-inspect]');
-      if (el) this._inspect(el.dataset.inspect, Boolean(el.dataset.orderUnit));
+      if (el) this._cardOf(el).hover(el.dataset.inspect, cardFor(el));
+      else for (const card of [this.card, this.armyCard]) card.leave();
     };
     root.addEventListener('pointerover', inspect);
+    this.roomy.addEventListener('change', () => this.isOpen && this.rerender());
     root.addEventListener('focusin', (e) => {
       if (!this.rendering && e.target.matches(':focus-visible')) inspect(e);
     });
@@ -113,9 +123,9 @@ export class MusterScreen {
     });
   }
 
-  /** From a chip in the queue only what the chip counts is taken back; from a unit card, the newest order. */
-  _takeBack({ dataset: { orderUnit, chip, count } }, step) {
-    this._call('onTakeBackUnits', this.tileId, orderUnit, chip ? Math.min(step, Number(count)) : step, chip);
+  /** From the queue, the very order that was clicked is taken back; from a recruit's tile, the newest. */
+  _takeBack({ dataset: { orderUnit, chip, count, at } }, step) {
+    this._call('onTakeBackUnits', this.tileId, orderUnit, chip ? Math.min(step, Number(count)) : step, chip, chip ? Number(at) : null);
   }
 
   _onClick(e) {
@@ -123,6 +133,8 @@ export class MusterScreen {
       this.skipClick = false;
       return;
     }
+    const seen = e.target.closest('[data-inspect]');
+    if (seen) this._cardOf(seen).pin(seen.dataset.inspect, cardFor(seen), { toggle: false });
     const btn = e.target.closest('[data-action]');
     const lane = e.target.closest('[data-host]')?.dataset.host;
     if (!btn) {
@@ -393,11 +405,8 @@ export class MusterScreen {
     }
   }
 
-  _inspect(unitId, recruiting) {
-    if (!getUnitDef(unitId)) return;
-    if (this.inspected?.unitId === unitId && this.inspected.recruiting === recruiting) return;
-    this.inspected = { unitId, recruiting };
-    this._renderCard();
+  _cardOf(el) {
+    return this.roomy.matches && this.els.hosts.contains(el) ? this.armyCard : this.card;
   }
 
   // -------------------------------------------------------------------------
@@ -445,11 +454,11 @@ export class MusterScreen {
     this._keepPicks();
     this._paintPicks();
 
-    if (!this.inspected) {
-      const first = this.root.querySelector('[data-inspect]');
-      if (first) this.inspected = { unitId: first.dataset.inspect, recruiting: Boolean(first.dataset.orderUnit) };
+    for (const [card, places] of [[this.card, ['roster', 'strip', 'hosts']], [this.armyCard, ['hosts']]]) {
+      const first = card.shown ? null : places.map((k) => this.els[k].querySelector('[data-inspect]')).find(Boolean);
+      if (first) card.hover(first.dataset.inspect, cardFor(first));
+      else card.refresh();
     }
-    this._renderCard();
 
     this.rendering = true;
     if (this.fresh) document.getElementById('btn-close-muster').focus({ preventScroll: true });
@@ -459,11 +468,6 @@ export class MusterScreen {
     }
     this.rendering = false;
     this.fresh = false;
-  }
-
-  _renderCard() {
-    const { unitId, recruiting } = this.inspected || {};
-    this.els.card.innerHTML = unitId ? unitCardHtml(this.hud.state, unitId, { recruiting }) : '';
   }
 
   /** A selector that finds the same control again after a re-render. */
@@ -641,35 +645,33 @@ export class MusterScreen {
     `;
   }
 
-  /** Everything ordered here. Troops that will not be ready next turn are greyed out. */
+  /** Everything ordered here, one figure each, in the order it was asked for. Troops not ready next turn are greyed out. */
   _stripHtml(state, tile) {
-    const { turns: [next = []], reason } = GameState.forecastMuster(state, state.playerNationId, tile.id, 1);
-    const tally = (list) => (list || []).reduce((m, it) => ({ ...m, [it.unitId]: (m[it.unitId] || 0) + (it.count || 1) }), {});
-    const joined = GameState.getInstantMuster(state, tile.id).units;
-    const training = tally(tile.training), queue = tally(tile.recruitQueue);
-    const done = tally(next.filter((r) => r.underway)), due = tally(next.filter((r) => !r.underway));
+    const { reason } = GameState.forecastMuster(state, state.playerNationId, tile.id, 1);
+    const plan = GameState.planMuster(state, state.playerNationId).byHub.get(tile.id);
+    const soon = new Map((plan?.rows || []).map((row) => [row.index, row.trainTurns > 1 ? 0 : row.willTrainNextTurn]));
     const loop = Boolean(tile.recruitLoop);
-    const chips = { joined: [], due: [], later: [] };
-    const add = (group, ...args) => args[1] > 0 && chips[group].push(this._chipHtml(...args));
-    for (const unitId of new Set([joined, training, queue].flatMap(Object.keys))) {
-      const here = joined[unitId] || 0;
-      // Troops on a repeating list that joined at once stay on the list, so they are not shown twice.
-      const listed = (queue[unitId] || 0) - (loop ? here : 0);
-      const soon = Math.min(listed, Math.max(0, (due[unitId] || 0) - (loop ? here : 0)));
-      add('joined', unitId, here, 'here now', '', 'joined');
-      // Paid for and in training: these can no longer be taken back.
-      add('due', unitId, done[unitId] || 0, 'ready next turn');
-      add('due', unitId, soon, 'ready next turn', '', 'queue');
-      add('later', unitId, (training[unitId] || 0) - (done[unitId] || 0), 'not ready next turn', 'later');
-      add('later', unitId, listed - soon, 'not ready next turn', 'later', 'queue');
+    const training = tile.training || [];
+    const orders = GameState.listMusterOrders(state, tile.id);
+    let waiting = training.some((t) => t.turnsLeft > 1);
+    // Paid for and in training: these can no longer be taken back.
+    const figures = training.map((t) => this._runHtml(t, t.turnsLeft > 1 ? 'later' : 'due'));
+    for (const order of orders) {
+      if (order.from === 'joined') {
+        figures.push(this._runHtml(order, 'joined'));
+        continue;
+      }
+      const ready = Math.min(order.count, soon.get(order.at) || 0);
+      soon.set(order.at, (soon.get(order.at) || 0) - ready);
+      waiting ||= ready < order.count;
+      figures.push(this._runHtml({ ...order, count: ready }, 'due'), this._runHtml({ ...order, count: order.count - ready }, 'later'));
     }
     const uniqueName = state.nations[state.playerNationId].uniqueResource?.name;
-    const short = Object.keys(training).length && !tile.recruitQueue?.length ? 'ready' : reason;
-    const why = chips.later.length && (WAITING[short] || (short === 'unique' ? `Needs ${uniqueName}` : ''));
-    const queued = [...chips.joined, ...chips.due, ...chips.later];
+    const short = training.length && !tile.recruitQueue?.length ? 'ready' : reason;
+    const why = waiting && (WAITING[short] || (short === 'unique' ? `Needs ${uniqueName}` : ''));
     return `
       <span class="strip-title">Queue</span>
-      <div class="strip-units">${queued.join('') || '<span class="tile-note">Nothing queued. Click a unit below to recruit it.</span>'}
+      <div class="strip-units">${figures.join('') || '<span class="tile-note">Nothing queued. Click a unit below to recruit it.</span>'}
         ${why ? `<span class="strip-why">${escapeHtml(why)}</span>` : ''}</div>
       <div class="strip-controls">
         <button class="loop-switch" data-action="set-loop" type="button" role="switch" aria-checked="${loop}"
@@ -679,16 +681,23 @@ export class MusterScreen {
     `;
   }
 
-  /** `from` is where a click takes one back from; without it the troops are already in training. */
-  _chipHtml(unitId, count, when, cls = '', from = null) {
+  /** The figures of one order. A very long run ends in one figure that stands for the rest. */
+  _runHtml({ unitId, count, from = '', at = '' }, when) {
+    if (!(count > 0)) return '';
     const unit = getUnitDef(unitId);
     const id = escapeHtml(unitId);
     const name = escapeHtml(unit?.name || unitId);
-    return `
-      <button class="strip-unit ${cls || (from === 'joined' ? 'joined' : '')}" data-action="take-back" data-count="${count}" data-order-unit="${id}" data-inspect="${id}" type="button"
-        title="${count} ${name}, ${when}. ${from ? 'Click to take one back.' : 'Already in training.'}"
-        aria-label="${count} ${name}, ${when}, ${from ? 'take one back' : 'already in training'}"${from ? ` data-chip="${from}"` : ' aria-disabled="true"'}>
-        <img src="${unitArt(unit, this.faction)}" alt="" draggable="false" />${unitMark(unit)}<span class="num">${count}</span>
+    const said = { joined: 'here now', due: 'ready next turn', later: 'not ready next turn' }[when];
+    const art = `<img src="${unitArt(unit, this.faction)}" alt="" draggable="false" />${unitMark(unit)}`;
+    const single = count > RUN_SHOWN + 1 ? RUN_SHOWN : count;
+    const figure = (n, more = false) => `
+      <button class="strip-unit ${when}" data-action="take-back" data-count="${n}" data-order-unit="${id}" data-inspect="${id}" data-at="${at}" type="button"
+        title="${more ? `${n} more ` : ''}${name}, ${said}. ${from ? 'Click to take one back.' : 'Already in training.'}"
+        aria-label="${more ? `${n} more ` : ''}${name}, ${said}, ${from ? 'take one back' : 'already in training'}"${from ? ` data-chip="${from}"` : ' aria-disabled="true"'}>
+        ${art}${more ? `<span class="num">+${n}</span>` : ''}
       </button>`;
+    // Shift-click takes back five of the run, whichever figure of it was clicked.
+    return Array.from({ length: single }, () => figure(1).replace('data-count="1"', `data-count="${count}"`)).join('') +
+      (count > single ? figure(count - single, true) : '');
   }
 }

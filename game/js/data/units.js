@@ -1,5 +1,7 @@
-// Complete Unit Roster for Thrones of Ash (180 Units: 16 Factions, 8 Pretenders, 16 Summons, 28 Independents)
+// Unit roster for Thrones of Ash: 16 factions, pretenders, summons and independents. More independents live in freeFolk.js.
 // Authentic Dominions 6 scale stats: weapon lengths 0-5 for repel checks, shield parry/prot, paths, and traits.
+
+import { FREE_FOLK_UNITS } from './freeFolk.js';
 
 // `instantMuster` troops arrive the moment they are paid for and can march the same turn.
 export const UNITS = {
@@ -666,7 +668,7 @@ export const UNITS = {
     size: 4,
     mapMove: 3,
     ap: 16,
-    weapon: { name: 'Molten Whip & Greataxe', dmg: 17, type: 'fire', length: 4, range: 0, attacks: 2, ap: true, magic: true },
+    weapon: { name: 'Hellforged Greataxe', dmg: 17, type: 'fire', length: 4, range: 0, ap: true, magic: true },
     paths: { F: 2, B: 2 },
     traits: ['demon', 'flying', 'fear', 'sacred', 'fire_res', 'siege'],
     desc: 'Winged greater demon general capable of shattering entire regiments and commanding infernal rituals.',
@@ -1450,7 +1452,7 @@ export const UNITS = {
     size: 2,
     mapMove: 2,
     ap: 13,
-    weapon: { name: 'Mind Blast & Tentacles', dmg: 13, type: 'magic', length: 2, range: 6, ammo: 12, an: true, magic: true },
+    weapon: { name: 'Mind Blast', dmg: 13, type: 'magic', length: 2, range: 6, ammo: 12, an: true, magic: true },
     traits: ['sacred', 'fear', 'amphibious', 'cold_res'],
     desc: 'Sacred cephalopod psionists whose armor-negating psychic blasts shatter mortal minds.',
   },
@@ -2093,7 +2095,7 @@ export const UNITS = {
     size: 3,
     mapMove: 3,
     ap: 19,
-    weapon: { name: 'Jagged Spear & Fangs', dmg: 12, type: 'pierce', length: 3, range: 0, attacks: 2 },
+    weapon: { name: 'Jagged Spear', dmg: 12, type: 'pierce', length: 3, range: 0 },
     traits: ['berserk'],
     desc: 'Ferocious orc outriders mounted on giant wargs that smash flanking lines and hunt fleeing archers.',
   },
@@ -2596,7 +2598,7 @@ export const UNITS = {
     size: 5,
     mapMove: 2,
     ap: 14,
-    weapon: { name: 'Mutated Maw & Talons', dmg: 15, type: 'poison', length: 3, range: 0, attacks: 3, aoe: 1 },
+    weapon: { name: 'Mutated Talons', dmg: 15, type: 'poison', length: 3, range: 0, attacks: 2, aoe: 1 },
     traits: ['sacred', 'regen', 'fear', 'trample', 'siege', 'poison_res'],
     desc: 'Writhing mountain of stitched rat-flesh and weeping pustules that regenerates as it devours squads.',
   },
@@ -2789,7 +2791,7 @@ export const UNITS = {
     size: 3,
     mapMove: 3,
     ap: 21,
-    weapon: { name: 'Sky-Lance & Griffin Beak', dmg: 14, type: 'pierce', length: 4, range: 0, attacks: 2, ap: true },
+    weapon: { name: 'Sky-Lance', dmg: 14, type: 'pierce', length: 4, range: 0, ap: true },
     shield: { name: 'Aeriel Kite Shield', parry: 4, prot: 15 },
     traits: ['sacred', 'flying', 'fear', 'shock_res'],
     desc: 'Sacred armored knights soaring on fierce griffins to crush back-line mages and artillery.',
@@ -3015,7 +3017,7 @@ export const UNITS = {
     size: 5,
     mapMove: 2,
     ap: 10,
-    weapon: { name: 'Piston Hammer & Steam Jet', dmg: 17, type: 'fire', length: 3, range: 0, attacks: 2, aoe: 1, ap: true },
+    weapon: { name: 'Piston Hammer', dmg: 17, type: 'blunt', length: 3, range: 0, aoe: 1, ap: true },
     traits: ['mindless', 'sacred', 'trample', 'siege', 'fire_res', 'poison_res', 'cold_res'],
     desc: 'Hissing ironclad walker venting scalding steam while its hydraulic hammers flatten heavy cavalry.',
   },
@@ -3488,7 +3490,7 @@ export const UNITS = {
     size: 4,
     mapMove: 3,
     ap: 19,
-    weapon: { name: 'Solar Venom Breath & Coils', dmg: 15, type: 'fire', length: 3, range: 6, ammo: 10, aoe: 1, ap: true, magic: true },
+    weapon: { name: 'Solar Venom Breath', dmg: 15, type: 'fire', length: 3, range: 6, ammo: 10, aoe: 1, ap: true, magic: true },
     traits: ['sacred', 'flying', 'awe', 'fear', 'regen', 'fire_res', 'poison_res'],
     desc: 'Sacred winged temple-drake gliding over battlefields to scorch ranks with venomous solar fire.',
   },
@@ -3685,7 +3687,7 @@ export const UNITS = {
     size: 6,
     mapMove: 3,
     ap: 20,
-    weapon: { name: 'Cinder-Pyre Breath & Claws', dmg: 26, type: 'fire', length: 4, range: 8, ammo: 14, aoe: 2, attacks: 2, ap: true, magic: true },
+    weapon: { name: 'Cinder-Pyre Breath', dmg: 26, type: 'fire', length: 4, range: 8, ammo: 14, aoe: 2, attacks: 2, ap: true, magic: true },
     paths: { F: 3, B: 2 },
     traits: ['flying', 'fear', 'awe', 'trample', 'siege', 'fire_res'],
     desc: 'Primeval dragon-god capable of taking defended territory alone with fiery breath and colossal claws.',
@@ -4544,7 +4546,7 @@ export const UNITS = {
     size: 4,
     mapMove: 2,
     ap: 15,
-    weapon: { name: 'Claws and Bite', dmg: 10, type: 'slash', length: 1, range: 0, attacks: 2 },
+    weapon: { name: 'Claws', dmg: 10, type: 'slash', length: 1, range: 0 },
     traits: ['mountaineer'],
     desc: 'A half-ton of hunger and bad temper. Leave it be and it will mostly leave you be.',
   },
@@ -4753,7 +4755,7 @@ export const UNITS = {
     size: 4,
     mapMove: 3,
     ap: 24,
-    weapon: { name: 'Talons and Beak', dmg: 11, type: 'slash', length: 1, range: 0, attacks: 2 },
+    weapon: { name: 'Talons', dmg: 11, type: 'slash', length: 1, range: 0 },
     traits: ['flying', 'shock_res'],
     desc: 'Nobody rides these. They take deer, horses, and now and then the rider.',
   },
@@ -4834,7 +4836,7 @@ export const UNITS = {
     size: 2,
     mapMove: 2,
     ap: 10,
-    weapon: { name: 'Pilum and Gladius', dmg: 9, type: 'pierce', length: 1, range: 0 },
+    weapon: { name: 'Gladius', dmg: 9, type: 'pierce', length: 1, range: 0 },
     shield: { name: 'Tower Shield', parry: 6, prot: 17 },
     traits: [],
     desc: 'The Empire fell a century ago. Nobody has told the men in these towers.',
@@ -4973,6 +4975,8 @@ export const UNITS = {
     traits: ['mindless', 'awe', 'fire_res', 'cold_res', 'shock_res', 'poison_res'],
     desc: 'Ageless guardian archmage presiding over Ascension Spires and blasting unworthy challengers.',
   },
+
+  ...FREE_FOLK_UNITS,
 };
 
 export function getUnitDef(id) {

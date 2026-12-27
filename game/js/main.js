@@ -9,6 +9,7 @@ import { knownState } from './engine/vision.js';
 import { MapRenderer } from './render/mapRenderer.js';
 import { BattleRenderer } from './render/battleRenderer.js';
 import { preloadSprites, getPortraitDataURL } from './render/sprites.js';
+import { getArms } from './data/arms.js';
 import { getUnitDef } from './data/units.js';
 import { SetupView, SAVE_STORAGE_KEY } from './ui/setupView.js';
 import { CampaignHUD } from './ui/hud.js';
@@ -198,7 +199,7 @@ class ThronesOfAshApp {
       onInterceptArmy: (armyId, targetArmyId) => this._interceptArmy(armyId, targetArmyId),
       onUnequipArtifact: (armyId, slot) => this._unequipArtifact(armyId, slot),
       onOrderUnits: (provId, unitId, count) => this._orderUnits(provId, unitId, count),
-      onTakeBackUnits: (provId, unitId, count, from) => this._apply(GameState.takeBackUnits(this.state, provId, unitId, count, from)),
+      onTakeBackUnits: (provId, unitId, count, from, at) => this._apply(GameState.takeBackUnits(this.state, provId, unitId, count, from, at)),
       onSetRecruitLoop: (provId, on) => this._apply(GameState.setRecruitLoop(this.state, provId, on)),
       onClearRecruitQueue: (provId) => this._apply(GameState.clearRecruitQueue(this.state, provId)),
       onSetMusterDestination: (provId, target) =>
@@ -519,6 +520,7 @@ class ThronesOfAshApp {
           if (!this.hud.muster.drop()) this.hud.muster.close();
           return;
         }
+        if (this.hud.unpinCards()) return;
         if (this.selectedArmyId || this.selectedProvinceId !== null) {
           this._clearSelection();
         } else {
@@ -1054,7 +1056,7 @@ class ThronesOfAshApp {
     sound.playIronClank();
     this._refreshUI();
     const labels = {
-      sneak: 'Sneak stance enabled (−1 MP stealth march)',
+      sneak: 'Sneaking: the host marches unseen',
       hide: 'Host Hidden — concealed from enemy intercept (+2 Att ambush)',
       siege: 'Maintaining Siege (+35% breach power)',
       storm: 'Storm Castle ordered for End Turn',
@@ -1657,6 +1659,21 @@ class ThronesOfAshApp {
         </div>
         ${ammoReloadHtml ? `<div class="buc-tag-row">${ammoReloadHtml}</div>` : ''}
       `;
+    }
+    const plainRow = (name, figs) => `
+        <div class="buc-gear-row">
+          <span class="buc-gear-name">${escapeHtml(name)}</span>
+          <span class="buc-gear-val num dim">${escapeHtml(figs)}</span>
+        </div>`;
+    for (const o of meta?.otherWeapons || []) {
+      gearHtml += plainRow(o.name, `${Math.round(o.dmg)} · ${o.type || 'slash'}${(o.attacks || 1) > 1 ? ` · ${o.attacks}×` : ''}`);
+    }
+    // Gear and blessings can raise what the unit normally wears, so the figures come from the battle.
+    const worn = def ? getArms(def) : {};
+    for (const [where, piece, prot] of [
+      ['Head', worn.head, meta?.armour?.head], ['Body', worn.body, meta?.armour?.body], ['Hide', worn.natural, meta?.armour?.natural],
+    ]) {
+      if (prot) gearHtml += plainRow(piece?.name || { Head: 'Helmet', Body: 'Armour', Hide: 'Tough skin' }[where], `${where} ${Math.round(prot)}`);
     }
     if (meta?.shield) {
       gearHtml += `

@@ -6,13 +6,12 @@
 import * as GameState from '../engine/gameState.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { MAGIC_PATHS, PATH_LIST, RESEARCH_SCHOOLS, RESEARCH_TIER_COSTS, MAX_RESEARCH_TIER } from '../data/constants.js';
-import { getUnitDef } from '../data/units.js';
 import { CommandPanel } from './commandPanel.js';
 import { escapeHtml } from './format.js';
 import { icon, pathIcon, seasonIcon, factionCrest, realmName } from './icons.js';
 import { MusterScreen } from './musterScreen.js';
 import { TilePanel } from './tilePanel.js';
-import { unitCardHtml } from './unitCard.js';
+import { UnitCardSlot } from './unitCard.js';
 
 function formatDelta(n) {
   const v = Math.round(n || 0);
@@ -59,7 +58,10 @@ export class CampaignHUD {
     this.elResearchLabel = document.getElementById('research-label');
     this.elResearchBarFill = document.getElementById('research-bar-fill');
 
-    this.elUnitCard = document.getElementById('unit-flyout');
+    // Two cards can be up at once: a commander's own troops on the left, whoever is on the tile on the right.
+    this.armyCard = new UnitCardSlot(document.getElementById('unit-flyout-left'), () => this.state);
+    this.tileCard = new UnitCardSlot(document.getElementById('unit-flyout'), () => this.state);
+    this._keepArmyCardClear();
     this.elBtnCloseInspector = document.getElementById('btn-close-inspector');
 
     this.elChronicleStrip = document.getElementById('btn-chronicle-strip');
@@ -67,6 +69,22 @@ export class CampaignHUD {
     this.elBattleHistoryCount = document.getElementById('battle-history-count');
     this.elBtnEndTurn = document.getElementById('btn-end-turn');
     this.elIdleArmyCount = document.getElementById('idle-army-count');
+  }
+
+  /** The left card ends above the commanders in the corner. On a low window it stands beside them instead. */
+  _keepArmyCardClear() {
+    const card = this.armyCard.el, dock = document.getElementById('host-dock');
+    const place = () => {
+      const from = dock.getBoundingClientRect(), stage = dock.offsetParent?.getBoundingClientRect();
+      if (!stage) return;
+      const room = from.height ? from.top - stage.top - 28 : stage.height - 32;
+      const beside = room < 300;
+      card.style.left = beside ? `${from.right - stage.left + 12}px` : '';
+      card.style.maxHeight = beside ? '' : `${room}px`;
+    };
+    const watch = new ResizeObserver(place);
+    watch.observe(dock);
+    watch.observe(document.getElementById('screen-campaign'));
   }
 
   _bindEvents() {
@@ -546,19 +564,11 @@ export class CampaignHUD {
       GameState.isCommanded(a) && !GameState.isGarrisonArmy(a) && (needy.has(a.id) || a.stance === 'hold'));
   }
 
-  showUnitCard(unitId, { recruiting = false } = {}) {
-    if (!getUnitDef(unitId)) return;
-    const key = `${unitId}|${recruiting}`;
-    if (this.shownUnit !== key) {
-      this.shownUnit = key;
-      this.elUnitCard.innerHTML = unitCardHtml(this.state, unitId, { recruiting });
-    }
-    this.elUnitCard.classList.remove('hidden');
-  }
-
-  hideUnitCard() {
-    this.shownUnit = null;
-    this.elUnitCard.classList.add('hidden');
+  /** Closes pinned unit cards. True if there was one. */
+  unpinCards() {
+    const cards = [this.armyCard, this.tileCard].filter((card) => card.pinned);
+    for (const card of cards) card.clear();
+    return cards.length > 0;
   }
 
   _renderBottomStrip() {

@@ -3,7 +3,7 @@
 // Homes, populations and world events live in wilds.js. gameState.js resolves the
 // battles and hands in the helpers (`H`) that touch nations.
 import { getUnitDef } from '../data/units.js';
-import { getIndependent } from '../data/independents.js';
+import { getIndependent, whoIs } from '../data/independents.js';
 import { floodGrid, tileMoveCost } from './grid.js';
 import { getSeasonForTurn, getUnitPower } from './gameState.js';
 import { inSight, tileSight, VISIBLE } from './vision.js';
@@ -211,19 +211,20 @@ export function cull(state, home, part) {
   if (home.pop > .04 || state.warbands.some(b => b.alive && b.lairId === home.id)) return false;
   ruinHome(state, home);
   home.left = true;
-  state.map.provinces[home.id].garrison = [];
+  Object.assign(state.map.provinces[home.id], { garrison: [], people: null });
   state.wilds.stats.extinct = (state.wilds.stats.extinct || 0) + 1;
   return true;
 }
 
 /** The band moves in: it becomes the garrison, and the place sends out bands of its own. */
 export function settleSite(W, band, tile) {
-  const { state } = W, K = getIndependent(band.kind);
+  const { state } = W, K = whoIs(band);
   const line = [...(band.commanderUnitId ? [{ unitId: band.commanderUnitId, count: 1 }] : []), ...band.squads];
   tile.garrison = isWater(tile) ? [] : line.filter(s => s.count > 0).map(s => ({ unitId: s.unitId, count: s.count }));
+  tile.people = isWater(tile) ? null : { id: band.people || band.kind, name: band.name };
   state.wilds.lairs = state.wilds.lairs.filter(l => l.id !== tile.id);
   const home = {
-    id: tile.id, kind: band.kind, name: tile.poi ? tile.name : K.home, look: K.look, since: state.turn, cleared: false,
+    id: tile.id, kind: band.kind, ...(band.people && { people: band.people }), name: tile.poi ? tile.name : K.home, look: K.look, since: state.turn, cleared: false,
     pop: Math.max(.35, band.carry || 0), base: isWater(tile) ? 0 : getBandPower(band),
     next: state.turn + levelOf(state).gap[1] + 2, taken: Boolean(tile.poi),
   };

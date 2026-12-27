@@ -308,7 +308,8 @@
           </div>
           <div id="inspector-body" class="inspector-body"></div>
         </aside>
-        <aside id="unit-flyout" class="unit-flyout hidden" aria-label="Unit details" aria-live="polite"></aside>
+        <aside id="unit-flyout-left" class="unit-flyout is-left hidden" aria-label="Your unit"></aside>
+        <aside id="unit-flyout" class="unit-flyout hidden" aria-label="Unit on this tile"></aside>
 
         <!-- Bottom-Right: Antique-Gold Authority End Turn CTA -->
         <button id="btn-end-turn" class="btn btn-gold btn-end-turn" type="button" title="Resolve Simultaneous Turn [Space]">
@@ -328,7 +329,7 @@
           <div id="muster-strip" class="muster-strip" role="group" aria-label="Recruitment queue"></div>
           <div class="muster-left">
             <div id="muster-roster" class="muster-roster muster-scroll"></div>
-            <div id="muster-card" class="muster-card muster-scroll"></div>
+            <aside id="muster-card" class="muster-card muster-scroll" aria-label="Unit details"></aside>
           </div>
           <div class="muster-main">
             <div id="muster-views" class="muster-views"></div>
@@ -338,6 +339,7 @@
               <aside class="plan-side"></aside>
             </div>
           </div>
+          <aside id="muster-army" class="muster-card muster-army muster-scroll" aria-label="Unit in your armies"></aside>
         </section>
       </main>
     </section>

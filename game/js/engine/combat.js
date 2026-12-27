@@ -8,6 +8,7 @@ import { SeededRNG } from '../rng.js';
 import { MAGIC_PATHS, TERRAIN_TYPES } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
+import { armourLayers, getArms } from '../data/arms.js';
 import { SPELLS, SPELLS_BY_ID, ARTIFACTS_BY_ID, normalizeEquipmentItems } from '../data/spells.js';
 import { defaultShape, getBattleGroups, shapeRanks } from './battleGroups.js';
 
@@ -414,33 +415,8 @@ function createCombatant(opts) {
   const paths = { ...(unitDef.paths || {}) };
 
   // Dominions 6 Natural vs Worn Body/Head Protection Split
-  const rawProt = unitDef.prot ?? 8;
-  const isNaturalArmored = Boolean(unitDef.isPretender || unitDef.role === 'monster' || unitDef.role === 'flyer');
-  let naturalProt = unitDef.naturalProt;
-  let bodyProt = unitDef.bodyProt;
-  let headProt = unitDef.headProt;
-  if (naturalProt === undefined && bodyProt === undefined) {
-    if (isNaturalArmored) {
-      naturalProt = rawProt;
-      bodyProt = 0;
-      headProt = 0;
-    } else if (traits.has('demon') || traits.has('undead')) {
-      naturalProt = Math.min(8, Math.floor(rawProt * 0.45));
-      // Solve n + a - n*a/40 ≈ rawProt so worn + natural matches unitDef.prot
-      bodyProt = naturalProt < 40
-        ? Math.max(0, Math.round(((rawProt - naturalProt) * 40) / (40 - naturalProt)))
-        : 0;
-      headProt = Math.max(0, bodyProt >= 14 ? bodyProt - 2 : bodyProt >= 8 ? bodyProt - 3 : Math.floor(bodyProt * 0.5));
-    } else {
-      naturalProt = 0;
-      bodyProt = rawProt;
-      headProt = Math.max(0, bodyProt >= 14 ? bodyProt - 2 : bodyProt >= 8 ? bodyProt - 3 : Math.floor(bodyProt * 0.5));
-    }
-  } else {
-    naturalProt = naturalProt ?? 0;
-    bodyProt = bodyProt ?? Math.max(0, rawProt - naturalProt);
-    headProt = headProt ?? Math.max(0, bodyProt >= 14 ? bodyProt - 2 : Math.floor(bodyProt * 0.7));
-  }
+  const { natural: naturalProt, body: bodyProt, head: headProt } = armourLayers(unitDef);
+  const { sidearm, extras } = getArms(unitDef);
   const baseProt = combineNaturalAndArmorProt(naturalProt, bodyProt);
 
   const u = {
@@ -493,6 +469,8 @@ function createCombatant(opts) {
     ammo: weapon.ammo,
     reloadCd: 0,
     weapon,
+    sidearm: sidearm && { ...sidearm },
+    extraArms: extras.map((w) => ({ ...w })),
     offhandWeapon: null,
     shield,
     paths,
@@ -585,7 +563,7 @@ function createCombatant(opts) {
     u.activeBuffs.add('bless');
     if (blessSet.has('solar_weapons')) {
       u.solarWeapons = true;
-      u.weapon.magic = true;
+      for (const w of [u.weapon, u.sidearm, ...u.extraArms]) if (w) w.magic = true;
     }
     if (blessSet.has('fortitude')) {
       u.prot += 4;
@@ -856,6 +834,8 @@ function createCombatant(opts) {
         u.offhandWeapon = built;
       } else {
         u.weapon = built;
+        if (!(built.range > 0)) u.sidearm = null;
+        u.extraArms = u.extraArms.filter((w) => w.natural);
         u.ammo = built.ammo;
       }
     };
@@ -945,7 +925,7 @@ function createCombatant(opts) {
     const strAdd = Math.min(3, Math.floor(headCount * 0.8));
     u.att += attAdd;
     u.baseStats.att += attAdd;
-    u.weapon.attacks = Math.min(3, (u.weapon.attacks || 1) + (headCount >= 3 ? 1 : 0));
+    for (const w of [u.weapon, u.sidearm]) if (w) w.attacks = Math.min(3, (w.attacks || 1) + (headCount >= 3 ? 1 : 0));
     u.str += strAdd;
     u.baseStats.str += strAdd;
   }
@@ -3231,8 +3211,9 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
   }
 
   // 2. Authentic Dominions 6 Weapon-Length Repel Check!
+  const guard = def.sidearm || def.weapon;
   if (
-    def.weapon.length > w.length &&
+    guard.length > w.length &&
     !def.unconscious &&
     !def.routing &&
     def.repelUsesThisRound < 2
@@ -3244,7 +3225,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
     const repelDef = atk.def + drnRD.total - Math.floor(atk.fatigue / 10);
 
     if (repelAtt > repelDef) {
-      const lengthGap = def.weapon.length - w.length;
+      const lengthGap = guard.length - w.length;
       const margin = repelAtt - repelDef;
       const phalanxBonus = def.formation === 'phalanx' ? 2 : 0;
       const drnM1 = rng.drn(true);
@@ -3266,8 +3247,8 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
           round,
           category: 'melee',
           unitIds: [def.id, atk.id],
-          text: `${def.name} repels ${atk.name} with ${def.weapon.name}!`,
-          detail: `Len ${def.weapon.length} vs ${w.length}, Repel ${repelAtt} vs ${repelDef}`,
+          text: `${def.name} repels ${atk.name} with ${guard.name}!`,
+          detail: `Len ${guard.length} vs ${w.length}, Repel ${repelAtt} vs ${repelDef}`,
         };
         logs.recordUnit?.(repelEntry.unitIds, repelEntry);
         if (meleeLogCounterRef.count < 7) {
@@ -3281,7 +3262,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
         def.damageDealt += 1;
         effects.push({ type: 'hit', x1: atk.x, y1: atk.y, x2: atk.x, y2: atk.y, color: '#e6c57a', text: '-1' });
         if (atk.hp <= 0) {
-          slay(field, atk, effects, def.weapon.type || 'pierce');
+          slay(field, atk, effects, guard.type || 'pierce');
           def.kills++;
           return;
         }
@@ -3289,8 +3270,10 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
     }
   }
 
-  // Pay attack fatigue immediately (can trigger KO at >= 100!)
-  applyFatigue(atk, Math.max(1, Math.round(atk.enc * (atk.halfFatigue ? 0.5 : 1))), effects);
+  // Pay attack fatigue immediately (can trigger KO at >= 100!). Extra weapons are part of the same attack.
+  if (!atk.extraArms.includes(w)) {
+    applyFatigue(atk, Math.max(1, Math.round(atk.enc * (atk.halfFatigue ? 0.5 : 1))), effects);
+  }
 
   // 3. Ethereal / Glamour / Fog Warriors Evasion Check
   if (!w.magic && !atk.solarWeapons) {
@@ -3661,6 +3644,9 @@ function buildUnitCardMeta(u) {
       attacks: u.weapon?.attacks ?? 1,
       maxAmmo: u.weapon?.ammo ?? 0,
     },
+    otherWeapons: [u.sidearm, ...u.extraArms, u.offhandWeapon].filter(Boolean)
+      .map(({ name, dmg, type, attacks }) => ({ name, dmg, type, attacks: attacks || 1 })),
+    armour: { natural: u.naturalProt, body: u.bodyProt, head: u.headProt },
     shield: u.shield
       ? { name: u.shield.name || 'Shield', prot: u.shield.prot ?? 12, parry: u.shield.parry ?? 3 }
       : null,
@@ -4517,14 +4503,21 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       let target = field.adjacentEnemy(atk, true);
       if (!target) continue;
 
-      const numAttacks = Math.max(1, atk.weapon.attacks || 1);
+      const held = atk.sidearm || atk.weapon;
+      const numAttacks = Math.max(1, held.attacks || 1);
       for (let swing = 0; swing < numAttacks; swing++) {
         if (!atk.alive || atk.unconscious || atk.routing || !target.alive) break;
-        resolveMeleeStrike(atk, target, field, round, rng, effects, logs, meleeLogRef);
+        resolveMeleeStrike(atk, target, field, round, rng, effects, logs, meleeLogRef, held);
         if (!target.alive && swing + 1 < numAttacks) {
           target = field.adjacentEnemy(atk, true);
           if (!target) break;
         }
+      }
+      for (const w of atk.extraArms) {
+        if (!atk.alive || atk.unconscious || atk.routing) break;
+        if (!target?.alive) target = field.adjacentEnemy(atk, true);
+        if (!target) break;
+        resolveMeleeStrike(atk, target, field, round, rng, effects, logs, meleeLogRef, w);
       }
       // Dominions 6 Dual-Wield Off-Hand Strike (-2 Attack penalty)
       if (atk.offhandWeapon && atk.alive && !atk.unconscious && !atk.routing) {

@@ -7,7 +7,8 @@
 // the few helpers (`H`) that touch nations.
 import { SeededRNG } from '../rng.js';
 import { getUnitDef } from '../data/units.js';
-import { COMMON_KINDS, ELEMENT_GEM, getIndependent, INDEPENDENTS, RIFT_ELEMENTS } from '../data/independents.js';
+import { COMMON_KINDS, ELEMENT_GEM, getIndependent, INDEPENDENTS, RIFT_ELEMENTS, whoIs } from '../data/independents.js';
+import { nameGroup } from '../data/peoples.js';
 import { getPassableNeighbors } from './grid.js';
 import { getUnitPower } from './gameState.js';
 import { countLabel, knownState, inSight, tileSight, holdVision, UNSEEN, VISIBLE } from './vision.js';
@@ -28,16 +29,38 @@ const LOCAL = Object.values(INDEPENDENTS).filter(K => K.mood !== 'hostile').map(
 // ---------------------------------------------------------------------------
 
 /** Troops of one people worth about `power`. */
-function lineUp(K, turn, power, element = null) {
-  const mix = element ? [[element, 1]] : K.mix.filter(([, , from]) => (from || 0) <= turn);
+function lineUp(K, turn, power, element = null, cut = 0) {
+  const mix = element ? [[element, 1]] : (K.mixes ? K.mixes[cut % K.mixes.length] : K.mix).filter(([, , from]) => (from || 0) <= turn);
   const whole = mix.reduce((n, [, share]) => n + share, 0);
   const line = mix.map(([unitId, share]) => ({ unitId, count: Math.round(power * share / whole / getUnitPower(unitId)) })).filter(s => s.count > 0);
   return line.length ? line : [{ unitId: mix[0][0], count: 1 }];
 }
 
+/** Which of a kind's peoples settles here: the one with fewest homes so far. */
+function localPeople(state, kind, tile) {
+  const peoples = getIndependent(kind).local?.[tile.terrain];
+  if (!peoples) return null;
+  const homes = people => state.wilds.lairs.filter(l => l.kind === kind && (l.people || null) === people).length;
+  return [...peoples].sort((a, b) => homes(a) - homes(b))[0];
+}
+
+/** A name no other band or garrison goes by. */
+function freshName(state, K, rng, tile) {
+  const used = new Set(state.warbands.map(b => b.name));
+  for (const p of state.map.provinces) if (p.people && !p.ownerId) used.add(p.people.name);
+  if (K.people) return nameGroup(K.people, rng, used, tile.poi ? tile.name : (tile.zoneName || '').split(' ')[0]);
+  const free = K.names.filter(n => !used.has(n));
+  return rng.pick(free.length ? free : K.names);
+}
+
+const namePlace = (state, home, tile) => {
+  const rng = new SeededRNG((state.seed ^ Math.imul(tile.id + 1, 7919) ^ state.turn) >>> 0);
+  tile.people = { id: home.people || home.kind, name: freshName(state, whoIs(home), rng, tile) };
+};
+
 function makeHome(state, tile, kind, extra = {}) {
-  const K = getIndependent(kind);
-  const home = { id: tile.id, kind, name: tile.poi ? tile.name : K.home, look: K.look, pop: .6, next: 0, since: state.turn, base: 0, cleared: false, ...extra };
+  const people = localPeople(state, kind, tile), K = whoIs({ kind, people });
+  const home = { id: tile.id, kind, ...(people && { people }), name: tile.poi ? tile.name : K.home, look: K.look, pop: .6, next: 0, since: state.turn, base: 0, cleared: false, ...extra };
   if (kind === 'elementals') home.element = RIFT_ELEMENTS[tile.poi] || RIFT_ELEMENTS[tile.terrain] || 'summon_earth_elem';
   state.wilds.lairs = state.wilds.lairs.filter(l => l.id !== tile.id);
   state.wilds.lairs.push(home);
@@ -46,9 +69,10 @@ function makeHome(state, tile, kind, extra = {}) {
 
 /** Those who stay behind to hold the place. Nothing garrisons open water. */
 function guardHome(state, home, power) {
-  const tile = state.map.provinces[home.id], K = getIndependent(home.kind);
+  const tile = state.map.provinces[home.id], K = whoIs(home);
   if (isWater(tile)) { tile.garrison = []; return; }
-  tile.garrison = lineUp(K, state.turn, power, home.element);
+  tile.garrison = lineUp(K, state.turn, power, home.element, home.id);
+  namePlace(state, home, tile);
   if (K.leader && (K.solitary || (K.leader[1] <= state.turn && power >= 420))) tile.garrison.unshift({ unitId: K.leader[0], count: 1 });
   home.base = guardsPower(tile);
 }
@@ -189,17 +213,16 @@ export function restoreWilds(state) {
 // ---------------------------------------------------------------------------
 
 function raiseBand(state, home, rng, tileId, { size = 1, name = null } = {}) {
-  const L = levelOf(state), K = getIndependent(home.kind), { turn } = state;
+  const L = levelOf(state), K = whoIs(home), { turn } = state, seq = state.wilds.nextBandSeq++;
   const near = Math.min(1, .7 + nearestCapital(state.map.provinces[home.id], capitalTiles(state)) / 40);
   const seasoned = 1 + L.growth * turn * (K.mood === 'hostile' ? 1 : .5);
   let power = 620 * seasoned * L.size * K.size * near * (.85 + rng.next() * .3) * (.7 + .6 * (home.pop ?? .6)) * size;
   const commanderUnitId = K.leader && turn >= K.leader[1] ? K.leader[0] : null;
   if (commanderUnitId) power = Math.max(power * .25, power - getUnitPower(commanderUnitId));
   power = Math.max(power, 40);
-  const inUse = new Set(state.warbands.map(b => b.name)), names = K.names.filter(n => !inUse.has(n));
   const band = {
-    id: `band_${state.wilds.nextBandSeq++}`, kind: K.id, name: name || rng.pick(names.length ? names : K.names), provinceId: tileId, lairId: home.id,
-    commanderUnitId, commanderHp: commanderUnitId ? getUnitDef(commanderUnitId)?.hp || 25 : 0, squads: lineUp(K, turn, power, home.element),
+    id: `band_${seq}`, kind: K.id, ...(home.people && { people: home.people }), name: name || freshName(state, K, rng, state.map.provinces[home.id]), provinceId: tileId, lairId: home.id,
+    commanderUnitId, commanderHp: commanderUnitId ? getUnitDef(commanderUnitId)?.hp || 25 : 0, squads: lineUp(K, turn, power, home.element, seq),
     alive: true, born: turn, raids: K.raids, order: { type: 'muster', targetId: null }, sighted: false,
   };
   if (K.dragon) band.dragon = true;
@@ -285,7 +308,8 @@ function regrow(state, home, tile) {
   if (isWater(tile) || !home.base || state.turn > 45) return;
   const target = home.base * (.6 + .6 * home.pop);
   if (!tile.garrison?.length) {
-    tile.garrison = lineUp(getIndependent(home.kind), state.turn, home.base * .25, home.element);
+    tile.garrison = lineUp(whoIs(home), state.turn, home.base * .25, home.element, home.id);
+    namePlace(state, home, tile);
   } else if (L.guards && guardsPower(tile) < target) {
     for (const g of tile.garrison) if (!getUnitDef(g.unitId)?.isCommander) g.count += Math.ceil(g.count * .05);
   }
@@ -300,6 +324,7 @@ function abandon(W, home, rng, reach, min) {
   ruinHome(state, home);
   home.left = true;
   tile.garrison = [];
+  tile.people = null;
   return band;
 }
 
@@ -321,15 +346,17 @@ function liveOn(W, rng) {
       continue;
     }
     if (K.trickle < .02 && home.pop < TOO_FEW && cull(state, home, .06)) {
-      tellPlayer(W, tile, `${home.name} stands empty. The last ${K.noun} there are gone.`);
+      tellPlayer(W, tile, `${home.name} stands empty. The last ${whoIs(home).noun} there are gone.`);
       continue;
     }
     regrow(state, home, tile);
 
     if (K.id === 'cultists' && (home.captives || 0) >= 2 && state.turn >= 18) {
       const gate = getIndependent('infernals');
+      delete home.people;
       Object.assign(home, { kind: 'infernals', look: gate.look, captives: 0, pop: .7, since: state.turn, next: state.turn + 2 });
       tile.garrison = [...tile.garrison, ...lineUp(gate, state.turn, 420 * L.dens)];
+      namePlace(state, home, tile);
       home.base = guardsPower(tile);
       announce(W, 'magic', 'The blood cult had captives enough. Somewhere a hell gate stands open.', tile);
     } else if (K.drifts && state.turn - home.since >= K.drifts && tile.garrison.length) {
@@ -340,7 +367,7 @@ function liveOn(W, rng) {
       const weak = state.wilds.lairs.find(l => isActive(state, l) && !provinces[l.id].poi && chebyshev(provinces[l.id], tile) <= 5 &&
         ['wolves', 'bears', 'goblins', 'brigands', 'boars', 'harpies'].includes(l.kind));
       const band = weak && abandon(W, weak, rng, 14, 3);
-      if (band) tellPlayer(W, provinces[weak.id], `${getIndependent(home.kind).name} drove ${band.name} out of their home.`);
+      if (band) tellPlayer(W, provinces[weak.id], `${whoIs(home).name} drove ${band.name} out of their home.`);
     } else if (K.id === 'fae') {
       feelTheAxe(W, home, tile);
     }
@@ -567,7 +594,7 @@ export function reportSightings(state, addEvent) {
     const tile = provinces[band.provinceId];
     if (!close.some(p => chebyshev(p, tile) <= 6)) continue;
     real.sighted = true;
-    addEvent('conquest', `${band.name} sighted near ${tile.name}: ${countLabel(band.count, band.estimated)} ${getIndependent(band.kind).noun}.`,
+    addEvent('conquest', `${band.name} sighted near ${tile.name}: ${countLabel(band.count, band.estimated)} ${whoIs(band).noun}.`,
       { nationId: me, provinceId: tile.id });
   }
 }
@@ -631,10 +658,10 @@ function describeOrder(state, band) {
 export function getVisibleWarbands(state) {
   const known = knownState(state);
   return (known.warbands || []).filter(b => b.alive).map(b => {
-    const { targetId } = b.order || {}, K = getIndependent(b.kind);
+    const { targetId } = b.order || {}, K = whoIs(b);
     const home = known.wilds?.lairs?.find(l => l.id === b.lairId && tileSight(state, l.id) !== UNSEEN);
     return {
-      id: b.id, name: b.name, kind: b.kind, noun: K.noun, provinceId: b.provinceId, count: heads(b), estimated: Boolean(b.estimated),
+      id: b.id, name: b.name, kind: b.kind, noun: K.noun, people: K.name, desc: K.desc, color: K.color, provinceId: b.provinceId, count: heads(b), estimated: Boolean(b.estimated),
       units: [...(b.commanderUnitId ? [{ unitId: b.commanderUnitId, count: 1 }] : []), ...b.squads.map(s => ({ unitId: s.unitId, count: s.count }))],
       power: getBandPower(b), dragon: Boolean(b.dragon), home: home?.name || null, intent: describeOrder(known, b), threat: isThreatToPlayer(state, b),
       targetTileId: targetId != null && tileSight(known, targetId) !== UNSEEN ? targetId : null,
@@ -650,7 +677,7 @@ const numbers = pop => pop >= .9 ? 'Overcrowded' : pop >= .6 ? 'Thriving' : pop 
 
 export function getTileThreats(state, tileId) {
   const sight = tileSight(state, tileId), known = knownState(state), tile = known.map.provinces[tileId];
-  const record = sight !== UNSEEN && known.wilds?.lairs?.find(l => l.id === tileId), K = record && getIndependent(record.kind);
+  const record = sight !== UNSEEN && known.wilds?.lairs?.find(l => l.id === tileId), K = record && whoIs(record);
   const active = Boolean(record) && !record.cleared && !tile.ownerId, inSight = active && sight === VISIBLE;
   return {
     lair: record ? {

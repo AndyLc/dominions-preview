@@ -27,6 +27,7 @@ import {
   isOffhandLockedByTwoHand,
 } from '../data/spells.js';
 import { getUnitDef } from '../data/units.js';
+import { PEOPLES } from '../data/peoples.js';
 import { INDEPENDENTS, MOOD_LABEL } from '../data/independents.js';
 import { unitArt } from './format.js';
 import { icon, pathIcon } from './icons.js';
@@ -1076,7 +1077,7 @@ export class ModalManager {
         <div class="ledger-card">
           <div class="ledger-card-title">6. Independents</div>
           <div class="ledger-card-desc">
-            Every den, camp, crypt and cove on the map has a population. It grows, sends out bands, and settles new ground when it is crowded. March onto the home to end it for good; each one pays gold and gems. Raiders pillage open land and capture villages and mines left unguarded, so garrison your borders. Not everyone wants a fight: hoburgs, stags and the fae leave you alone until you strike first or crowd their woods. They all fight each other too, and what you clear out may have been keeping something worse away.
+            Every den, camp, crypt and cove on the map has a population. It grows, sends out bands, and settles new ground when it is crowded. March onto the home to end it for good; each one pays gold and gems. Raiders pillage open land and capture villages and mines left unguarded, so garrison your borders. Each people keeps to its own country and every group goes by a name of its own, so the Amazons of a deep wood and the hill clans above it field quite different troops. Not everyone wants a fight: hoburgs, stags and the fae leave you alone until you strike first or crowd their woods. They all fight each other too, and what you clear out may have been keeping something worse away.
           </div>
         </div>
         <details class="ledger-card bestiary">
@@ -1085,6 +1086,14 @@ export class ModalManager {
             <div>
               <img src="${unitArt(getUnitDef((k.leader && k.solitary ? k.leader : k.mix[0])[0]))}" alt="" loading="lazy" />
               <span><strong>${escapeHtml(k.name)}</strong> · ${MOOD_LABEL[k.mood]}<br />${escapeHtml(k.desc)}</span>
+            </div>`).join('')}</div>
+        </details>
+        <details class="ledger-card bestiary">
+          <summary class="ledger-card-title">Peoples of the free lands</summary>
+          <div class="bestiary-list">${Object.values(PEOPLES).map((k) => `
+            <div>
+              <img src="${unitArt(getUnitDef(k.mixes[0][0][0]), k.color)}" alt="" loading="lazy" />
+              <span><strong>${escapeHtml(k.name)}</strong><br />${escapeHtml(k.desc)}</span>
             </div>`).join('')}</div>
         </details>
       </div>

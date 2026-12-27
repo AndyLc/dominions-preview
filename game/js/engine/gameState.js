@@ -18,6 +18,7 @@ import {
 } from '../data/constants.js';
 import { FACTIONS, FACTIONS_BY_ID, PRETENDER_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
+import { strikeValue } from '../data/arms.js';
 import {
   SPELLS,
   SPELLS_BY_ID,
@@ -57,7 +58,7 @@ import {
   restoreWilds,
   setupWilds,
 } from './wilds.js';
-import { getIndependent } from '../data/independents.js';
+import { describePeople, getIndependent, whoIs } from '../data/independents.js';
 import {
   autoloadCommanderGems,
   awardFallenGems,
@@ -259,14 +260,14 @@ export function getCommanderProfile(army) {
 }
 
 const TERRAIN_FIELD_LEVIES = {
-  plains: ['ind_militia', 'ind_spearman', 'ind_bandit'],
-  forest: ['ind_archer', 'ind_wolf', 'ind_militia'],
-  highlands: ['ind_barbarian', 'ind_archer', 'ind_militia'],
-  swamp: ['ind_lizardman', 'ind_shaman', 'ind_militia'],
-  tundra: ['ind_wolf', 'ind_barbarian', 'ind_spearman'],
-  wastes: ['ind_bandit', 'ind_archer', 'ind_militia'],
-  desert: ['ind_bandit', 'ind_archer', 'ind_spearman'],
-  coast: ['ind_spearman', 'ind_lizardman', 'ind_archer'],
+  plains: ['ind_militia', 'ind_spearman', 'ind_highwayman'],
+  forest: ['ind_archer', 'ind_wolf', 'ind_outlaw'],
+  highlands: ['ind_clansman', 'ind_archer', 'ind_militia'],
+  swamp: ['ind_lizard', 'ind_shaman', 'ind_bog_dweller'],
+  tundra: ['ind_wolf', 'ind_barbarian', 'ind_fell_hunter'],
+  wastes: ['ind_scavenger', 'ind_archer', 'ind_militia'],
+  desert: ['ind_dune_blade', 'ind_archer', 'ind_spearman'],
+  coast: ['ind_spearman', 'ind_harpooner', 'ind_archer'],
 };
 
 const POI_EXTRA_RECRUITS = {
@@ -284,7 +285,7 @@ const POI_EXTRA_RECRUITS = {
   temple_shrine: ['ind_shaman', 'ind_heavy_inf'],
   ancient_ruins: ['ind_bandit', 'ind_shaman'],
   blood_altar: ['ind_barbarian', 'ind_shaman'],
-  corrupted_grove: ['ind_wolf', 'ind_lizardman', 'ind_shaman'],
+  corrupted_grove: ['ind_wolf', 'ind_lizard', 'ind_shaman'],
 };
 
 /** `nextTurn` counts who will stand here once this turn's marches are done, since that is when queued troops are raised. */
@@ -699,7 +700,39 @@ function placeRecruits(state, prov, nationId, unitId, count) {
 export function getInstantMuster(state, provinceId) {
   const prov = resolveStructureAnchor(state, provinceId);
   const log = prov?.instantMuster;
-  return log && log.turn === state.turn ? log : { turn: state.turn, weight: 0, units: {} };
+  return log && log.turn === state.turn ? log : { turn: state.turn, weight: 0, units: {}, order: [] };
+}
+
+/** Orders are numbered as they are given, so troops that join at once keep their place among those that wait. */
+const nextOrderSeq = (prov) => (prov.orderSeq = (prov.orderSeq || 0) + 1);
+
+/**
+ * Everything ordered on a tile, in the order it was asked for.
+ * `at` is the place in the queue, or in this turn's log for troops that have already joined.
+ */
+export function listMusterOrders(state, provinceId) {
+  const prov = resolveStructureAnchor(state, provinceId);
+  if (!prov) return [];
+  const log = getInstantMuster(state, prov.id);
+  const queue = (prov.recruitQueue || []).map((item, at) => ({ unitId: item.unitId, count: item.count || 1, seq: item.seq || 0, from: 'queue', at }));
+  // Saves from before orders were numbered only know how many of each unit joined.
+  const joined = (log.order || Object.entries(log.units).map(([unitId, count]) => ({ unitId, count, seq: 0 })))
+    .map((entry, at) => ({ ...entry, from: 'joined', at }));
+  if (prov.recruitLoop) {
+    // A repeating list holds the troops that joined as well, so they are marked where they stand.
+    const left = { ...log.units };
+    return queue.flatMap((entry) => {
+      const here = Math.min(entry.count, left[entry.unitId] || 0);
+      if (here) left[entry.unitId] -= here;
+      return [{ ...entry, count: here, from: 'joined' }, { ...entry, count: entry.count - here }].filter((e) => e.count > 0);
+    });
+  }
+  const out = [];
+  for (const entry of queue) {
+    while (joined.length && joined[0].seq < entry.seq) out.push(joined.shift());
+    out.push(entry);
+  }
+  return [...out, ...joined];
 }
 
 /** Raise `instantMuster` troops at once: paid for now, on the tile now, free to march this turn. */
@@ -733,13 +766,18 @@ export function recruitNow(state, provinceId, unitId, count = 1) {
   if (cost.unique) nation.uniqueResource.amount -= cost.unique * n;
   log.weight += weight * n;
   log.units[unitId] = (log.units[unitId] || 0) + n;
+  if (log.order) {
+    const last = log.order.at(-1);
+    if (last?.unitId === unitId && last.seq === prov.orderSeq) last.count += n;
+    else log.order.push({ unitId, count: n, seq: nextOrderSeq(prov) });
+  }
   prov.instantMuster = log;
   const army = placeRecruits(state, prov, nation.id, unitId, n);
   return { ok: true, count: n, armyId: army.id, armyName: army.name };
 }
 
 /** Send back troops raised this turn by `recruitNow`, with a full refund, while they are still on the tile. */
-export function undoRecruitNow(state, provinceId, unitId, count = 1) {
+export function undoRecruitNow(state, provinceId, unitId, count = 1, at = null) {
   const prov = resolveStructureAnchor(state, provinceId);
   const log = getInstantMuster(state, provinceId);
   const nation = state.nations[prov?.ownerId];
@@ -767,6 +805,16 @@ export function undoRecruitNow(state, provinceId, unitId, count = 1) {
   log.weight = Math.max(0, log.weight - getUnitMusterWeight(unitId) * n);
   log.units[unitId] -= n;
   if (!log.units[unitId]) delete log.units[unitId];
+  if (log.order) {
+    let drop = n;
+    for (const entry of [log.order[at], ...[...log.order].reverse()]) {
+      if (entry?.unitId !== unitId) continue;
+      const cut = Math.min(drop, entry.count);
+      entry.count -= cut;
+      drop -= cut;
+    }
+    log.order = log.order.filter((entry) => entry.count > 0);
+  }
   return { ok: true, count: n };
 }
 
@@ -1211,14 +1259,13 @@ export function getArmyTotalCount(army) {
 
 function getSingleUnitPower(unitDef, isBlessed = false) {
   if (!unitDef) return 12;
-  const weapon = unitDef.weapon || { dmg: 8, attacks: 1 };
   const pathSum = Object.values(unitDef.paths || {}).reduce((s, v) => s + v, 0);
   let pow =
     (unitDef.hp || 10) * 0.55 +
     (unitDef.prot || 6) * 0.85 +
     (unitDef.att || 9) * 0.9 +
     (unitDef.def || 9) * 0.75 +
-    ((unitDef.str || 10) + (weapon.dmg || 6)) * 0.65 * Math.min(2.2, weapon.attacks || 1) +
+    strikeValue(unitDef) * 0.65 +
     pathSum * 14;
   if (unitDef.isPretender) pow *= 1.35;
   if (isBlessed) pow *= 1.2;
@@ -1359,15 +1406,16 @@ function getArmyMapMove(army) {
   if (army?.stance === 'hide') return 0;
   const members = [army.commanderUnitId, ...army.subCommanders.map(s => s.unitId),
     ...army.squads.filter(s => s.count > 0).map(s => s.unitId)].map(getUnitDef).filter(Boolean);
-  let base = 5;
-  if (members.length > 0) {
-    const flies = unit => unit?.traits?.includes('flying');
-    if (members.every(flies)) base = 7;
-    else if (members.every(u => flies(u) || u?.role === 'cavalry' || (u?.mapMove ?? 2) >= 3)) base = 6;
-    else if (members.some(u => (u?.mapMove ?? 2) <= 1 || u?.role === 'siege')) base = 4;
-  }
-  if (army?.stance === 'sneak') return Math.max(2, base - 1);
+  const base = members.length ? Math.min(...members.map(getUnitSteps)) : 5;
+  if (army?.stance === 'sneak' && !(members.length && members.every(u => u.traits?.includes('stealth')))) return Math.max(2, base - 1);
   return base;
+}
+
+/** Movement a unit has on the map each turn. A host goes at the pace of its slowest member. */
+export function getUnitSteps(unit) {
+  if (unit.traits?.includes('flying')) return 7;
+  if (unit.role === 'cavalry' || (unit.mapMove ?? 2) >= 3) return 6;
+  return (unit.mapMove ?? 2) <= 1 || unit.role === 'siege' ? 4 : 5;
 }
 
 // ---------------------------------------------------------------------------
@@ -2438,10 +2486,11 @@ export function queueRecruit(state, provinceId, unitId, count = 1, once = false)
   if (!Array.isArray(prov.recruitQueue)) prov.recruitQueue = [];
   // Merge consecutive identical non-commander entries so repeated +1 / Shift+5 clicks keep the ledger tidy
   const tail = prov.recruitQueue[prov.recruitQueue.length - 1];
-  if (!ud.isCommander && tail && tail.unitId === unitId && Boolean(tail.once) === Boolean(once)) {
+  const between = tail && getInstantMuster(state, prov.id).order?.some((o) => o.unitId !== unitId && o.seq > (tail.seq || 0));
+  if (!ud.isCommander && tail && !between && tail.unitId === unitId && Boolean(tail.once) === Boolean(once)) {
     tail.count = Math.min(999, (tail.count || 1) + safeCount);
   } else {
-    prov.recruitQueue.push({ unitId, count: safeCount, ...(once && { once: true }) });
+    prov.recruitQueue.push({ unitId, count: safeCount, seq: nextOrderSeq(prov), ...(once && { once: true }) });
   }
   return { ok: true, anchorId: prov.id };
 }
@@ -2500,12 +2549,11 @@ export function setRecruitLoop(state, provinceId, on) {
   const prov = resolveStructureAnchor(state, provinceId);
   if (!prov) return { ok: false };
   if (Boolean(prov.recruitLoop) === Boolean(on)) return { ok: true, loop: Boolean(on) };
+  // Troops that already joined this turn are part of the mix too, and keep their place in it.
+  const orders = listMusterOrders(state, prov.id).filter((o) => on || o.from === 'queue');
+  const queue = prov.recruitQueue || [];
+  prov.recruitQueue = orders.map((o) => (o.from === 'queue' ? { ...queue[o.at], count: o.count } : { unitId: o.unitId, count: o.count, seq: o.seq }));
   prov.recruitLoop = Boolean(on);
-  // Troops that already joined this turn are part of the mix too.
-  for (const [unitId, n] of Object.entries(getInstantMuster(state, prov.id).units)) {
-    if (on) queueRecruit(state, prov.id, unitId, n);
-    else removeUnitsFromRecruitQueue(state, prov.id, unitId, n);
-  }
   return { ok: true, loop: prov.recruitLoop };
 }
 
@@ -2525,11 +2573,17 @@ export function orderUnits(state, provinceId, unitId, count = 1) {
 
 /**
  * Undo `orderUnits`: queued troops first, then those that joined this turn.
- * `from` limits it to the 'queue' or to those that 'joined'.
+ * `from` limits it to the 'queue' or to those that 'joined', and `at` to one entry of `listMusterOrders`.
  */
-export function takeBackUnits(state, provinceId, unitId, count = 1, from = null) {
+export function takeBackUnits(state, provinceId, unitId, count = 1, from = null, at = null) {
   const prov = resolveStructureAnchor(state, provinceId);
   if (!prov) return { ok: false };
+  if (at != null && from === 'joined' && !prov.recruitLoop) return undoRecruitNow(state, prov.id, unitId, count, at);
+  if (at != null && prov.recruitQueue?.[at]?.unitId === unitId) {
+    const done = adjustRecruitItem(state, prov.id, at, -count);
+    if (from === 'joined') undoRecruitNow(state, prov.id, unitId, count);
+    return done;
+  }
   const queued = (prov.recruitQueue || []).reduce((n, i) => n + (i.unitId === unitId ? i.count || 1 : 0), 0);
   // On a repeating list, troops that joined at once are also on the list, so both go.
   const drop = from === 'joined' && !prov.recruitLoop ? 0 : Math.min(queued, count);
@@ -3988,9 +4042,9 @@ function buildBattleSideSpec(state, nationId, armies, unitsOverride = null, prov
   if (!nationId) {
     return {
       nationId: null,
-      nationName: 'Independent Garrison',
+      nationName: province?.people?.name || 'Independent Garrison',
       factionId: null,
-      color: '#6b6457',
+      color: describePeople(province?.people?.id)?.color || '#6b6457',
       secondaryColor: '#c9b998',
       armies: [],
       unitsOverride: (unitsOverride || []).map((u) => ({ unitId: u.unitId, count: u.count })),
@@ -4489,6 +4543,7 @@ function occupyTile(state, tile, nation) {
   const structTiles = resolveStructureTiles(state, anchor);
   for (const st of structTiles) {
     st.ownerId = nation.id;
+    st.people = null;
     if (st.throneClaimedBy && st.throneClaimedBy !== nation.id) {
       st.throneClaimedBy = null;
     }
@@ -4501,7 +4556,7 @@ function occupyTile(state, tile, nation) {
   if (lair) {
     nation.gold += lair.gold;
     nation.gems[lair.path] = (nation.gems[lair.path] || 0) + lair.gems;
-    addEvent(state, 'conquest', `${nation.name} cleared the ${getIndependent(lair.lair.kind).home.toLowerCase()} at ${anchor.name}: +${lair.gold} gold, +${lair.gems} ${MAGIC_PATHS[lair.path].gemName}. No more ${getIndependent(lair.lair.kind).noun} will come from it.`,
+    addEvent(state, 'conquest', `${nation.name} cleared the ${whoIs(lair.lair).home.toLowerCase()} at ${anchor.name}: +${lair.gold} gold, +${lair.gems} ${MAGIC_PATHS[lair.path].gemName}. No more ${whoIs(lair.lair).noun} will come from it.`,
       { nationId: nation.id, provinceId: anchor.id });
   }
   const loot = POI_TYPES[anchor.poi]?.loot;
@@ -4778,6 +4833,7 @@ function bandSideSpec(state, band) {
   return {
     ...buildBattleSideSpec(state, null, []),
     nationName: band.name,
+    color: whoIs(band).color,
     unitsOverride: null,
     armies: [{
       id: band.id,
@@ -4865,7 +4921,7 @@ function* fightBand(state, { band, nationId, armies, tile, bandAttacks, origins 
     addEvent(state, 'battle', `${nation.name} ${band.alive ? 'drove off' : 'destroyed'} ${band.name} at ${tile.name}.${spoils}`, meta);
   }
   if (wronged) {
-    addEvent(state, 'conquest', `${nation.name} struck first. ${getIndependent(band.kind).name} will not forget it.`, meta);
+    addEvent(state, 'conquest', `${nation.name} struck first. ${whoIs(band).name} will not forget it.`, meta);
   }
   state.wilds.stats.battles++;
   turnBattles.push(replay);

@@ -7,12 +7,35 @@ import { MOOD_LABEL } from '../data/independents.js';
 import { canEnterTile } from '../engine/grid.js';
 import { countLabel, tileReport, tileSight, REMEMBERED, UNSEEN } from '../engine/vision.js';
 import { getHomePortrait, getPoiPortrait } from '../render/poiPortraits.js';
-import { getUnitArtDataURL } from '../render/sprites.js';
 import { commandersOn } from './commandPanel.js';
-import { cost, escapeHtml, roleLabel, tileDetails, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
+import { bannerOf, cost, escapeHtml, tileDetails, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
 import { icon, pathIcon } from './icons.js';
+import { inspectInto, unitKind } from './unitCard.js';
 
 const TILE_ORDERS = ['claim', 'build', 'construct'];
+
+/** One named group on a tile that is not ours, with a row to inspect for each kind of unit in it. */
+function groupHtml({ name, kind = '', doing = '', desc = '', units, count, estimated = false, banner = '', threat = false }) {
+  const row = (u) => {
+    const unit = getUnitDef(u.unitId);
+    if (!unit) return '';
+    return `
+      <li><button class="foe-unit" data-inspect="${escapeHtml(u.unitId)}" data-banner="${escapeHtml(banner)}" type="button">
+        <img src="${unitArt(unit, bannerOf(banner))}" alt="" />
+        <span class="foe-name">${escapeHtml(u.name || unit.name)}</span>
+        <span class="foe-role">${escapeHtml(unitKind(unit))}</span>
+        <span class="num">${countLabel(u.count, estimated && u.count > 1)}</span>
+      </button></li>`;
+  };
+  const sub = [kind, doing].filter(Boolean).map(escapeHtml).join('. ');
+  return `
+    <section class="foe-group${threat ? ' is-threat' : ''}"${banner.startsWith('#') ? ` style="--people:${banner}"` : ''}>
+      <header><h3>${escapeHtml(name)}</h3><span class="unit-count-pill num">${countLabel(count, estimated)}</span></header>
+      ${sub ? `<p class="foe-kind">${sub}</p>` : ''}
+      ${desc ? `<p class="foe-desc">${escapeHtml(desc)}</p>` : ''}
+      <ul>${units.map(row).join('')}</ul>
+    </section>`;
+}
 
 export class TilePanel {
   constructor(hud) {
@@ -32,12 +55,7 @@ export class TilePanel {
       this._paintBrief();
     });
     this.body.addEventListener('click', (e) => hud.runAction(e));
-    this.body.addEventListener('pointerover', (e) => {
-      const el = e.target.closest?.('[data-inspect]');
-      if (el) hud.showUnitCard(el.dataset.inspect, { recruiting: el.dataset.action === 'open-muster' });
-      else hud.hideUnitCard();
-    });
-    this.card.addEventListener('pointerleave', () => hud.hideUnitCard());
+    inspectInto(this.body, hud.tileCard);
   }
 
   render(state, tile) {
@@ -49,7 +67,7 @@ export class TilePanel {
     if (moved || selectedArmyId !== this.forArmyId) this.brief = Boolean(selectedArmyId);
     this.forArmyId = selectedArmyId;
     this._paintBrief();
-    if (moved) this.hud.hideUnitCard();
+    if (moved) this.hud.tileCard.clear();
     if (!tile) return;
 
     const playerId = state.playerNationId;
@@ -185,13 +203,10 @@ export class TilePanel {
     const { lair, bands, pillagedTurns } = this.threats;
     return [
       lair ? this._lairHtml(lair) : '',
-      ...bands.map((band) => `
-        <div class="band-row${band.threat ? ' is-threat' : ''}">
-          <span class="unit-art-thumb"><img src="${unitArt(getUnitDef(band.units[0]?.unitId))}" alt="" /></span>
-          <span class="indie-info"><span class="indie-name">${escapeHtml(band.name)}</span><span class="indie-role">${escapeHtml(band.intent)}${band.home ? `, from ${escapeHtml(band.home)}` : ''}</span>
-            <span class="band-units">${band.units.map((u) => `${countLabel(u.count, band.estimated && u.count > 1)} ${escapeHtml(getUnitDef(u.unitId)?.name || '')}`).join(', ')}</span></span>
-          <span class="unit-count-pill num">${countLabel(band.count, band.estimated)}</span>
-        </div>`),
+      ...bands.map((band) => groupHtml({
+        name: band.name, kind: band.people, desc: band.desc, count: band.count, estimated: band.estimated, threat: band.threat, banner: band.color,
+        doing: `${band.intent}${band.home ? `, from ${band.home}` : ''}`, units: band.units,
+      })),
       pillagedTurns > 0 ? `<div class="tile-note pillaged">${icon('flame', 13)} Pillaged. No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.</div>` : '',
     ].join('');
   }
@@ -220,43 +235,36 @@ export class TilePanel {
     const report = sight === REMEMBERED ? tileReport(state, tile.id) : null;
     const indie = GameState.getProvinceIndieInfo(tile);
     const estimated = Boolean(tile.estimated || report || rivals.some((a) => a.estimated));
-    const row = (art, name, role, n) => `
-      <div class="indie-row">
-        <span class="unit-art-thumb"><img src="${art}" alt="" /></span>
-        <span class="indie-info"><span class="indie-name">${escapeHtml(name)}</span><span class="indie-role">${escapeHtml(role)}</span></span>
-        <span class="unit-count-pill num">${countLabel(n, estimated)}</span>
-      </div>
-    `;
-    const rows = [];
+    const groups = [];
     for (const army of rivals) {
       const nation = state.nations[army.nationId];
-      const faction = FACTIONS_BY_ID[nation?.factionId];
-      const lead = army.estimated ? getUnitDef(troopsIn(army)[0]?.unitId) : getUnitDef(GameState.getLeadUnitId(army));
-      const names = troopsIn(army).slice(0, 3).map((s) => getUnitDef(s.unitId)?.name).filter(Boolean).join(', ');
-      rows.push(row(unitArt(lead, faction, 'knight'), army.estimated ? `${nation?.name} host` : army.name, names || 'No troops seen', GameState.getArmyTotalCount(army)));
+      const leaders = army.estimated ? [] : [GameState.getLeadUnitId(army), ...(army.subCommanders || []).map((s) => s.unitId)];
+      groups.push(groupHtml({
+        name: army.estimated ? `${nation?.name} host` : army.name, kind: army.estimated ? '' : nation?.name, banner: nation?.factionId, threat: true,
+        units: [...leaders.map((unitId) => ({ unitId, count: 1 })), ...troopsIn(army)],
+        count: GameState.getArmyTotalCount(army), estimated: army.estimated || estimated,
+      }));
     }
     for (const host of report?.hosts || []) {
       const nation = state.nations[host.nationId];
-      rows.push(row(unitArt(null, FACTIONS_BY_ID[nation?.factionId], 'knight'), `${nation?.name || 'Unknown'} host`, 'May have moved on', host.count));
+      groups.push(groupHtml({ name: `${nation?.name || 'Unknown'} host`, doing: 'May have moved on', units: [], count: host.count, estimated: true }));
     }
     if (indie.hasIndies) {
-      for (const u of indie.units) {
-        const def = getUnitDef(u.unitId);
-        rows.push(`<div data-inspect="${escapeHtml(u.unitId || '')}">${row(
-          getUnitArtDataURL(u.archetype, '#5d5449', '#bfa570'), u.name, def ? roleLabel(def) : 'Militia', u.count)}</div>`);
-      }
+      groups.push(groupHtml({
+        name: indie.name || 'Independents', kind: indie.people, desc: indie.peopleDesc, banner: indie.color || '',
+        units: indie.units, count: indie.totalCount, estimated,
+      }));
     }
     const note = report
       ? `<div class="scout-note is-old">${icon('eye', 13)}<span><strong>Last seen turn ${report.turn}.</strong> Anything may have changed since.</span></div>`
-      : estimated && rows.length
+      : estimated && groups.length
         ? `<div class="scout-note">${icon('eye', 13)}<span>Scout estimates. Move a host next to this tile for a closer count.</span></div>`
         : '';
-    if (!rows.length && !note && tile.passable === false) return '';
+    if (!groups.length && !note && tile.passable === false) return '';
     return `
       <section class="tile-section">
-        <header class="tile-section-head"><h3>Garrison</h3></header>
         ${note}
-        ${rows.join('') || '<div class="stack-none">No garrison seen</div>'}
+        ${groups.join('') || '<div class="stack-none">No garrison seen</div>'}
       </section>
     `;
   }

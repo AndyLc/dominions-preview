@@ -106,7 +106,10 @@ export function updateVision(state) {
     memory.land[p.id] = Object.fromEntries(LAND_FACTS.map((key) => [key, p[key]]));
     const report = {};
     if (p.ownerId !== me) {
-      if (p.garrison?.length) report.garrison = estimateUnits(state, v, `g${p.id}`, p, p.garrison);
+      if (p.garrison?.length) {
+        report.garrison = estimateUnits(state, v, `g${p.id}`, p, p.garrison);
+        report.people = p.people;
+      }
       if (p.fortHp > 0) report.fortHp = p.fortHp;
       const seen = foreign.get(p.id);
       if (seen) report.hosts = seen.map(a => ({ nationId: a.nationId, count: countUnits(a.squads) + 1 }));
@@ -217,7 +220,7 @@ function knownTile(state, v, p) {
   return override(p, {
     ...memory.land[p.id],
     ...(changed && { poi, spire: poi === null ? null : p.spire }),
-    ownerId, garrison: report.garrison || [], fortHp: report.fortHp || 0, wallHp: report.fortHp || 0,
+    ownerId, garrison: report.garrison || [], people: report.people || null, fortHp: report.fortHp || 0, wallHp: report.fortHp || 0,
     dominantNationId: ownerId, estimated: true, recruitQueue: [], recruitLoop: false, training: [],
   });
 }
