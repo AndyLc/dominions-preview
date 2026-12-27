@@ -77,6 +77,7 @@ export function tileDetails(tile, state = null) {
   } else {
     details.push(`${tile.road ? 'Road · ' : ''}${tile.moveCost} MP`);
   }
+  if (tile.library) details.push('Library');
   if (def?.researchBonus) details.push(`+${def.researchBonus} research`);
   if (def?.population) details.push(`${tile.population.toLocaleString()} people`);
   return `<div class="muted-note">${details.map(escapeHtml).join(' · ')}${def ? `<br>${escapeHtml(tile.looted ? 'Treasury plundered.' : def.desc)}` : ''}</div>`;
@@ -133,8 +134,8 @@ export function armyOrderStatus(state, army) {
     search_here: ['Searching', 'searching'],
     auto_search: ['Auto-searching', 'searching'],
     preach: ['Preaching', 'searching'],
-    auto_research: ['Studying', 'searching'],
   }[army.stance];
   if (stance) return { text: stance[0], cls: stance[1] };
+  if (GameState.isStudying(state, army)) return { text: 'Studying', cls: 'searching' };
   return { text: knownTileName(state, army.provinceId) || 'Idle', cls: 'idle', awaiting: true };
 }

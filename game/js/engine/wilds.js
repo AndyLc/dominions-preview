@@ -50,7 +50,13 @@ function freshName(state, K, rng, tile) {
   for (const p of state.map.provinces) if (p.people && !p.ownerId) used.add(p.people.name);
   if (K.people) return nameGroup(K.people, rng, used, tile.poi ? tile.name : (tile.zoneName || '').split(' ')[0]);
   const free = K.names.filter(n => !used.has(n));
-  return rng.pick(free.length ? free : K.names);
+  if (free.length) return rng.pick(free);
+  // Every name is taken, so this lot is known by where it comes from.
+  const from = tile.zoneName || tile.name, first = rng.int(0, K.names.length - 1);
+  for (let i = 0; ; i++) {
+    const name = `${K.names[(first + i) % K.names.length]} of ${from}${i < K.names.length ? '' : ` (${Math.floor(i / K.names.length) + 1})`}`;
+    if (!used.has(name)) return name;
+  }
 }
 
 const namePlace = (state, home, tile) => {
@@ -271,7 +277,7 @@ function spawnBands(W, rng) {
       continue;
     }
     if (K.spreads && home.pop >= .9 && state.turn >= 6 && homes.length < MAX_HOMES && rng.chance(.35)) {
-      const ground = findHomeGround(state, K, tile, 10, rng);
+      const ground = findHomeGround(state, K, tile, 10, rng, { of: home });
       if (ground && sendSettlers(W, home, rng, .4, ground)) {
         home.pop -= .4;
         home.next = state.turn + gap();
@@ -318,7 +324,7 @@ function regrow(state, home, tile) {
 /** Everyone leaves: driven out, or following the grass. */
 function abandon(W, home, rng, reach, min) {
   const { state } = W, tile = state.map.provinces[home.id];
-  const ground = findHomeGround(state, getIndependent(home.kind), tile, reach, rng, { min });
+  const ground = findHomeGround(state, getIndependent(home.kind), tile, reach, rng, { min, of: home });
   const band = ground && sendSettlers(W, home, rng, home.pop, ground);
   if (!band) return null;
   ruinHome(state, home);

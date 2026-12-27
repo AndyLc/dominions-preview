@@ -2,7 +2,7 @@
 // Obeys the exact same Gold, Iron, Gem, Movement, Recruitment, Ritual, and Forging rules
 // as the human player — competitive, faction-flavored, and zero unfair cheating.
 
-import { SPIRE_TYPES, SCHOOL_LIST, MAX_RESEARCH_TIER } from '../data/constants.js';
+import { SPIRE_TYPES } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
@@ -10,59 +10,12 @@ import { canEnterTile, floodGrid } from './grid.js';
 import { plannerStops } from './vision.js';
 import { getBandPower, isThreat } from './wilds.js';
 
-const FACTION_SCHOOL_PREFS = {
-  valen: ['enchantment', 'alteration', 'construction', 'evocation', 'conjuration'],
-  shroud: ['enchantment', 'conjuration', 'thaumaturgy', 'evocation', 'alteration'],
-  moloch: ['blood', 'evocation', 'conjuration', 'thaumaturgy', 'construction'],
-  thorn: ['conjuration', 'alteration', 'enchantment', 'evocation', 'construction'],
-  solis: ['evocation', 'enchantment', 'thaumaturgy', 'alteration', 'construction'],
-  khaz: ['construction', 'alteration', 'evocation', 'enchantment', 'conjuration'],
-  abyss: ['thaumaturgy', 'evocation', 'conjuration', 'enchantment', 'alteration'],
-  nifl: ['evocation', 'alteration', 'enchantment', 'conjuration', 'construction'],
-  khem: ['enchantment', 'conjuration', 'alteration', 'evocation', 'construction'],
-  krag: ['alteration', 'conjuration', 'enchantment', 'evocation', 'construction'],
-  vael: ['alteration', 'evocation', 'thaumaturgy', 'conjuration', 'enchantment'],
-  blight: ['conjuration', 'alteration', 'enchantment', 'evocation', 'thaumaturgy'],
-  aethel: ['evocation', 'alteration', 'conjuration', 'thaumaturgy', 'construction'],
-  brass: ['construction', 'evocation', 'alteration', 'enchantment', 'conjuration'],
-  chalice: ['blood', 'conjuration', 'thaumaturgy', 'enchantment', 'evocation'],
-  xibalba: ['blood', 'conjuration', 'evocation', 'alteration', 'enchantment'],
-};
-
 function isThroneSpire(spire) {
   return Boolean(spire && SPIRE_TYPES[spire]?.isThrone);
 }
 
 function isFortSpire(spire) {
   return Boolean(spire && (SPIRE_TYPES[spire]?.recruitBonus > 0 || spire === 'citadel' || spire === 'great_spire'));
-}
-
-function chooseBestSchool(nation, faction) {
-  const prefs = FACTION_SCHOOL_PREFS[faction?.id] || SCHOOL_LIST;
-  const levels = nation.research?.levels || {};
-
-  // Phase 1: Bring top 2 preferred schools to Tier 1-2 for early combat impact
-  for (const sch of prefs.slice(0, 2)) {
-    if ((levels[sch] || 0) < 2) return sch;
-  }
-  // Phase 2: Unlock Construction 1 for artifact forging
-  if ((levels.construction || 0) < 1) return 'construction';
-
-  // Phase 3: Push primary school toward Tier 4-5, balancing secondary
-  let best = prefs[0];
-  let bestScore = -Infinity;
-  for (let i = 0; i < prefs.length; i++) {
-    const sch = prefs[i];
-    const lvl = levels[sch] || 0;
-    if (lvl >= MAX_RESEARCH_TIER) continue;
-    const priorityBonus = (prefs.length - i) * 1.6;
-    const sc = priorityBonus - lvl * 1.35;
-    if (sc > bestScore) {
-      bestScore = sc;
-      best = sch;
-    }
-  }
-  return best;
 }
 
 function pickDoctrineForCommander(cmdDef) {
@@ -383,6 +336,7 @@ function hasPath2OrPretender(army) {
 
 /** Leaderless troops in at least this number are worth sending a commander for. */
 const STRANDED = 8;
+const LIBRARY_FUND = 310; // a Library, with enough left to go on mustering
 
 export function runAiTurn(state, nationId, rng, helpers) {
   const nation = state.nations[nationId];
@@ -432,14 +386,10 @@ export function runAiTurn(state, nationId, rng, helpers) {
     return;
   }
 
-  // 1. Research Target
-  const targetSchool = chooseBestSchool(nation, faction);
-  helpers.setResearchTarget(state, nationId, targetSchool);
-
   const difficulty = state.difficulty || 'standard';
   const diffRatioOffset = difficulty === 'casual' ? 0.15 : difficulty === 'ruthless' ? -0.08 : 0;
 
-  // 2. Merge splinter armies occupying the same province into cohesive War Hosts
+  // 1. Merge splinter armies occupying the same province into cohesive War Hosts
   // NEVER swallow designated site-searching / specialist solo mages into combat stacks!
   const unsearchedOwnedCount = ownedProvs.filter((p) => helpers.isUnsearchedLand(p, nationId)).length;
   const armiesByProv = new Map();
@@ -454,7 +404,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
     const cd = getUnitDef(a.commanderUnitId);
     const isSoloMage = helpers.getArmyTotalCount(a) <= 2 && cd && Object.keys(cd.paths || {}).length > 0;
     if (!isSoloMage) return false;
-    return unsearchedOwnedCount > 0 || a.stance === 'auto_research';
+    return unsearchedOwnedCount > 0 || a.stance === 'hold';
   };
   for (const [provId, list] of armiesByProv.entries()) {
     if (list.length < 2) continue;
@@ -692,6 +642,12 @@ export function runAiTurn(state, nationId, rng, helpers) {
       capital: Boolean(home) && home.ownerId === nationId && Math.max(Math.abs(home.col - tile.col), Math.abs(home.row - tile.row)) <= 6,
     }));
 
+  // Half the lone mages search for sites, and the rest study.
+  const isScholar = (a) => !a.isPretender && helpers.getArmyTotalCount(a) <= 2 && Object.keys(getUnitDef(a.commanderUnitId)?.paths || {}).length > 0;
+  const scholars = sortedArmies.filter(isScholar)
+    .sort((a, b) => (b.stance === 'auto_search') - (a.stance === 'auto_search'));
+  const searchers = new Set(scholars.slice(0, Math.ceil(scholars.length / 2)).map((a) => a.id));
+
   for (const army of sortedArmies) {
     const curProv = state.map.provinces[army.provinceId];
     if (!curProv) continue;
@@ -709,24 +665,25 @@ export function runAiTurn(state, nationId, rng, helpers) {
 
     if (assignedArmyIds.has(army.id)) continue;
 
-    const totalCount = helpers.getArmyTotalCount(army);
     const armyPower = helpers.getArmyPower(army, nation);
-    const hasMagic = Boolean(cmdDef && Object.keys(cmdDef.paths || {}).length > 0);
 
-    // 7a. Solo Mages -> Site Search or Arcane Research (unless needed to claim a Throne, handled above)
-    if (!army.isPretender && hasMagic && totalCount <= 2) {
-      if (unsearchedOwnedCount > 0) {
+    // 7a. Solo mages search for magic sites, then settle where they study best
+    if (isScholar(army)) {
+      const canBuild = isFortSpire(curProv.spire) && curProv.ownerId === nationId && !curProv.library &&
+        state.turn >= 8 && nation.gold >= LIBRARY_FUND;
+      if (canBuild && helpers.constructStructure(state, army.id, 'library', curProv.id)?.ok !== false) continue;
+      if (unsearchedOwnedCount > 0 && searchers.has(army.id)) {
         helpers.setArmyStance(state, army.id, 'auto_search');
-      } else if (isFortSpire(curProv.spire)) {
-        helpers.setArmyStance(state, army.id, 'auto_research');
+        continue;
+      }
+      const away = (p) => Math.abs(p.x - curProv.x) + Math.abs(p.y - curProv.y);
+      const study = ownedProvs.filter((p) => isFortSpire(p.spire))
+        .sort((a, b) => Boolean(b.library) - Boolean(a.library) || away(a) - away(b))[0];
+      if (!study || study.id === curProv.id) {
+        helpers.setArmyStance(state, army.id, 'hold');
       } else {
-        const fort = ownedProvs.find((p) => isFortSpire(p.spire));
-        if (fort) {
-          helpers.setArmyStance(state, army.id, 'manual');
-          helpers.setArmyMove(state, army.id, fort.id);
-        } else {
-          helpers.setArmyStance(state, army.id, 'auto_research');
-        }
+        helpers.setArmyStance(state, army.id, 'manual');
+        helpers.setArmyMove(state, army.id, study.id);
       }
       continue;
     }

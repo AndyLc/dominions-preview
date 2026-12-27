@@ -6,9 +6,6 @@
 import { SeededRNG } from '../rng.js';
 import {
   PATH_LIST,
-  SCHOOL_LIST,
-  RESEARCH_TIER_COSTS,
-  MAX_RESEARCH_TIER,
   SPIRE_TYPES,
   POI_TYPES,
   MAP_PRESETS,
@@ -47,6 +44,18 @@ import { TILES_W, simulateBattle } from './combat.js';
 import { GROUP_SHAPES, copyUnitPlan, getBattleGroups, groupUnitId, splitKeys } from './battleGroups.js';
 import { runAiTurn } from './ai.js';
 import {
+  advanceResearch,
+  learnFromTeachers,
+  upgradeReplayResearch,
+  discoverPaths,
+  getLore,
+  isStudying,
+  nationKnowsSpell,
+  newResearch,
+  setResearchFocus,
+  upgradeResearch,
+} from './research.js';
+import {
   bandBounty,
   bandsOn,
   clearLair,
@@ -80,6 +89,7 @@ import {
 export { getProvinceIndieInfo };
 export { getTileThreats, getVisibleWarbands } from './wilds.js';
 export * from './gems.js';
+export { getLore, isStudying, nationKnowsSpell, setResearchFocus } from './research.js';
 
 const CITADEL_GOLD_COST = 220;
 const CITADEL_IRON_COST = 45;
@@ -512,22 +522,28 @@ function allotMuster(state, nationId, item, capLeft, purse) {
 /**
  * Runs one turn of a tile's queue without touching the state. `purse` is spent in place.
  * On a repeating tile, an entry waiting for gold holds back those behind it, so costly troops get their turn.
+ * `joined` says how many of each entry were raised at once this turn; those are done until the list comes round.
  */
-function stepMuster(state, nationId, queue, loop, capLeft, purse) {
+function stepMuster(state, nationId, queue, loop, capLeft, purse, joined = []) {
   const starts = [];
   const waiting = [];
   const again = [];
   let held = false;
-  for (const item of queue || []) {
+  for (const [i, item] of (queue || []).entries()) {
     if (!item || !getUnitDef(item.unitId)) continue;
-    const row = allotMuster(state, nationId, item, held ? 0 : capLeft, purse);
+    const done = joined[i] || 0;
+    if (done && done >= (item.count || 1)) {
+      again.push({ ...item });
+      continue;
+    }
+    const row = allotMuster(state, nationId, done ? { ...item, count: item.count - done } : item, held ? 0 : capLeft, purse);
     if (held) row.waitReason = 'gold';
     row.item = item;
     starts.push(row);
     capLeft -= row.fit * row.weight;
     for (const key of ['gold', 'iron', 'unique']) purse[key] -= row.cost[key] * row.fit;
     if (row.fit < row.qty) waiting.push({ ...item, count: row.qty - row.fit });
-    if (loop && !item.once && row.fit) again.push({ ...item, count: row.fit });
+    if (loop && !item.once && row.fit + done) again.push({ ...item, count: row.fit + done });
     if (loop && !item.once && row.waitReason === 'gold') held = true;
   }
   const next = [];
@@ -568,6 +584,7 @@ export function forecastMuster(state, nationId, provinceId, turns = 5) {
     cap: Math.max(1, info.maxBatches || 2) * MUSTER_SLOT,
     used: getInstantMuster(state, prov.id).weight,
     queue: prov.recruitQueue || [],
+    joined: joinedInQueue(state, prov),
     loop: Boolean(prov.recruitLoop),
     training: prov.training || [],
   }));
@@ -586,7 +603,7 @@ export function forecastMuster(state, nationId, provinceId, turns = 5) {
       hub.training = hub.training.map((x) => ({ ...x, turnsLeft: x.turnsLeft - 1 }));
       for (const x of hub.training) if (x.turnsLeft <= 0) ready.push({ unitId: x.unitId, count: x.count, underway: true });
       hub.training = hub.training.filter((x) => x.turnsLeft > 0);
-      const step = stepMuster(state, nationId, hub.queue, hub.loop, hub.cap - (t ? 0 : hub.used), purse);
+      const step = stepMuster(state, nationId, hub.queue, hub.loop, hub.cap - (t ? 0 : hub.used), purse, t ? [] : hub.joined);
       hub.queue = step.next;
       for (const { ud, fit } of step.starts) {
         if (!fit) continue;
@@ -633,7 +650,7 @@ export function getLocalRecruitDestination(state, provinceId, nationId = null) {
       a.nationId === ownerId &&
       structIds.has(a.provinceId) &&
       a.stance !== 'auto_search' &&
-      a.stance !== 'auto_research'
+      !isSettledMage(a)
   );
   const chosen = anchor.musterInto === 'garrison'
     ? candidates.find(isGarrisonArmy) || null
@@ -706,6 +723,28 @@ export function getInstantMuster(state, provinceId) {
 /** Orders are numbered as they are given, so troops that join at once keep their place among those that wait. */
 const nextOrderSeq = (prov) => (prov.orderSeq = (prov.orderSeq || 0) + 1);
 
+/** On a repeating tile, how many troops of each queue entry have already joined this turn. */
+function joinedInQueue(state, prov) {
+  const queue = prov?.recruitQueue || [];
+  const out = queue.map(() => 0);
+  const { units, order } = getInstantMuster(state, prov?.id);
+  if (!prov?.recruitLoop) return out;
+  const left = { ...units };
+  const take = (i, most) => {
+    const n = Math.min((queue[i].count || 1) - out[i], left[queue[i].unitId] || 0, most);
+    if (n <= 0) return;
+    out[i] += n;
+    left[queue[i].unitId] -= n;
+  };
+  // The entry they were ordered with, then the newest ones: older entries were raised in earlier turns.
+  for (const o of order || []) {
+    const i = queue.findIndex((item) => item.seq === o.seq && item.unitId === o.unitId);
+    if (i >= 0) take(i, o.count);
+  }
+  for (let i = queue.length - 1; i >= 0; i--) take(i, Infinity);
+  return out;
+}
+
 /**
  * Everything ordered on a tile, in the order it was asked for.
  * `at` is the place in the queue, or in this turn's log for troops that have already joined.
@@ -720,10 +759,9 @@ export function listMusterOrders(state, provinceId) {
     .map((entry, at) => ({ ...entry, from: 'joined', at }));
   if (prov.recruitLoop) {
     // A repeating list holds the troops that joined as well, so they are marked where they stand.
-    const left = { ...log.units };
+    const done = joinedInQueue(state, prov);
     return queue.flatMap((entry) => {
-      const here = Math.min(entry.count, left[entry.unitId] || 0);
-      if (here) left[entry.unitId] -= here;
+      const here = done[entry.at];
       return [{ ...entry, count: here, from: 'joined' }, { ...entry, count: entry.count - here }].filter((e) => e.count > 0);
     });
   }
@@ -803,6 +841,11 @@ export function undoRecruitNow(state, provinceId, unitId, count = 1, at = null) 
   nation.iron += cost.iron * n;
   if (cost.unique) nation.uniqueResource.amount += cost.unique * n;
   log.weight = Math.max(0, log.weight - getUnitMusterWeight(unitId) * n);
+  strikeFromLog(log, unitId, n, at);
+  return { ok: true, count: n };
+}
+
+function strikeFromLog(log, unitId, n, at = null) {
   log.units[unitId] -= n;
   if (!log.units[unitId]) delete log.units[unitId];
   if (log.order) {
@@ -815,7 +858,6 @@ export function undoRecruitNow(state, provinceId, unitId, count = 1, at = null) 
     }
     log.order = log.order.filter((entry) => entry.count > 0);
   }
-  return { ok: true, count: n };
 }
 
 /**
@@ -853,7 +895,7 @@ export function planMuster(state, nationId) {
     const slotsTotal = Math.max(1, info.maxBatches || 2);
     const capTotal = slotsTotal * MUSTER_SLOT;
     const step = stepMuster(state, nationId, prov.recruitQueue, Boolean(prov.recruitLoop),
-      Math.max(0, capTotal - getInstantMuster(state, prov.id).weight), purse);
+      Math.max(0, capTotal - getInstantMuster(state, prov.id).weight), purse, joinedInQueue(state, prov));
     const capLeft = step.capLeft;
 
     let hubNextGold = 0;
@@ -1012,14 +1054,17 @@ function isLocalSearch(stance) {
   return stance === 'search_here' || stance === 'site_search';
 }
 
+/** A mage travelling without troops. */
+export function isLoneMage(army) {
+  return Boolean(army) && !army.isPretender && getArmyTotalCount(army) <= 2 &&
+    Object.keys(getUnitDef(army.commanderUnitId)?.paths || {}).length > 0;
+}
+
+/** Told to stay where it is, so nothing should be put under its command unasked. */
+const isSettledMage = (army) => army.stance === 'hold' && isLoneMage(army);
+
 function isProtectedSpecialistArmy(army) {
-  if (!army || army.isPretender) return false;
-  if (army.stance === 'auto_search' || isLocalSearch(army.stance) || army.stance === 'auto_research') {
-    const cd = getUnitDef(army.commanderUnitId);
-    const hasMagic = Boolean(cd && Object.keys(cd.paths || {}).length > 0);
-    if (hasMagic && getArmyTotalCount(army) <= 2) return true;
-  }
-  return false;
+  return isLoneMage(army) && (['auto_search', 'hold'].includes(army.stance) || isLocalSearch(army.stance));
 }
 
 export function canMergeArmiesInProvince(state, provinceId, nationId, options = {}) {
@@ -1075,7 +1120,7 @@ function isThroneSpire(spire) {
   return Boolean(spire && SPIRE_TYPES[spire]?.isThrone);
 }
 
-function isFortSpire(spire) {
+export function isFortSpire(spire) {
   return Boolean(spire && (SPIRE_TYPES[spire]?.recruitBonus > 0 || spire === 'citadel' || spire === 'great_spire'));
 }
 
@@ -1151,7 +1196,7 @@ export function addEvent(state, category, text, meta = {}) {
   }
 }
 
-function getArtifactBonusesForItems(items) {
+export function getArtifactBonusesForItems(items) {
   const total = { att: 0, def: 0, prot: 0, str: 0, hp: 0, mr: 0, research: 0, siege: 0, pathBoost: {} };
   if (!items) return total;
   const ids = Array.isArray(items) ? items : Object.values(items);
@@ -1229,7 +1274,7 @@ function getNationGlobalBless(state, nationId) {
   return combined;
 }
 
-function getNationActiveGlobals(state, nationId) {
+export function getNationActiveGlobals(state, nationId) {
   return Array.from(
     new Set(
       (state.globalEnchantments || [])
@@ -1664,7 +1709,6 @@ function computeNationEconomy(state, nationId) {
   const orderMod = 1 + (scales.order || 0) * 0.1;
   const prodMod = 1 + (scales.prod || 0) * 0.15;
   const growthMod = 1 + (scales.growth || 0) * 0.05;
-  const magicMod = 1 + (scales.magic || 0) * 0.12;
   const misfortuneGoldMod = (scales.luck || 0) < 0 ? 1 + (scales.luck || 0) * 0.03 : 1.0;
 
   const activeGlobals = new Set(getNationActiveGlobals(state, nationId));
@@ -1694,7 +1738,6 @@ function computeNationEconomy(state, nationId) {
   let gold = 0;
   let iron = 0;
   const perTile = {};
-  let research = 8; // Base throne-room sages
   let dominionProvinces = 0;
   let thronePts = 0;
   const gems = makeZeroGems();
@@ -1775,11 +1818,9 @@ function computeNationEconomy(state, nationId) {
     const tileYield = (perTile[p.id] = { gold: provGold, iron: provIron });
 
     if (!isSecondaryStructureTile(p)) {
-      research += POI_TYPES[p.poi]?.researchBonus || 0;
       if (p.spire) {
         const spDef = SPIRE_TYPES[p.spire];
         if (isFortSpire(p.spire)) {
-          research += 3;
           if (nation.factionId === 'moloch') {
             addGems('B', 2, `${p.name} altars`, p.id);
             addGems('F', 1, `${p.name} altars`, p.id);
@@ -1803,7 +1844,6 @@ function computeNationEconomy(state, nationId) {
             ironThrones += spDef.globalBless.ironBonus;
             tileYield.iron += spDef.globalBless.ironBonus;
           }
-          if (spDef.globalBless?.researchBonus) research += spDef.globalBless.researchBonus;
         }
       }
     }
@@ -1823,44 +1863,24 @@ function computeNationEconomy(state, nationId) {
   })) {
     if (activeGlobals.has(spellId)) addGems(path, 6, SPELLS_BY_ID[spellId]?.name || 'Global enchantment');
   }
-  if (activeGlobals.has('astral_nexus')) research += 50;
   if (activeGlobals.has('forge_of_the_ancients')) {
     iron += 50;
     ironGlobalsFlat += 50;
   }
 
-  // Army upkeep (split cleanly by Field Commanders, Field Squads, and Tile Garrisons) & Mage research output
+  // Army upkeep (split cleanly by Field Commanders, Field Squads, and Tile Garrisons)
   let fieldCmdUpkeep = 0, fieldCmdCount = 0;
   let fieldTroopUpkeep = 0, fieldTroopCount = 0;
   let garrisonUpkeep = 0, garrisonTroopCount = 0, garrisonCount = 0;
 
   for (const army of state.armies) {
     if (!army.alive || army.nationId !== nationId) continue;
-    const prov = state.map.provinces[army.provinceId];
-    const researching =
-      army.stance === 'auto_research' ||
-      (army.stance === 'auto_search' && army.targetProvinceId == null) ||
-      (army.targetProvinceId == null && isFortSpire(prov?.spire));
-
     const cmdDef = getUnitDef(army.commanderUnitId);
-    const mainPaths = getPathsForCommander(army.commanderUnitId, army.items);
-    const mainPathSum = Object.values(mainPaths).reduce((s, v) => s + v, 0);
-    const mainArtB = getArtifactBonusesForArmy(army);
     const isGar = isGarrisonArmy(army);
     if (isGar) garrisonCount++;
 
-    if (mainPathSum > 0 || mainArtB.research > 0) {
-      research += mainPathSum * (researching ? 5.5 : 2.5) + mainArtB.research;
-    }
-
     for (const sub of army.subCommanders || []) {
       const sd = getUnitDef(sub.unitId);
-      const subPaths = getPathsForCommander(sub.unitId, sub.items);
-      const subPathSum = Object.values(subPaths).reduce((s, v) => s + v, 0);
-      const subArtB = getArtifactBonusesForItems(sub.items);
-      if (subPathSum > 0 || subArtB.research > 0) {
-        research += subPathSum * (researching ? 5.5 : 2.5) + subArtB.research;
-      }
       if (sd && !sd.isPretender && !sd.traits?.includes('undead')) {
         const u = sd.upkeep ?? 3;
         if (isGar) garrisonUpkeep += u;
@@ -1890,13 +1910,6 @@ function computeNationEconomy(state, nationId) {
   }
 
   const upkeep = fieldCmdUpkeep + fieldTroopUpkeep + garrisonUpkeep;
-
-  if (nation.factionId === 'vael') {
-    research *= 1.25;
-  } else if (nation.factionId === 'abyss' || nation.factionId === 'aethel') {
-    research *= 1.15;
-  }
-  research = Math.round(research * magicMod);
 
   let diffGoldDelta = 0, diffIronDelta = 0;
   if (!nation.isPlayer) {
@@ -1956,7 +1969,7 @@ function computeNationEconomy(state, nationId) {
       iron: roundedIron,
       upkeep: roundedUpkeep,
       netGold: roundedGold - roundedUpkeep,
-      research,
+      research: Math.round(getLore(state, nationId).total),
       uniqueIncome,
       gems,
       gemSources,
@@ -2055,35 +2068,15 @@ export function getNationEconomyBreakdown(state, nationId) {
 export function getAvailableSpellsForArmy(state, army) {
   if (!army) return [];
   const nation = state.nations[army.nationId];
-  const faction = nation ? FACTIONS_BY_ID[nation.factionId] : null;
-  const levels = nation?.research?.levels || {};
-  const nationalSet = new Set(faction?.nationalSpells || []);
   const paths = getEffectiveCommanderPaths(army);
-
-  return SPELLS.filter((sp) => {
-    if (sp.kind !== 'combat') return false;
-    if ((paths[sp.path] || 0) < sp.pathLevel) return false;
-    if (sp.tier === 0) return true;
-    if (nationalSet.has(sp.id) && sp.tier <= 2) return true;
-    return (levels[sp.school] || 0) >= sp.tier;
-  });
+  return SPELLS.filter((sp) => sp.kind === 'combat' && (paths[sp.path] || 0) >= sp.pathLevel && nationKnowsSpell(nation, sp));
 }
 
 export function getAvailableRitualsForNation(state, nationId) {
   const nation = state.nations[nationId];
   if (!nation || !nation.alive) return [];
-  const faction = FACTIONS_BY_ID[nation.factionId];
-  const levels = nation.research?.levels || {};
-  const nationalSet = new Set(faction?.nationalSpells || []);
   const maxPaths = getNationMaxPaths(state, nationId);
-
-  return SPELLS.filter((sp) => {
-    if (sp.kind !== 'ritual' && sp.kind !== 'global') return false;
-    if ((maxPaths[sp.path] || 0) < sp.pathLevel) return false;
-    if (sp.tier === 0) return true;
-    if (nationalSet.has(sp.id) && sp.tier <= 2) return true;
-    return (levels[sp.school] || 0) >= sp.tier;
-  });
+  return SPELLS.filter((sp) => sp.kind !== 'combat' && (maxPaths[sp.path] || 0) >= sp.pathLevel && nationKnowsSpell(nation, sp));
 }
 
 export function getAvailableArtifactsForNation(state, nationId) {
@@ -2286,12 +2279,7 @@ export function createCampaign(config = {}) {
       for (const p of primaryPaths) startGems[p] = (startGems[p] || 0) + 3;
     }
 
-    const researchLevels = {};
-    const researchProgress = {};
-    for (const s of SCHOOL_LIST) {
-      researchLevels[s] = 0;
-      researchProgress[s] = 0;
-    }
+    capProv.library = true;
 
     nations[f.id] = {
       id: f.id,
@@ -2317,11 +2305,7 @@ export function createCampaign(config = {}) {
         icon: f.uniqueResource?.icon || '★',
         amount: Math.round((f.uniqueResource?.start ?? 20) * 1.4),
       },
-      research: {
-        targetSchool: 'evocation',
-        levels: researchLevels,
-        progress: researchProgress,
-      },
+      research: newResearch(),
       pretender: {
         chassisId: chassis.id,
         unitId: chassis.unitId,
@@ -2460,6 +2444,7 @@ export function createCampaign(config = {}) {
   );
 
   setupWilds(state, config.wilds);
+  for (const id of Object.keys(state.nations)) discoverPaths(state, id);
   updateVision(state);
   return state;
 }
@@ -2578,20 +2563,29 @@ export function orderUnits(state, provinceId, unitId, count = 1) {
 export function takeBackUnits(state, provinceId, unitId, count = 1, from = null, at = null) {
   const prov = resolveStructureAnchor(state, provinceId);
   if (!prov) return { ok: false };
-  if (at != null && from === 'joined' && !prov.recruitLoop) return undoRecruitNow(state, prov.id, unitId, count, at);
+  const loop = Boolean(prov.recruitLoop);
+  if (at != null && from === 'joined' && !loop) return undoRecruitNow(state, prov.id, unitId, count, at);
+  // On a repeating list, troops that joined at once are also on the list, so both go.
+  const undoJoined = (n) => {
+    const log = getInstantMuster(state, prov.id);
+    const most = Math.min(n, log.units[unitId] || 0);
+    if (!most) return { ok: false };
+    const undone = undoRecruitNow(state, prov.id, unitId, most);
+    const gone = most - (undone.ok ? undone.count : 0);
+    if (!gone || !loop) return undone;
+    strikeFromLog(log, unitId, gone);
+    return { ok: true, reason: `${getUnitDef(unitId).name} will not be raised again, but those already here have left and cannot be sent home` };
+  };
   if (at != null && prov.recruitQueue?.[at]?.unitId === unitId) {
-    const done = adjustRecruitItem(state, prov.id, at, -count);
-    if (from === 'joined') undoRecruitNow(state, prov.id, unitId, count);
-    return done;
+    const undone = from === 'joined' ? undoJoined(Math.min(count, prov.recruitQueue[at].count || 1)) : null;
+    return { ...adjustRecruitItem(state, prov.id, at, -count), reason: undone?.reason };
   }
   const queued = (prov.recruitQueue || []).reduce((n, i) => n + (i.unitId === unitId ? i.count || 1 : 0), 0);
-  // On a repeating list, troops that joined at once are also on the list, so both go.
-  const drop = from === 'joined' && !prov.recruitLoop ? 0 : Math.min(queued, count);
+  const drop = from === 'joined' && !loop ? 0 : Math.min(queued, count);
+  const waiting = loop ? Math.max(0, queued - (getInstantMuster(state, prov.id).units[unitId] || 0)) : drop;
+  const undone = from === 'queue' ? { ok: false } : undoJoined(count - Math.min(waiting, count));
   if (drop) removeUnitsFromRecruitQueue(state, prov.id, unitId, drop);
-  const rest = from === 'queue' ? 0 : prov.recruitLoop ? count : count - drop;
-  const undone = rest && getInstantMuster(state, prov.id).units[unitId]
-    ? undoRecruitNow(state, prov.id, unitId, rest) : { ok: false };
-  return { ok: Boolean(drop || undone.ok) };
+  return { ok: Boolean(drop || undone.ok), reason: undone.reason };
 }
 
 export function removeRecruitItem(state, provinceId, index) {
@@ -2736,12 +2730,6 @@ export function setArmyStance(state, armyId, stance) {
       return { ok: false, reason: 'Only Priests, Sacred Clerics, or Pretender Gods can preach Dominion.' };
     }
   }
-  if (stance === 'auto_research') {
-    const paths = getEffectiveCommanderPaths(army);
-    if (!Object.values(paths).some((v) => v > 0)) {
-      return { ok: false, reason: 'Only Mages can perform Arcane Study.' };
-    }
-  }
   if (stance === 'siege' || stance === 'storm') {
     const fort = getAdjacentHostileFort(state, army);
     if (!fort) {
@@ -2759,7 +2747,7 @@ export function setArmyStance(state, armyId, stance) {
   army.stance = stance;
   army.hidden = stance === 'hide';
   army.autoExpandBlockedNotified = false;
-  if (stance === 'hide' || stance === 'guard' || stance === 'auto_research' || stance === 'preach' || isLocalSearch(stance) || stance === 'hold') {
+  if (stance === 'hide' || stance === 'guard' || stance === 'preach' || isLocalSearch(stance) || stance === 'hold') {
     army.interceptArmyId = null;
     army.targetProvinceId = null;
     army.movePath = [];
@@ -3400,6 +3388,14 @@ export const CONSTRUCTION_OPTIONS = [
     iron: 0,
     desc: 'Consecrated shrine (+18g/t, +1 Dominion candle/t, sacred muster)',
   },
+  {
+    id: 'library',
+    name: 'Library',
+    gold: 160,
+    iron: 20,
+    castle: true,
+    desc: 'Mages in this castle study at 2.5 times the pace instead of 1.5. Whoever takes the castle keeps it.',
+  },
 ];
 
 /** A building's name, description and what it costs this commander. */
@@ -3469,6 +3465,27 @@ export function constructStructure(state, armyId, structureKind = 'citadel', pro
       { provinceId: prov.id, nationId: nation.id, armyId: army.id }
     );
     return { ok: true, maxWallHp: maxFort };
+  }
+
+  if (structureKind === 'library') {
+    const castle = resolveStructureAnchor(state, prov) || prov;
+    if (!isFortSpire(castle.spire)) return { ok: false, reason: 'A Library needs a castle around it.' };
+    if (castle.library) return { ok: false, reason: 'This castle already has a Library.' };
+    if (nation.gold < opt.gold || nation.iron < opt.iron) {
+      return { ok: false, reason: `Requires ${opt.gold} Gold & ${opt.iron} Iron.` };
+    }
+    if (state.phase === 'planning') {
+      return queueOrder(state, {
+        kind: 'construct', structureKind, nationId: nation.id, army: army.id, tile: prov.id,
+        gold: opt.gold, iron: opt.iron, label: `Library, ${castle.name}`,
+      });
+    }
+    nation.gold -= opt.gold;
+    nation.iron -= opt.iron;
+    castle.library = true;
+    addEvent(state, 'economy', `${army.name} opens a Library at ${castle.name}. Mages study faster there.`,
+      { provinceId: castle.id, nationId: nation.id, armyId: army.id });
+    return { ok: true };
   }
 
   if (structureKind === 'watchtower') {
@@ -3745,7 +3762,7 @@ function* castRitual(state, nationId, spellId, targetProvinceId, casterArmyId = 
           a.nationId === nationId &&
           a.provinceId === spawnProv.id &&
           a.stance !== 'auto_search' &&
-          a.stance !== 'auto_research'
+          !isSettledMage(a)
       ) ||
       ensureGarrison(state, spawnProv, nationId);
     addTroops(state, hostArmy, spell.summonUnitId, count);
@@ -3967,13 +3984,6 @@ export function unequipArtifact(state, nationId, armyId, slot) {
   return updateGear(state, nation, army, items, vault);
 }
 
-export function setResearchTarget(state, nationId, schoolId) {
-  const nation = state.nations[nationId];
-  if (!nation || !SCHOOL_LIST.includes(schoolId)) return { ok: false };
-  nation.research.targetSchool = schoolId;
-  return { ok: true };
-}
-
 export function getNeedsAttention(state, nationId) {
   const nation = state.nations[nationId];
   if (!nation || !nation.alive) return [];
@@ -3997,7 +4007,7 @@ export function getNeedsAttention(state, nationId) {
   // 2. Idle manual armies
   for (const a of state.armies) {
     if (!a.alive || a.nationId !== nationId) continue;
-    if (a.stance === 'manual' && a.targetProvinceId === null && a.totalCount > 0 && isCommanded(a)) {
+    if (a.stance === 'manual' && a.targetProvinceId === null && a.totalCount > 0 && isCommanded(a) && !isStudying(state, a)) {
       alerts.push({
         type: 'army',
         severity: 'medium',
@@ -4771,6 +4781,7 @@ function* resolveProvinceAssault(
 
       if (fortBreached) {
         const prevOwner = prov.ownerId;
+        const folk = prevOwner ? null : prov.people?.name;
         occupyTile(state, prov, atkNation);
         prov.siegeTurns = 0;
         if (prov.spire && isFortSpire(prov.spire)) {
@@ -4803,7 +4814,7 @@ function* resolveProvinceAssault(
         addEvent(
           state,
           'battle',
-          `${atkNation.name} conquered ${prov.name}${prevOwner ? ` from ${state.nations[prevOwner]?.name || prevOwner}` : ''}! (${replay.attacker.survivedCount} survived, ${replay.defender.losses} foes slain)${plunderNote}`,
+          `${atkNation.name} conquered ${prov.name}${prevOwner || folk ? ` from ${state.nations[prevOwner]?.name || prevOwner || folk}` : ''}! (${replay.attacker.survivedCount} survived, ${replay.defender.losses} foes slain)${plunderNote}`,
           { provinceId: provId, battleId: replay.id, nationId: atkNation.id }
         );
         captured = true;
@@ -5238,7 +5249,7 @@ function processAutomatedStances(state, rng) {
           army.targetProvinceId = bestPath.at(-1);
         }
         // If all reachable friendly provinces are searched this deep, keep stance='auto_search'
-        // so the mage studies passively for RP and automatically resumes when new provinces are conquered!
+        // so the mage resumes when new provinces are conquered.
       }
     }
   }
@@ -5268,7 +5279,7 @@ function processRecruitmentAndRallies(state, turnReport = null, purses = {}) {
       if (prov.recruitQueue?.length) {
         const before = { ...purse };
         const capacity = Math.max(1, info.maxBatches || 2) * MUSTER_SLOT - getInstantMuster(state, prov.id).weight;
-        const step = stepMuster(state, nation.id, prov.recruitQueue, Boolean(prov.recruitLoop), Math.max(0, capacity), purse);
+        const step = stepMuster(state, nation.id, prov.recruitQueue, Boolean(prov.recruitLoop), Math.max(0, capacity), purse, joinedInQueue(state, prov));
         prov.recruitQueue = step.next;
         nation.gold = Math.max(0, nation.gold - (before.gold - purse.gold));
         nation.iron = Math.max(0, nation.iron - (before.iron - purse.iron));
@@ -5488,7 +5499,7 @@ function applyGlobalEnchantmentTurnEffects(state) {
             a.nationId === nation.id &&
             a.provinceId === spawnProv.id &&
             a.stance !== 'auto_search' &&
-            a.stance !== 'auto_research'
+            !isSettledMage(a)
         );
         addTroops(state, host || ensureGarrison(state, spawnProv, nation.id), 'shroud_skeleton', 2);
       }
@@ -5878,7 +5889,7 @@ export function* resolveTurnSteps(state) {
     castStrategicRitual,
     forgeArtifact,
     equipArtifact,
-    setResearchTarget,
+    constructStructure,
     autoloadCommanderGems,
     isUnsearchedLand,
   };
@@ -6230,57 +6241,7 @@ export function* resolveTurnSteps(state) {
       }
     }
 
-    // Advance Magic Research with Tier-5 Auto-Switch & Surplus RP Overflow!
-    let remainingRp = inc.research;
-    let safety = 0;
-    while (remainingRp > 0 && safety++ < 12) {
-      let targetSchool = nation.research.targetSchool || 'evocation';
-      let curTier = nation.research.levels[targetSchool] || 0;
-
-      if (curTier >= MAX_RESEARCH_TIER) {
-        // Switch automatically to the lowest unfinished school!
-        const unfinished = SCHOOL_LIST
-          .filter((s) => (nation.research.levels[s] || 0) < MAX_RESEARCH_TIER)
-          .sort((a, b) => (nation.research.levels[a] || 0) - (nation.research.levels[b] || 0));
-        if (unfinished.length === 0) break;
-        targetSchool = unfinished[0];
-        nation.research.targetSchool = targetSchool;
-        curTier = nation.research.levels[targetSchool] || 0;
-      }
-
-      nation.research.progress[targetSchool] = (nation.research.progress[targetSchool] || 0) + remainingRp;
-      remainingRp = 0;
-
-      const needed = RESEARCH_TIER_COSTS[curTier + 1];
-      if (nation.research.progress[targetSchool] >= needed) {
-        const surplus = nation.research.progress[targetSchool] - needed;
-        nation.research.progress[targetSchool] = 0;
-        nation.research.levels[targetSchool] = curTier + 1;
-        addEvent(
-          state,
-          'research',
-          `${nation.name} mastered ${targetSchool.toUpperCase()} Tier ${curTier + 1}!`,
-          { nationId: nation.id }
-        );
-        turnReport.completedResearch.push({
-          nationId: nation.id,
-          school: targetSchool,
-          tier: curTier + 1,
-        });
-        if (nation.research.levels[targetSchool] >= MAX_RESEARCH_TIER) {
-          // Carry surplus RP into the next lowest unfinished school!
-          const unfinished = SCHOOL_LIST
-            .filter((s) => (nation.research.levels[s] || 0) < MAX_RESEARCH_TIER)
-            .sort((a, b) => (nation.research.levels[a] || 0) - (nation.research.levels[b] || 0));
-          if (unfinished.length > 0) {
-            nation.research.targetSchool = unfinished[0];
-            remainingRp = surplus;
-          }
-        } else {
-          remainingRp = surplus;
-        }
-      }
-    }
+    advanceResearch(state, nation.id, turnReport.completedResearch);
 
     // Passive Healing for resting armies & attached sub-commanders + reset per-turn ritual flag
     for (const a of state.armies) {
@@ -6320,6 +6281,10 @@ export function* resolveTurnSteps(state) {
   state.seasonIndex = Math.floor((state.turn - 1) / 3) % SEASONS.length;
   processPretenderAwakeningAndRespawn(state, turnReport);
   processAutoClaimThrones(state, turnReport);
+  // Whoever has just joined can teach their element from the start.
+  for (const nation of Object.values(state.nations)) {
+    if (nation.alive) learnFromTeachers(state, nation.id, turnReport.completedResearch);
+  }
 
   // --- STEP 8: Victory & Defeat Conditions (2-Turn Ascension Countdown; Skipped in Sandbox Mode!) ---
   if (!state.sandbox) {
@@ -6626,6 +6591,7 @@ export function deserializeState(json) {
   for (const army of parsed.armies || []) {
     army.items = normalizeEquipmentItems(army.items);
     army.gems = cloneGems(army.gems);
+    if (army.stance === 'auto_research') army.stance = 'hold';
     if (!Array.isArray(army.subCommanders)) army.subCommanders = [];
     if (typeof army.actedThisTurn !== 'boolean') army.actedThisTurn = false;
     for (const sub of army.subCommanders) {
@@ -6634,6 +6600,11 @@ export function deserializeState(json) {
       if (typeof sub.actedThisTurn !== 'boolean') sub.actedThisTurn = false;
     }
     syncArmyDerivedFields(parsed, army);
+  }
+  for (const n of Object.values(parsed.nations)) upgradeResearch(parsed, n);
+  for (const { replayInput } of parsed.battleHistory || []) {
+    upgradeReplayResearch(replayInput?.attackerSpec);
+    upgradeReplayResearch(replayInput?.defenderSpec);
   }
   restoreWilds(parsed);
   updateVision(parsed);

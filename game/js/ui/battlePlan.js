@@ -6,6 +6,7 @@ import { BattleRenderer } from '../render/battleRenderer.js';
 import { MAGIC_PATHS } from '../data/constants.js';
 import { getUnitDef } from '../data/units.js';
 import { escapeHtml, unitArt, unitMark } from './format.js';
+import { itemsAttr } from './unitCard.js';
 
 const FORMATIONS = [
   ['line', 'Line', 'A broad, even front'],
@@ -324,7 +325,7 @@ export class Deployment {
     const note = p.order && p.order !== 'attack' ? SQUAD_ORDER_LABELS[p.order][0] : '';
     return `
       <button class="plan-pick${p.id === this.picked ? ' is-on' : ''}" data-plan="pick" data-who="${escapeHtml(p.id)}"
-        data-inspect="${escapeHtml(p.unit.id)}" aria-pressed="${p.id === this.picked}" type="button">
+        data-inspect="${escapeHtml(p.unit.id)}"${itemsAttr(p.mind?.items)} aria-pressed="${p.id === this.picked}" type="button">
         <span class="plan-pick-art"><img src="${unitArt(p.unit, this.faction)}" alt="" draggable="false" />${unitMark(p.unit)}</span>
         <span>${escapeHtml(p.name)}</span><small>${note}</small><span class="num">${p.leader ? '' : p.count}</span>
       </button>`;

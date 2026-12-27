@@ -1,7 +1,8 @@
 // Bottom-left command panel: the commanders on the selected tile, and the orders of the one picked.
 import * as GameState from '../engine/gameState.js';
+import { equip } from '../data/equip.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
-import { MAGIC_PATHS, PATH_LIST, RESEARCH_SCHOOLS, SPIRE_TYPES, POI_TYPES } from '../data/constants.js';
+import { MAGIC_PATHS, PATH_LIST, SPIRE_TYPES, POI_TYPES } from '../data/constants.js';
 import { getUnitDef } from '../data/units.js';
 import {
   ARTIFACTS_BY_ID,
@@ -10,9 +11,11 @@ import {
   isOffhandLockedByTwoHand,
 } from '../data/spells.js';
 import { marchTurns } from '../engine/grid.js';
+import { getLore, loreName, researchPlace } from '../engine/research.js';
 import { armyOrderStatus, cost, escapeHtml, goalName, troopsIn, unitArt, unitMark } from './format.js';
 import { icon, pathIcon } from './icons.js';
-import { inspectInto } from './unitCard.js';
+import { points } from './researchPanel.js';
+import { inspectInto, itemsAttr } from './unitCard.js';
 
 export function getCommanderPaths(commander) {
   const unit = getUnitDef(commander.commanderUnitId || commander.unitId);
@@ -100,6 +103,8 @@ export class CommandPanel {
     this.root.classList.toggle('hidden', !hosts.length);
     if (!hosts.length) {
       this.root.innerHTML = '';
+      // A pinned card stays up, to compare with whoever is on the new tile.
+      this.hud.armyCard.leave();
       return;
     }
     const army = picked.length === 1 ? picked[0] : null;
@@ -183,13 +188,13 @@ export class CommandPanel {
     return `
       <section class="command-panel" aria-label="Orders for ${escapeHtml(army.name)}">
         <header class="command-head">
-          <button class="command-art" data-inspect="${escapeHtml(unit.id)}" type="button" aria-label="${escapeHtml(unit.name)}, show details"><img src="${unitArt(unit, this._faction(state), 'knight')}" alt="" /></button>
+          <button class="command-art" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(this._gearOf(state, army))} type="button" aria-label="${escapeHtml(unit.name)}, show details"><img src="${unitArt(unit, this._faction(state), 'knight')}" alt="" /></button>
           <div class="command-id">
             <h3>${escapeHtml(army.name || unit.name)}</h3>
             <div class="command-facts num">
               ${leaderless ? `<span${led ? '' : ' class="is-hurt"'}>No commander</span>` : `<span>${escapeHtml(profile.roleLabel || 'Commander')}</span>
               <span class="${hp < maxHp ? 'is-hurt' : ''}">${hp}/${maxHp} HP</span>`}
-              ${this._traitsHtml(army)}
+              ${this._traitsHtml(state, army)}
             </div>
           </div>
           <button class="btn btn-bronze btn-xs" data-action="open-muster" data-army-id="${escapeHtml(army.id)}" type="button"
@@ -203,26 +208,29 @@ export class CommandPanel {
     `;
   }
 
-  _traitsHtml(army) {
+  _traitsHtml(state, army) {
     const caps = GameState.getArmyCapabilities(army);
     const out = Object.entries(getArmyMagePaths(army)).filter(([, lv]) => lv > 0).map(([p, lv]) =>
       `<span class="command-path" style="--path:${MAGIC_PATHS[p]?.color}" title="${escapeHtml(MAGIC_PATHS[p]?.name)} magic ${lv}">${pathIcon(p, 12)}${lv}</span>`);
     if (caps.flying) out.push('<span title="Crosses rivers, peaks and water">Flying</span>');
     if (caps.amphibious) out.push('<span title="Crosses rivers and water">Amphibious</span>');
     if (caps.mountaineer) out.push('<span title="Crosses high peaks">Mountaineer</span>');
+    const { mages, scale } = getLore(state, army.nationId);
+    const rate = mages.reduce((n, m) => n + (m.armyId === army.id ? m.amount + m.study * scale : 0), 0);
+    if (rate) out.push(`<span title="Added to your realm's research each turn, whatever the orders">+${points(rate)} research</span>`);
     if (army.sanctifiedTurns > 0) out.push(`<span title="+1 Attack, +2 Morale, +1 Magic resist in battle">Sanctified, ${army.sanctifiedTurns} turns</span>`);
     return out.join('');
   }
 
   _compositionHtml(state, army) {
     const faction = this._faction(state);
-    const cell = (unit, count, label, fallback) => `
-      <button class="comp-cell" data-inspect="${escapeHtml(unit.id)}" type="button" aria-label="${escapeHtml(label)}">
+    const cell = (unit, count, label, fallback, items) => `
+      <button class="comp-cell" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(items)} type="button" aria-label="${escapeHtml(label)}">
         <img src="${unitArt(unit, faction, fallback)}" alt="" />${count ? unitMark(unit) : ''}${count ? `<span class="num">${count}</span>` : icon('crown', 9)}
       </button>`;
     const cells = (army.subCommanders || []).map((s) => {
       const unit = getUnitDef(s.unitId);
-      return unit ? cell(unit, 0, `${s.name || unit.name}, attached leader`, 'mage') : '';
+      return unit ? cell(unit, 0, `${s.name || unit.name}, attached leader`, 'mage', s.items) : '';
     });
     for (const sq of troopsIn(army)) {
       const unit = getUnitDef(sq.unitId);
@@ -269,7 +277,10 @@ export class CommandPanel {
 
     const march = this._marchCueHtml(state, army, cue);
     if (march) return march;
-    if (army.stance === 'auto_research') return cue('Studying', 'toggle-research', '', 'Stop');
+    if (GameState.isStudying(state, army)) {
+      const place = researchPlace(state, army.provinceId, army.nationId);
+      return `<div class="order-cue is-study"><span>Studying at ${escapeHtml(place.name)}</span></div>`;
+    }
     return '<div class="order-cue is-idle"><span>Right-click the map to march or attack</span></div>';
   }
 
@@ -317,23 +328,26 @@ export class CommandPanel {
       fort && stance('siege', 'castle', 'Siege', `Keep breaking the walls of ${fort.name}, 35% faster`, true),
       stance('sneak', 'eye', 'Sneak', 'March unseen, with 1 less move unless every unit is stealthy'),
       stance('hide', 'shield', 'Hide', 'Stay out of sight. +2 Attack and +1 Morale when ambushing'),
-      drawer('construct', 'castle', 'Build', 'Build a watchtower, citadel or shrine here', busy),
+      drawer('construct', 'castle', 'Build', 'Build a watchtower, citadel or shrine on open land, or a Library in a castle', busy),
       priest && button('toggle-preach', 'sparkle', 'Preach', 'Spread 2 Dominion here each turn', { on: army.stance === 'preach' }),
       priest && button('sanctify-host', 'crown', 'Sanctify', '25 gold. Heals commanders and blesses the host for 2 turns', { off: busy || gold < 25 }),
       mage && button('cast-ritual', 'sparkle', 'Ritual', 'Cast a ritual spell'),
-      mage && button('toggle-research', 'book', 'Study', 'Research every turn', { on: army.stance === 'auto_research' }),
       drawer('sites', 'eye', 'Sites', 'Search for magic sites'),
       drawer('gems', 'gem', 'Gems', 'Gems carried into battle'),
       drawer('gear', 'anvil', 'Gear', 'Equipment and stats'),
     ].filter(Boolean).join('')}</div>`;
   }
 
-  /** Buildings this commander can raise, on open land the player owns. */
+  /** What this commander can raise here: buildings on open land, a Library in a castle. */
   _constructHtml(state, army, tile) {
-    if (tile.ownerId !== state.playerNationId || tile.poi || tile.structureAnchorId != null) return '';
+    if (tile.ownerId !== state.playerNationId) return '';
+    const castle = GameState.resolveStructureAnchor(state, tile) || tile;
+    const kinds = !tile.poi && tile.structureAnchorId == null ? ['watchtower', 'citadel', 'temple_shrine']
+      : GameState.isFortSpire(castle.spire) && !castle.library ? ['library'] : [];
+    if (!kinds.length) return '';
     const { remainingGold, remainingIron } = GameState.planMuster(state, state.playerNationId).totals;
     const price = (kind, need, have) => (need ? cost(kind, need, need > have ? ' is-short' : '') : '');
-    return `<div class="construct-list">${['watchtower', 'citadel', 'temple_shrine'].map((kind) => {
+    return `<div class="construct-list">${kinds.map((kind) => {
       const opt = GameState.getConstructionQuote(state, army, kind);
       if (!opt) return '';
       return `
@@ -346,34 +360,21 @@ export class CommandPanel {
     }).join('')}</div>`;
   }
 
+  /** What the commander will carry once this turn's gear changes are made. */
+  _gearOf(state, army) {
+    return normalizeEquipmentItems(GameState.plannedGear(state, state.playerNationId)?.items[army.id] ?? army.items);
+  }
+
   _gearHtml(state, army, cmdDef) {
     const playerId = state.playerNationId;
     const gear = GameState.plannedGear(state, playerId);
-    const items = normalizeEquipmentItems(gear?.items[army.id] ?? army.items);
+    const items = this._gearOf(state, army);
     const offhandLocked = isOffhandLockedByTwoHand(items);
     const statLabels = { prot: 'Armor', mr: 'Magic resist', morale: 'Morale', att: 'Attack', def: 'Defense', str: 'Strength', enc: 'Encumbrance' };
-    const equippedArts = Object.values(items).map((id) => ARTIFACTS_BY_ID[id]).filter(Boolean);
-    const stats = Object.entries(statLabels).map(([key, label]) => {
-      const base = cmdDef[key] ?? (key === 'prot' ? 0 : key === 'enc' ? 2 : 10);
-      let total = equippedArts.reduce((n, art) => n + (art.bonuses?.[key] || 0), base);
-      if (key === 'prot') {
-        for (const art of equippedArts) {
-          if (art.armorStats?.bodyProt && art.armorStats.bodyProt > base) {
-            total += art.armorStats.bodyProt - base;
-          }
-        }
-      } else if (key === 'enc') {
-        for (const art of equippedArts) {
-          total += (art.armorStats?.enc || 0) + (art.shieldStats?.enc || 0);
-        }
-        total = Math.max(1, total);
-      } else if (key === 'def') {
-        for (const art of equippedArts) {
-          if (art.armorStats?.defPenalty) total = Math.max(1, total - art.armorStats.defPenalty);
-        }
-      }
-      return `<div class="stat-cell"><span>${label}</span><strong>${total}</strong></div>`;
-    }).join('');
+    const { unit, arms } = equip(cmdDef, items);
+    const fit = { ...unit, def: (unit.def ?? 10) + (arms.shield?.parry || 0) };
+    const stats = Object.entries(statLabels).map(([key, label]) =>
+      `<div class="stat-cell"><span>${label}</span><strong>${fit[key] ?? (key === 'prot' ? 0 : key === 'enc' ? 2 : 10)}</strong></div>`).join('');
     const forgeFilterFor = (slotId) =>
       slotId === 'hand1' ? 'one_hand' : slotId === 'hand2' ? 'shield' : slotId.startsWith('misc') ? 'misc' : slotId;
     const gearRows = EQUIPMENT_SLOTS
@@ -488,7 +489,9 @@ export class CommandPanel {
           status = '<div class="gem-note">Cannot use gems. Return them or hand them to a mage.</div>';
         } else if (info.learnable.length) {
           const next = info.learnable.slice().sort((a, b) => a.tier - b.tier)[0];
-          status = `<div class="gem-note">Knows no gem spell yet. ${escapeHtml(RESEARCH_SCHOOLS[next.school].name)} ${next.tier} teaches it ${names([next])}.</div>`;
+          const { levels } = state.nations[army.nationId].research;
+          const missing = [next.path, next.school].filter((key) => (levels[key] || 0) < next.tier).map((key) => `${loreName(key)} ${next.tier}`);
+          status = `<div class="gem-note">Knows no gem spell yet. ${escapeHtml(missing.join(' and '))} teaches it ${names([next])}.</div>`;
         } else {
           status = '<div class="gem-note">Its magic is too weak for any gem spell. It casts minor spells for free.</div>';
         }

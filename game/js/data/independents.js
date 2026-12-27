@@ -229,5 +229,12 @@ export function whoIs({ kind, people }) {
   return blended.get(key);
 }
 
+/** Terrain where this very people, or a kind without one, makes its home. */
+export function homelands({ kind, people = null }) {
+  const { terrain, local } = getIndependent(kind);
+  const own = terrain.filter((t) => (local?.[t] ? local[t].includes(people) : !people));
+  return own.length ? own : terrain;
+}
+
 /** Whoever holds a tile (`tile.people.id`) is either a people or a kind. */
 export const describePeople = (id) => PEOPLES[id] || INDEPENDENTS[id] || null;

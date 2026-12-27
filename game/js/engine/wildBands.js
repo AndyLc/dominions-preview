@@ -3,7 +3,7 @@
 // Homes, populations and world events live in wilds.js. gameState.js resolves the
 // battles and hands in the helpers (`H`) that touch nations.
 import { getUnitDef } from '../data/units.js';
-import { getIndependent, whoIs } from '../data/independents.js';
+import { getIndependent, homelands, whoIs } from '../data/independents.js';
 import { floodGrid, tileMoveCost } from './grid.js';
 import { getSeasonForTurn, getUnitPower } from './gameState.js';
 import { inSight, tileSight, VISIBLE } from './vision.js';
@@ -467,8 +467,9 @@ function terror(W, band, K, power) {
 
 export const isHabitat = (K, tile) => K.sea ? isWater(tile) : K.terrain.includes(tile.terrain);
 
-/** Unclaimed country where this people could live, nearest first. */
-export function findHomeGround(state, K, from, reach, rng, { gap = 5, min = 0 } = {}) {
+/** Unclaimed country where this kind could live, nearest first. A band or home given as `of` keeps to its own people's land. */
+export function findHomeGround(state, K, from, reach, rng, { gap = 5, min = 0, of = null } = {}) {
+  const lands = of && !K.sea ? homelands(of) : null;
   const { grid, provinces } = state.map, { sea, land } = shoreDistances(state.map), capitals = capitalTiles(state);
   const homes = state.wilds.lairs.filter(l => isActive(state, l)).map(l => provinces[l.id]);
   const nearOwned = tile => {
@@ -478,7 +479,7 @@ export function findHomeGround(state, K, from, reach, rng, { gap = 5, min = 0 } 
   let best = null, bestScore = Infinity;
   for (const p of provinces) {
     const far = chebyshev(p, from);
-    if (far > reach || far < min || p.ownerId || p.poi || p.spire || p.garrison?.length || !isHabitat(K, p)) continue;
+    if (far > reach || far < min || p.ownerId || p.poi || p.spire || p.garrison?.length || !isHabitat(K, p) || (lands && !lands.includes(p.terrain))) continue;
     if (K.sea ? land[p.id] < 2 || land[p.id] > 4 : !p.passable || sea[p.id] > (K.inland ?? 9)) continue;
     if (nearestCapital(p, capitals) < 6 || homes.some(h => chebyshev(h, p) < gap) || nearOwned(p)) continue;
     const score = far + rng.next() * 5;
@@ -546,7 +547,7 @@ function decide(W, band, K, power, flood, rng, { settling, homeward }) {
   if (settling) {
     const free = tile => reachable(tile) && !tile.ownerId && !tile.garrison?.length && (tile.id === here.id || canRest(W, tile.id, K, false));
     const chosen = band.order.type === 'settle' ? provinces[band.order.targetId] : null;
-    const tile = free(chosen) ? chosen : findHomeGround(state, K, here, 16, rng);
+    const tile = free(chosen) ? chosen : findHomeGround(state, K, here, 16, rng, { of: band });
     if (free(tile)) return { type: 'settle', tile };
   }
   if (homeward) {
@@ -686,7 +687,7 @@ export function mingle(W, rng) {
     const K = getIndependent(band.kind), tile = provinces[band.provinceId];
     const near = state.warbands.filter(o => o !== band && o.alive && !o.hidden && o.born !== state.turn &&
       chebyshev(provinces[o.provinceId], tile) <= KIN_CALL);
-    const kin = K.merges && near.find(o => o.kind === band.kind && getBandPower(o) <= getBandPower(band) &&
+    const kin = K.merges && near.find(o => o.kind === band.kind && (o.people || null) === (band.people || null) && getBandPower(o) <= getBandPower(band) &&
       getBandPower(o) + getBandPower(band) <= band.startPower * 2.4);
     if (kin) {
       join(W, band, kin);
@@ -711,8 +712,6 @@ function join(W, band, kin) {
   if (!band.commanderUnitId && kin.commanderUnitId) Object.assign(band, { commanderUnitId: kin.commanderUnitId, commanderHp: kin.commanderHp });
   band.startPower = Math.max(band.startPower, getBandPower(band));
   band.raids = Math.max(band.raids, kin.raids);
-  if (!band.horde) band.name = `${band.name} horde`;
-  band.horde = true;
   W.state.wilds.stats.merged = (W.state.wilds.stats.merged || 0) + 1;
   retire(W, kin);
 }

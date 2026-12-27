@@ -9,7 +9,7 @@ import { MAGIC_PATHS, TERRAIN_TYPES } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { armourLayers, getArms } from '../data/arms.js';
-import { SPELLS, SPELLS_BY_ID, ARTIFACTS_BY_ID, normalizeEquipmentItems } from '../data/spells.js';
+import { SPELLS, SPELLS_BY_ID, ARTIFACTS_BY_ID, knowsSpell, normalizeEquipmentItems } from '../data/spells.js';
 import { defaultShape, getBattleGroups, shapeRanks } from './battleGroups.js';
 
 const MAX_ROUNDS = 220;
@@ -219,18 +219,13 @@ function applyShieldBreakage(def, dmgRoll, dmgType, effects, round, logs, logCou
 }
 
 export function getKnownCombatSpells(sideSpec) {
-  const researchLevels = sideSpec.researchLevels || {};
-  const faction = FACTIONS_BY_ID[sideSpec.factionId];
-  const nationalSet = new Set(faction?.nationalSpells || []);
+  const national = FACTIONS_BY_ID[sideSpec.factionId]?.nationalSpells;
   const explicitSet = Array.isArray(sideSpec.knownSpellIds) ? new Set(sideSpec.knownSpellIds) : null;
 
   return SPELLS.filter((sp) => {
     if (sp.kind !== 'combat') return false;
     if (explicitSet && explicitSet.has(sp.id)) return true;
-    if (sp.tier === 0) return true;
-    if (nationalSet.has(sp.id) && sp.tier <= 2) return true;
-    const lvl = researchLevels[sp.school] || 0;
-    return lvl >= sp.tier;
+    return knowsSpell(sideSpec.researchLevels, national, sp);
   });
 }
 
@@ -529,6 +524,7 @@ function createCombatant(opts) {
     repelUsesThisRound: 0,
     roundStartHp: startHp,
     equippedItemNames: [],
+    equippedItems: [],
     startModifiers: [],
     basePaths: { ...(unitDef.paths || {}) },
     baseTraits: [...(unitDef.traits || [])],
@@ -665,8 +661,8 @@ function createCombatant(opts) {
       break;
     case 'moloch':
       u.spellDmgMult = 1.2;
-      if (u.weapon.type === 'fire' || u.traits.has('demon')) {
-        u.weapon.dmg += 2;
+      for (const w of [u.weapon, u.sidearm, ...u.extraArms]) {
+        if (w && (w.type === 'fire' || u.traits.has('demon'))) w.dmg += 2;
       }
       break;
     case 'thorn':
@@ -845,6 +841,7 @@ function createCombatant(opts) {
       const art = ARTIFACTS_BY_ID[artId];
       if (!art) continue;
       u.equippedItemNames.push(art.name);
+      u.equippedItems.push({ name: art.name, desc: art.desc });
       const b = art.bonuses || {};
       if (b.att) u.att += b.att;
       if (b.def) u.def += b.def;
@@ -894,8 +891,14 @@ function createCombatant(opts) {
       if (art.armorStats) {
         const a = art.armorStats;
         const oldBase = combineNaturalAndArmorProt(u.naturalProt, u.bodyProt);
-        if (a.bodyProt) u.bodyProt = Math.max(u.bodyProt, a.bodyProt);
-        if (a.headProt) u.headProt = Math.max(u.headProt, a.headProt);
+        if (a.bodyProt > u.bodyProt) {
+          u.bodyProt = a.bodyProt;
+          u.bodyName = art.name;
+        }
+        if (a.headProt > u.headProt) {
+          u.headProt = a.headProt;
+          u.headName = art.name;
+        }
         const newBase = combineNaturalAndArmorProt(u.naturalProt, u.bodyProt);
         if (newBase !== oldBase) {
           u.prot += (newBase - oldBase);
@@ -3642,18 +3645,23 @@ function buildUnitCardMeta(u) {
       magic: Boolean(u.weapon?.magic),
       reload: u.weapon?.reload ?? 0,
       attacks: u.weapon?.attacks ?? 1,
-      maxAmmo: u.weapon?.ammo ?? 0,
+      length: u.weapon?.length ?? 0,
+      precMod: u.weapon?.precMod ?? 0,
+      ammo: u.weapon?.ammo ?? 0,
     },
-    otherWeapons: [u.sidearm, ...u.extraArms, u.offhandWeapon].filter(Boolean)
-      .map(({ name, dmg, type, attacks }) => ({ name, dmg, type, attacks: attacks || 1 })),
-    armour: { natural: u.naturalProt, body: u.bodyProt, head: u.headProt },
+    sidearm: u.sidearm ? { ...u.sidearm } : null,
+    extras: u.extraArms.map((w) => ({ ...w })),
+    offhand: u.offhandWeapon ? { ...u.offhandWeapon } : null,
+    armour: { natural: u.naturalProt, body: u.bodyProt, head: u.headProt, bodyName: u.bodyName, headName: u.headName },
     shield: u.shield
       ? { name: u.shield.name || 'Shield', prot: u.shield.prot ?? 12, parry: u.shield.parry ?? 3 }
       : null,
     basePaths: { ...(u.basePaths || {}) },
     paths: { ...(u.paths || {}) },
     baseTraits: [...(u.baseTraits || [])],
-    items: [...(u.equippedItemNames || [])],
+    traits: [...u.traits],
+    enc: u.enc,
+    items: u.equippedItems.map((it) => ({ ...it })),
     startModifiers: [...(u.startModifiers || [])],
   };
 }

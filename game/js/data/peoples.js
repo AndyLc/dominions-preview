@@ -231,6 +231,12 @@ const SETTLEMENTS = new Set(['hamlet', 'village', 'town', 'city', 'watchtower'])
 
 export const getPeople = id => PEOPLES[id] || null;
 
+/** "Gravewatch Watch" says the same thing twice. */
+const echoes = (name) => {
+  const words = name.toLowerCase().split(/[^a-z]+/).filter((w) => w.length > 3);
+  return words.some((a, i) => words.some((b, j) => i !== j && b.includes(a)));
+};
+
 /** What a group calls itself. Falls back to a numbered name only when every other is taken. */
 export function nameGroup(people, rng, used, place = '') {
   const [words, forms] = people.names, from = place.replace(/^(Old|New|High|Low|Far|Outer) /, '');
@@ -238,7 +244,7 @@ export function nameGroup(people, rng, used, place = '') {
     const form = rng.pick(forms);
     if (form.includes('{p}') && !from) continue;
     const name = form.replace('{w}', rng.pick(words)).replace('{p}', from);
-    if (!used.has(name)) { used.add(name); return name; }
+    if (!used.has(name) && !echoes(name)) { used.add(name); return name; }
   }
   const name = `${rng.pick(words)} ${people.name}`;
   let n = 2, unique = name;

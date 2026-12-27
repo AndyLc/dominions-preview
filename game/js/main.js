@@ -16,8 +16,9 @@ import { CampaignHUD } from './ui/hud.js';
 import { commandersOn } from './ui/commandPanel.js';
 import { Deployment } from './ui/battlePlan.js';
 import { ModalManager, confirmAction } from './ui/modals.js';
+import { bindTips, fighterHtml } from './ui/unitCard.js';
 import { icon, realmName } from './ui/icons.js';
-import { TERRAIN_TYPES, MAGIC_PATHS } from './data/constants.js';
+import { TERRAIN_TYPES } from './data/constants.js';
 import { sound } from './audio.js';
 
 const PREFS_STORAGE_KEY = 'thrones_of_ash_prefs_v1';
@@ -143,6 +144,7 @@ class ThronesOfAshApp {
     this.elBattleInspectedHint = document.getElementById('battle-inspected-hint');
     this.elBtnBattleClearUnit = document.getElementById('btn-battle-clear-unit');
     this.elBattleInspected = document.getElementById('battle-inspected-body');
+    bindTips(this.elBattleInspected);
     this.elBattleLogFilters = document.getElementById('battle-log-filters');
     this.elBattleLogUnitBar = document.getElementById('battle-log-unit-bar');
     this.elBtnBattleLogUnitOnly = document.getElementById('btn-battle-log-unit-only');
@@ -193,7 +195,6 @@ class ThronesOfAshApp {
       onTogglePreach: (armyId) => this._togglePreach(armyId),
       onSanctifyHost: (armyId) => this._sanctifyHost(armyId),
       onConsecrateShrine: (provId, armyId) => this._consecrateShrine(provId, armyId),
-      onToggleArcaneStudy: (armyId) => this._toggleArcaneStudy(armyId),
       onSetArmyStance: (armyId, stance) => this._setArmyStance(armyId, stance),
       onConstructStructure: (armyId, kind, provId) => this._constructStructure(armyId, kind, provId),
       onInterceptArmy: (armyId, targetArmyId) => this._interceptArmy(armyId, targetArmyId),
@@ -210,7 +211,7 @@ class ThronesOfAshApp {
     this.modals = new ModalManager({
       onModalChange: (type) => this._syncNavActive(type),
       onCancelOrder: index => this._cancelOrder(index),
-      onSetResearchTarget: (schoolId) => this._setResearchTarget(schoolId),
+      onSetResearchFocus: (key) => this._setResearchFocus(key),
       onCastRitual: (spellId, targetProvId, casterArmyId) =>
         this._castRitual(spellId, targetProvId, casterArmyId),
       onForgeArtifact: (artifactId) => this._forgeArtifact(artifactId),
@@ -876,7 +877,10 @@ class ThronesOfAshApp {
   }
 
   _apply(result) {
-    if (result === false || result?.ok === false) return;
+    if (result === false || result?.ok === false) {
+      if (result.reason) this.toast(result.reason, 'error');
+      return;
+    }
     sound.playClick();
     this._refreshUI();
   }
@@ -1031,21 +1035,6 @@ class ThronesOfAshApp {
     this.toast(res.message || 'Shrine consecration ordered for End Turn', 'good');
   }
 
-  _toggleArcaneStudy(armyId) {
-    if (!this.state) return;
-    const army = this.state.armies.find((a) => a.id === armyId);
-    if (!army) return;
-    const nextStance = army.stance === 'auto_research' ? 'hold' : 'auto_research';
-    const res = GameState.setArmyStance(this.state, armyId, nextStance);
-    if (res && res.ok === false) {
-      this.toast(res.reason || 'Cannot toggle arcane study.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(nextStance === 'auto_research' ? 'Mage dedicated to Arcane Study' : 'Arcane Study halted');
-  }
-
   _setArmyStance(armyId, stance) {
     if (!this.state) return;
     const res = GameState.setArmyStance(this.state, armyId, stance);
@@ -1113,9 +1102,9 @@ class ThronesOfAshApp {
     this.toast(res.message, 'good');
   }
 
-  _setResearchTarget(schoolId) {
+  _setResearchFocus(key) {
     if (!this.state) return;
-    GameState.setResearchTarget(this.state, this.state.playerNationId, schoolId);
+    GameState.setResearchFocus(this.state, this.state.playerNationId, key);
     sound.playClick();
     this._refreshUI();
   }
@@ -1596,121 +1585,53 @@ class ThronesOfAshApp {
     const headTag = (meta?.headCount || 1) > 1 ? ` ×${meta.headCount}` : '';
     const nationLabel = sideInfo?.nationName || (unit.side === 'attacker' ? 'Attacker' : 'Defender');
 
-    const fmtStat = (label, fullLabel, currVal, baseVal) => {
-      const c = Math.round(currVal ?? baseVal ?? 0);
-      const b = Math.round(baseVal ?? c);
-      const d = c - b;
-      const cls = d > 0 ? 'pos' : d < 0 ? 'neg' : '';
-      const deltaHtml = d !== 0 ? `<em class="stat-delta ${cls}">${d > 0 ? '+' : ''}${d}</em>` : '';
-      const tip = d !== 0
-        ? `${fullLabel}: ${c} (base ${b}, ${d > 0 ? '+' : ''}${d})`
-        : `${fullLabel}: ${c} (base ${b})`;
-      return `<div class="buc-stat ${cls}" title="${escapeHtml(tip)}"><span>${label}</span><strong class="${cls}">${c}${deltaHtml}</strong></div>`;
-    };
-
     const maxHpDelta = maxHp - Math.round(base.maxHp ?? maxHp);
     const maxHpDeltaHtml = maxHpDelta !== 0
       ? `<em class="stat-delta ${maxHpDelta > 0 ? 'pos' : 'neg'}">${maxHpDelta > 0 ? '+' : ''}${maxHpDelta}</em>`
       : '';
 
-    const statCellsHtml = [
-      fmtStat('ATT', 'Attack Skill', unit.att ?? base.att, base.att),
-      fmtStat('DEF', 'Defense Skill', unit.def ?? base.def, base.def),
-      fmtStat('STR', 'Strength', unit.str ?? base.str, base.str),
-      fmtStat('PROT', 'Armor Protection', unit.prot ?? base.prot, base.prot),
-      fmtStat('MR', 'Magic Resistance', unit.mr ?? base.mr, base.mr),
-      fmtStat('MOR', 'Morale', unit.morale ?? base.morale, base.morale),
-      fmtStat('PREC', 'Precision', unit.prec ?? base.prec, base.prec),
-      fmtStat('AP', 'Action Points / Speed', unit.ap ?? base.ap, base.ap),
-      `<div class="buc-stat" title="Kills: ${Math.round(unit.kills ?? 0)}${unit.damageDealt ? ` · Damage dealt: ${Math.round(unit.damageDealt)}` : ''}"><span>KILLS</span><strong>${Math.round(unit.kills ?? 0)}</strong></div>`,
-    ].join('');
-
-    // Weapon & Shield details
-    const w = meta?.weapon || def?.weapon || null;
-    let gearHtml = '';
-    if (w) {
-      const wDmg = Math.round(unit.dmg ?? w.dmg ?? base.dmg ?? 8);
-      const wBaseDmg = Math.round(w.baseDmg ?? base.dmg ?? wDmg);
-      const wDelta = wDmg - wBaseDmg;
-      const wDeltaHtml = wDelta !== 0
-        ? ` <em class="stat-delta ${wDelta > 0 ? 'pos' : 'neg'}">${wDelta > 0 ? '+' : ''}${wDelta}</em>`
-        : '';
-      const wTags = [];
-      if (w.type) wTags.push(w.type);
-      if (w.ap) wTags.push('AP');
-      if (w.an) wTags.push('AN');
-      if (w.magic) wTags.push('Magic');
-      if (w.range > 0) wTags.push(`Rng ${w.range}`);
-      if (w.aoe > 0) wTags.push(`AoE ${w.aoe}`);
-      if ((w.attacks || 1) > 1) wTags.push(`${w.attacks}×`);
-      let ammoReloadHtml = '';
-      if (w.range > 0 && unit.ammo != null) {
-        ammoReloadHtml += `<span class="buc-tag">Ammo ${unit.ammo}/${w.maxAmmo || w.ammo}</span>`;
-      }
-      if (w.reload > 0) {
-        ammoReloadHtml += unit.reloadCd > 0
-          ? `<span class="buc-tag buc-tag-warn">Reload ${unit.reloadCd}r</span>`
-          : `<span class="buc-tag buc-tag-good">Loaded</span>`;
-      }
-      gearHtml += `
-        <div class="buc-gear-row">
-          <span class="buc-gear-name">${escapeHtml(w.name || 'Weapon')}</span>
-          <span class="buc-gear-val num"><strong>${wDmg}</strong>${wDeltaHtml} <span class="dim">${escapeHtml(wTags.join(' · '))}</span></span>
-        </div>
-        ${ammoReloadHtml ? `<div class="buc-tag-row">${ammoReloadHtml}</div>` : ''}
-      `;
-    }
-    const plainRow = (name, figs) => `
-        <div class="buc-gear-row">
-          <span class="buc-gear-name">${escapeHtml(name)}</span>
-          <span class="buc-gear-val num dim">${escapeHtml(figs)}</span>
-        </div>`;
-    for (const o of meta?.otherWeapons || []) {
-      gearHtml += plainRow(o.name, `${Math.round(o.dmg)} · ${o.type || 'slash'}${(o.attacks || 1) > 1 ? ` · ${o.attacks}×` : ''}`);
-    }
-    // Gear and blessings can raise what the unit normally wears, so the figures come from the battle.
-    const worn = def ? getArms(def) : {};
-    for (const [where, piece, prot] of [
-      ['Head', worn.head, meta?.armour?.head], ['Body', worn.body, meta?.armour?.body], ['Hide', worn.natural, meta?.armour?.natural],
-    ]) {
-      if (prot) gearHtml += plainRow(piece?.name || { Head: 'Helmet', Body: 'Armour', Hide: 'Tough skin' }[where], `${where} ${Math.round(prot)}`);
-    }
-    if (meta?.shield) {
-      gearHtml += `
-        <div class="buc-gear-row">
-          <span class="buc-gear-name">${escapeHtml(meta.shield.name)}</span>
-          <span class="buc-gear-val num dim">Prot ${meta.shield.prot} · Parry ${meta.shield.parry}</span>
-        </div>
-      `;
-    }
-    if (meta?.items?.length) {
-      gearHtml += `
-        <div class="buc-gear-row">
-          <span class="buc-gear-name dim">Gear</span>
-          <span class="buc-gear-val">${escapeHtml(meta.items.join(', '))}</span>
-        </div>
-      `;
-    }
-
-    // Magic paths & Resistances
-    const extraBadges = [];
-    const pathsObj = meta?.paths || def?.paths || {};
-    const basePathsObj = meta?.basePaths || def?.paths || {};
-    const commBoost = unit.communionBoost || 0;
-    for (const [pKey, lvl] of Object.entries(pathsObj)) {
-      if (!lvl) continue;
-      const effLvl = lvl + commBoost;
-      const baseLvl = basePathsObj[pKey] || 0;
-      const pDelta = effLvl - baseLvl;
-      const pCol = MAGIC_PATHS[pKey]?.color || '#d4aa58';
-      const pDeltaStr = pDelta !== 0 ? ` <em class="stat-delta ${pDelta > 0 ? 'pos' : 'neg'}">${pDelta > 0 ? '+' : ''}${pDelta}</em>` : '';
-      extraBadges.push(`<span class="buc-path-pill" style="border-color:${pCol}55;color:${pCol}">${pKey}${effLvl}${pDeltaStr}</span>`);
-    }
-    if (unit.regenPct > 0) extraBadges.push(`<span class="buc-res-pill">Regen ${unit.regenPct}%</span>`);
-    if (unit.fireRes > 0) extraBadges.push(`<span class="buc-res-pill">Fire ${unit.fireRes}%</span>`);
-    if (unit.coldRes > 0) extraBadges.push(`<span class="buc-res-pill">Cold ${unit.coldRes}%</span>`);
-    if (unit.shockRes > 0) extraBadges.push(`<span class="buc-res-pill">Shock ${unit.shockRes}%</span>`);
-    if (unit.poisonRes > 0) extraBadges.push(`<span class="buc-res-pill">Poison ${unit.poisonRes}%</span>`);
+    // The same rows as every other unit card, as they stand in the fight, with what has changed beside them.
+    const now = (key) => Math.round(unit[key] ?? base[key] ?? 0);
+    const plain = def ? getArms(def) : { extras: [] };
+    const w = meta?.weapon || def?.weapon || { name: 'Weapon', dmg: base.dmg };
+    const wear = meta?.armour || {};
+    const piece = (name, prot) => (prot > 0 ? { name, prot: Math.round(prot) } : null);
+    const shooter = w.range > 0 && unit.ammo != null;
+    const body = fighterHtml({
+      unit: {
+        ...def,
+        ...Object.fromEntries(['att', 'def', 'str', 'prot', 'mr', 'morale', 'prec', 'ap'].map((key) => [key, now(key)])),
+        enc: meta?.enc ?? def?.enc ?? 0,
+        size: def?.size ?? unit.size ?? 1,
+        traits: meta?.traits || def?.traits || [],
+        paths: meta?.paths || def?.paths || {},
+        weapon: { ...w, dmg: Math.round(unit.dmg ?? w.dmg ?? 8) },
+      },
+      arms: meta ? {
+        sidearm: meta.sidearm,
+        extras: meta.extras || [],
+        offhand: meta.offhand,
+        shield: meta.shield,
+        natural: piece(plain.natural?.name || 'Tough skin', wear.natural),
+        body: piece(wear.bodyName || plain.body?.name || 'Armour', wear.body),
+        head: piece(wear.headName || plain.head?.name || 'Helmet', wear.head),
+      } : plain,
+      before: {
+        unit: { ...def, ...base, enc: def?.enc ?? meta?.enc ?? 0, size: def?.size ?? unit.size ?? 1, paths: meta?.basePaths || def?.paths || {}, weapon: { ...w, dmg: w.baseDmg ?? base.dmg } },
+        arms: plain,
+      },
+      boost: unit.communionBoost || 0,
+      items: meta?.items || [],
+      resists: [
+        [unit.regenPct, 'Regeneration', 'of its hit points come back each round'],
+        [unit.fireRes, 'Fire', 'less harm from fire'],
+        [unit.coldRes, 'Cold', 'less harm from cold'],
+        [unit.shockRes, 'Shock', 'less harm from lightning'],
+        [unit.poisonRes, 'Poison', 'less harm from poison'],
+      ].filter(([n]) => n > 0).map(([n, name, text]) => [`${name} ${n}%`, `${n}% ${text}.`]),
+      more: [['Kills', Math.round(unit.kills ?? 0), 'Kills', unit.damageDealt ? `${Math.round(unit.damageDealt)} damage dealt in this battle.` : 'No damage dealt yet.']],
+      shooting: !shooter ? '' : `${unit.ammo} of ${w.maxAmmo || w.ammo} shots left${w.reload > 0 ? unit.reloadCd > 0 ? `, reloading for ${unit.reloadCd}` : ', loaded' : ''}`,
+    });
 
     // Active augmentations & decreases
     const mods = Array.isArray(unit.mods) ? unit.mods : [];
@@ -1752,9 +1673,7 @@ class ThronesOfAshApp {
           </div>
         </div>
 
-        <div class="buc-stats-grid num">${statCellsHtml}</div>
-        ${gearHtml ? `<div class="buc-gear">${gearHtml}</div>` : ''}
-        ${extraBadges.length ? `<div class="buc-extra-row num">${extraBadges.join('')}</div>` : ''}
+        <div>${body}</div>
         ${modsHtml}
       </div>
     `;
@@ -2114,6 +2033,8 @@ try {
   console.warn('Sprite artwork unavailable; using silhouettes.', error);
 }
 const app = new ThronesOfAshApp();
+// Clicks made before this point would have been lost.
+document.getElementById('screen-setup').inert = false;
 const debugParam = new URLSearchParams(window.location.search).get('debug');
 if (debugParam === 'battle' || debugParam === '1') {
   app.launchEpicDebugBattle(0);

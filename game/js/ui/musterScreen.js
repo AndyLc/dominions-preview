@@ -6,10 +6,11 @@ import { getUnitDef } from '../data/units.js';
 import { BattlePlan } from './battlePlan.js';
 import { armyOrderStatus, cost, escapeHtml, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
 import { icon } from './icons.js';
-import { cardFor, UnitCardSlot } from './unitCard.js';
+import { cardFor, itemsAttr, UnitCardSlot } from './unitCard.js';
 
 /** Identical troops drawn one by one before the rest of a run is given as a number. */
 const RUN_SHOWN = 12;
+const READY = { joined: 'Here now', due: 'Ready next turn', later: 'Not ready next turn' };
 const WAITING = { capacity: 'Needs room', gold: 'Needs gold', iron: 'Needs iron', army: 'Needs an army', ready: 'Still training' };
 
 export class MusterScreen {
@@ -455,14 +456,14 @@ export class MusterScreen {
     this._paintPicks();
 
     for (const [card, places] of [[this.card, ['roster', 'strip', 'hosts']], [this.armyCard, ['hosts']]]) {
-      const first = card.shown ? null : places.map((k) => this.els[k].querySelector('[data-inspect]')).find(Boolean);
+      const first = card.shown || card.shut ? null : places.map((k) => this.els[k].querySelector('[data-inspect]')).find(Boolean);
       if (first) card.hover(first.dataset.inspect, cardFor(first));
       else card.refresh();
     }
 
     this.rendering = true;
     if (this.fresh) document.getElementById('btn-close-muster').focus({ preventScroll: true });
-    else if (focus) this.root.querySelector(focus)?.focus({ preventScroll: true });
+    else if (focus) this._refocus(focus);
     if (this.fresh && this.focusArmyId) {
       this.els.hosts.querySelector(`[data-host="${CSS.escape(this.focusArmyId)}"]`)?.scrollIntoView({ block: 'nearest' });
     }
@@ -470,13 +471,23 @@ export class MusterScreen {
     this.fresh = false;
   }
 
-  /** A selector that finds the same control again after a re-render. */
+  /** What finds the same control again after a re-render, or its neighbour if it is gone. */
   _keyOf(el) {
     const data = el?.dataset;
     if (!(data?.action || data?.plan) || !this.root.contains(el)) return null;
-    return Object.entries(data)
-      .map(([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`)
-      .join('');
+    const attr = ([k, v]) => `[data-${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${CSS.escape(v)}"]`;
+    const alike = attr(data.action ? ['action', data.action] : ['plan', data.plan]);
+    return {
+      exact: Object.entries(data).map(attr).join(''),
+      alike,
+      at: [...this.root.querySelectorAll(alike)].indexOf(el),
+    };
+  }
+
+  _refocus({ exact, alike, at }) {
+    const others = [...this.root.querySelectorAll(alike)];
+    const el = this.root.querySelector(exact) || others[Math.min(at, others.length - 1)] || document.getElementById('btn-close-muster');
+    el.focus({ preventScroll: true });
   }
 
   _keepPicks() {
@@ -553,7 +564,7 @@ export class MusterScreen {
       : `<button class="join-btn" data-action="join-here" data-army-id="${id}" type="button">Send recruits here</button>`;
     return `
       <article class="host-lane${lane === this.focusArmyId ? ' selected' : ''}" data-host="${id}" style="--fig:${size}px">
-        <div class="lane-head"${inspect ? ` data-inspect="${escapeHtml(inspect)}"` : ''}>
+        <div class="lane-head"${inspect ? ` data-inspect="${escapeHtml(inspect)}"${itemsAttr(army.items)}` : ''}>
           ${portrait}
           <div class="lane-text">
             <strong>${escapeHtml(name)}</strong>
@@ -576,7 +587,7 @@ export class MusterScreen {
     if (!army) return '';
     const group = (kind, unit, label, count, leader) => `
       <div class="squad">
-        <div class="squad-figs" data-unit="${escapeHtml(kind)}" data-inspect="${escapeHtml(unit.id)}"
+        <div class="squad-figs" data-unit="${escapeHtml(kind)}" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(leader?.items)}
           style="--art:url('${unitArt(unit, this.faction, leader ? 'mage' : 'infantry')}')">
           ${Array.from({ length: count }, (_, i) => `<i class="fig${leader ? ' leader' : ''}" data-key="${escapeHtml(kind)}|${i}"></i>`).join('')}
         </div>
@@ -585,11 +596,11 @@ export class MusterScreen {
       </div>`;
     const leaders = (army.subCommanders || []).map((sub, i) => {
       const unit = getUnitDef(sub.unitId);
-      return unit ? group(`sub:${i}`, unit, sub.name || unit.name, 1, true) : '';
+      return unit ? group(`sub:${i}`, unit, sub.name || unit.name, 1, sub) : '';
     });
     const squads = troopsIn(army).map((sq) => {
       const unit = getUnitDef(sq.unitId);
-      return unit ? group(sq.unitId, unit, unit.name, sq.count, false) : '';
+      return unit ? group(sq.unitId, unit, unit.name, sq.count, null) : '';
     });
     return [...leaders, ...squads].join('');
   }
@@ -619,7 +630,7 @@ export class MusterScreen {
         `<button class="view-tab" data-action="roster-tab" data-tab="${kind}" type="button">${label}</button>`).join('')}</div>
       ${kinds.map(([kind, label, list]) => `
         <section data-kind="${kind}"><h3>${label}</h3>
-          <div class="unit-grid">${list.map((u) => this._unitHtml(state, u, totals, ordered(u.id))).join('')}</div>
+          <div class="unit-grid${kind === 'commanders' ? ' is-wide' : ''}">${list.map((u) => this._unitHtml(state, u, totals, ordered(u.id))).join('')}</div>
         </section>`).join('')}
     `;
   }
@@ -655,16 +666,25 @@ export class MusterScreen {
     const orders = GameState.listMusterOrders(state, tile.id);
     let waiting = training.some((t) => t.turnsLeft > 1);
     // Paid for and in training: these can no longer be taken back.
-    const figures = training.map((t) => this._runHtml(t, t.turnsLeft > 1 ? 'later' : 'due'));
+    const parts = training.map((t) => ({ ...t, state: t.turnsLeft > 1 ? 'later' : 'due', when: t.turnsLeft > 1 ? `Ready in ${t.turnsLeft} turns` : '' }));
     for (const order of orders) {
       if (order.from === 'joined') {
-        figures.push(this._runHtml(order, 'joined'));
+        parts.push({ ...order, state: 'joined' });
         continue;
       }
       const ready = Math.min(order.count, soon.get(order.at) || 0);
       soon.set(order.at, (soon.get(order.at) || 0) - ready);
       waiting ||= ready < order.count;
-      figures.push(this._runHtml({ ...order, count: ready }, 'due'), this._runHtml({ ...order, count: order.count - ready }, 'later'));
+      parts.push({ ...order, count: ready, state: 'due' }, { ...order, count: order.count - ready, state: 'later' });
+    }
+    // A run of one unit folds as a whole, whatever part of it is ready.
+    const figures = [];
+    let run = null;
+    for (const part of parts.filter((p) => p.count > 0)) {
+      if (run?.unitId !== part.unitId) run = { unitId: part.unitId, room: RUN_SHOWN };
+      const shown = part.count <= run.room + 1 ? part.count : run.room;
+      run.room = Math.max(0, run.room - shown);
+      figures.push(this._runHtml(part, shown));
     }
     const uniqueName = state.nations[state.playerNationId].uniqueResource?.name;
     const short = training.length && !tile.recruitQueue?.length ? 'ready' : reason;
@@ -681,23 +701,21 @@ export class MusterScreen {
     `;
   }
 
-  /** The figures of one order. A very long run ends in one figure that stands for the rest. */
-  _runHtml({ unitId, count, from = '', at = '' }, when) {
-    if (!(count > 0)) return '';
+  /** The figures of one order, `shown` of them one by one and the rest as a single figure with a number. */
+  _runHtml({ unitId, count, state, when = '', from = '', at = '' }, shown) {
     const unit = getUnitDef(unitId);
     const id = escapeHtml(unitId);
     const name = escapeHtml(unit?.name || unitId);
-    const said = { joined: 'here now', due: 'ready next turn', later: 'not ready next turn' }[when];
+    const ready = when || READY[state];
+    const said = ready.toLowerCase();
     const art = `<img src="${unitArt(unit, this.faction)}" alt="" draggable="false" />${unitMark(unit)}`;
-    const single = count > RUN_SHOWN + 1 ? RUN_SHOWN : count;
+    // Shift-click takes back five of the run, whichever figure of it was clicked.
     const figure = (n, more = false) => `
-      <button class="strip-unit ${when}" data-action="take-back" data-count="${n}" data-order-unit="${id}" data-inspect="${id}" data-at="${at}" type="button"
-        title="${more ? `${n} more ` : ''}${name}, ${said}. ${from ? 'Click to take one back.' : 'Already in training.'}"
-        aria-label="${more ? `${n} more ` : ''}${name}, ${said}, ${from ? 'take one back' : 'already in training'}"${from ? ` data-chip="${from}"` : ' aria-disabled="true"'}>
+      <button class="strip-unit ${state}" data-action="take-back" data-count="${more ? n : count}" data-order-unit="${id}" data-inspect="${id}" data-when="${ready}" data-at="${at}" type="button"
+        title="${more ? `${n}${shown ? ' more' : ''} ` : ''}${name}, ${said}. ${from ? 'Click to take one back.' : 'Already in training.'}"
+        aria-label="${more ? `${n}${shown ? ' more' : ''} ` : ''}${name}, ${said}, ${from ? 'take one back' : 'already in training'}"${from ? ` data-chip="${from}"` : ' aria-disabled="true"'}>
         ${art}${more ? `<span class="num">+${n}</span>` : ''}
       </button>`;
-    // Shift-click takes back five of the run, whichever figure of it was clicked.
-    return Array.from({ length: single }, () => figure(1).replace('data-count="1"', `data-count="${count}"`)).join('') +
-      (count > single ? figure(count - single, true) : '');
+    return figure(1).repeat(shown) + (count > shown ? figure(count - shown, true) : '');
   }
 }

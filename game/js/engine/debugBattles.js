@@ -4,6 +4,7 @@
 // without modifying any active campaign state or saves.
 // ============================================================================
 
+import { PATH_LIST, SCHOOL_LIST } from '../data/constants.js';
 import { FACTIONS_BY_ID, PRETENDER_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { MAX_ENTITIES_PER_SIDE, simulateBattle } from './combat.js';
@@ -77,15 +78,7 @@ export const EPIC_DEBUG_PRESETS = [
   },
 ];
 
-const FULL_RESEARCH = {
-  conjuration: 5,
-  alteration: 5,
-  evocation: 5,
-  enchantment: 5,
-  thaumaturgy: 5,
-  blood: 5,
-  construction: 5,
-};
+const FULL_RESEARCH = Object.fromEntries([...PATH_LIST, ...SCHOOL_LIST].map((key) => [key, 5]));
 
 function classifyUnit(u) {
   if (u.role === 'siege') return 'siege';

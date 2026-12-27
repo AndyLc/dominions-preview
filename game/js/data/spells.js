@@ -1,5 +1,5 @@
 // Spells (80 Combat Spells, Strategic Rituals & Global Enchantments) & Artifacts (32 Forgeable Items)
-// Inspired by Dominions 6 across 7 Research Schools, 8 Magic Paths, and Tiers 0-5.
+// Inspired by Dominions 6 across 6 Research Schools, 8 Magic Paths, and Tiers 0-5.
 
 export const SPELLS = [
   // =========================================================================
@@ -141,7 +141,7 @@ export const SPELLS = [
   {
     id: 'leech',
     name: 'Sanguine Leech',
-    school: 'blood',
+    school: 'evocation',
     tier: 0,
     path: 'B',
     pathLevel: 1,
@@ -401,7 +401,7 @@ export const SPELLS = [
   {
     id: 'summon_imps',
     name: 'Summon Imps',
-    school: 'blood',
+    school: 'conjuration',
     tier: 1,
     path: 'B',
     pathLevel: 1,
@@ -712,7 +712,7 @@ export const SPELLS = [
   {
     id: 'hell_power',
     name: 'Hell Power',
-    school: 'blood',
+    school: 'enchantment',
     tier: 2,
     path: 'B',
     pathLevel: 2,
@@ -730,7 +730,7 @@ export const SPELLS = [
   {
     id: 'life_drain',
     name: 'Life Drain',
-    school: 'blood',
+    school: 'evocation',
     tier: 2,
     path: 'B',
     pathLevel: 2,
@@ -1097,7 +1097,7 @@ export const SPELLS = [
   {
     id: 'blood_vengeance',
     name: 'Blood Vengeance',
-    school: 'blood',
+    school: 'thaumaturgy',
     tier: 3,
     path: 'B',
     pathLevel: 3,
@@ -1135,7 +1135,7 @@ export const SPELLS = [
   {
     id: 'summon_blood_devils',
     name: 'Pact of Blood Devils',
-    school: 'blood',
+    school: 'conjuration',
     tier: 3,
     path: 'B',
     pathLevel: 2,
@@ -1327,7 +1327,7 @@ export const SPELLS = [
   {
     id: 'blood_feast',
     name: 'Crimson Feast',
-    school: 'blood',
+    school: 'enchantment',
     tier: 4,
     path: 'B',
     pathLevel: 3,
@@ -1463,7 +1463,7 @@ export const SPELLS = [
   {
     id: 'blood_rain',
     name: 'Blood Rain',
-    school: 'blood',
+    school: 'evocation',
     tier: 5,
     path: 'B',
     pathLevel: 4,
@@ -1481,7 +1481,7 @@ export const SPELLS = [
   {
     id: 'summon_pit_fiend',
     name: 'Summon Pit Fiend',
-    school: 'blood',
+    school: 'conjuration',
     tier: 5,
     path: 'B',
     pathLevel: 4,
@@ -1519,7 +1519,7 @@ export const SPELLS = [
   {
     id: 'infernal_tempest',
     name: 'Infernal Tempest',
-    school: 'blood',
+    school: 'evocation',
     tier: 5,
     path: 'F',
     pathLevel: 4,
@@ -1763,7 +1763,7 @@ export const ARTIFACTS = [
     pathLevel: 1,
     gemCost: 3,
     bonuses: { research: 12, prec: 2 },
-    desc: 'Enchanted feather that accelerates Arcane Study (+12 RP) and sharpens spell precision.',
+    desc: 'Enchanted feather that writes on its own: +12 research a turn, and sharper aim for spells.',
   },
   {
     id: 'amulet_resilience',
@@ -1980,7 +1980,7 @@ export const ARTIFACTS = [
     pathLevel: 2,
     gemCost: 8,
     bonuses: { research: 24, mr: 3, prec: 3, penBonus: 2 },
-    desc: 'Forbidden grimoire (+24 RP, +2 Spell Penetration) turning any mage into a peerless sage.',
+    desc: 'Forbidden grimoire (+24 research a turn, +2 Spell Penetration) turning any mage into a peerless sage.',
   },
   {
     id: 'chalice_vitae',
@@ -2262,4 +2262,14 @@ export function hasAnyEquippedItem(items) {
 
 export function isOffhandLockedByTwoHand(items) {
   return Boolean(items?.hand1 && ARTIFACTS_BY_ID[items.hand1]?.slot === 'two_hand');
+}
+
+/**
+ * A level-n spell needs level n in both its element and its school. Cantrips need neither,
+ * and a realm knows its own national spells up to level 2 from the start.
+ */
+export function knowsSpell(levels, nationalSpells, spell) {
+  if (spell.tier === 0) return true;
+  if (spell.tier <= 2 && nationalSpells?.includes(spell.id)) return true;
+  return (levels?.[spell.path] || 0) >= spell.tier && (levels?.[spell.school] || 0) >= spell.tier;
 }

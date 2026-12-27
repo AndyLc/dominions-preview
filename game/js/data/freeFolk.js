@@ -39,7 +39,7 @@ const ROWS = [
     { traits: ['mountaineer'], wardrobe: CLAN, desc: 'He owns forty cows and the pass, and will die for either.' }],
   ['ind_hill_giant', 'Hill Giant', 'monster', 'berserker', [48, 11, 11, 13, 21, 10, 8, 8, 4, 4, 2, 13], [42, 6, 4], hit('Uprooted Pine', 12, 'blunt', 4, { ap: true }),
     { traits: ['trample', 'mountaineer', 'siege'], naturalProt: 6, wardrobe: GIANT, desc: 'He is not angry. You are standing on his dinner.' }],
-  ['ind_giant_chief', 'Hill Giant Chief', 'commander', 'skald', [66, 14, 12, 15, 23, 12, 10, 9, 4, 4, 2, 13], [150, 20, 5], hit('Mill-Beam Maul', 15, 'blunt', 4, { ap: true }),
+  ['ind_giant_chief', 'Hill Giant Chief', 'commander', 'troll', [66, 14, 12, 15, 23, 12, 10, 9, 4, 4, 2, 13], [150, 20, 5], hit('Mill-Beam Maul', 15, 'blunt', 4, { ap: true }),
     { traits: ['fear', 'trample', 'mountaineer', 'siege'], naturalProt: 7, wardrobe: GIANT, desc: 'The necklace is made of door knockers.' }],
   ['ind_ogre', 'Ogre', 'monster', 'abomination', [36, 9, 9, 11, 18, 9, 7, 7, 4, 3, 2, 12], [28, 4, 3], hit('Studded Tree-Limb', 11, 'blunt', 3),
     { traits: ['siege'], extras: [body('Bite', 3, 'pierce')], naturalProt: 6, wardrobe: GIANT, desc: 'It will eat the horse first if you let it.' }],

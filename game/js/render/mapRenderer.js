@@ -3047,6 +3047,7 @@ export class MapRenderer {
     if (known && spireDef && tile.zoneName) lines.push({text:tile.zoneName,color:'#c6b993',size:11});
     if (spireDef?.researchBonus) yields.push(`+${spireDef.researchBonus} Research`);
     if (spireDef?.loot) lines.push({ text: prov.looted ? 'Treasury plundered' : spireDef.desc, color: '#d7ae66', size: 11 });
+    if (known && prov.library) yields.push('Library');
     if (known && prov.goldIncome) yields.push(`+${prov.goldIncome} Gold`);
     if (known && prov.ironIncome) yields.push(`+${prov.ironIncome} Iron`);
     if (yields.length > 0) {

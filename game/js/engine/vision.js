@@ -12,7 +12,9 @@ export const UNSEEN = 0, REMEMBERED = 1, VISIBLE = 2;
 
 const SIGHT = { land: 2, landmark: 3, fort: 5, capital: 6, host: 4, flyers: 6 };
 // Facts that change as rivals plunder, build or settle, so they are kept as last seen.
-const LAND_FACTS = ['looted', 'goldIncome', 'ironIncome', 'population'];
+const LAND_FACTS = ['goldIncome', 'ironIncome', 'population'];
+// Rare enough that only the tiles that have them say so. Saves stay small.
+const LAND_MARKS = { looted: false, library: false };
 const cache = new WeakMap();
 
 function hash(...parts) {
@@ -103,7 +105,7 @@ export function updateVision(state) {
     memory.lastSeen[p.id] = state.turn;
     memory.owner[p.id] = p.ownerId ?? null;
     memory.site[p.id] = p.poi ?? null;
-    memory.land[p.id] = Object.fromEntries(LAND_FACTS.map((key) => [key, p[key]]));
+    memory.land[p.id] = Object.fromEntries([...LAND_FACTS, ...Object.keys(LAND_MARKS).filter((key) => p[key])].map((key) => [key, p[key]]));
     const report = {};
     if (p.ownerId !== me) {
       if (p.garrison?.length) {
@@ -218,6 +220,7 @@ function knownTile(state, v, p) {
   // Works raised since the last visit stay unknown.
   const changed = poi !== undefined && poi !== (p.poi ?? null);
   return override(p, {
+    ...LAND_MARKS,
     ...memory.land[p.id],
     ...(changed && { poi, spire: poi === null ? null : p.spire }),
     ownerId, garrison: report.garrison || [], people: report.people || null, fortHp: report.fortHp || 0, wallHp: report.fortHp || 0,

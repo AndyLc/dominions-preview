@@ -64,19 +64,38 @@ export const RESEARCH_SCHOOLS = {
     color: '#a87be8',
     desc: 'Mind blasts, soul slaying, fear, communions, and astral teleportation.',
   },
-  blood: {
-    id: 'blood',
-    name: 'Blood Magic',
-    short: 'Blood',
-    color: '#c42b3b',
-    desc: 'Dark pacts, demonic hordes, life drain, and blood vengeance.',
-  },
 };
 
 export const SCHOOL_LIST = Object.keys(RESEARCH_SCHOOLS);
 
-// Streamlined 5-tier research curve so campaigns reach epic spells in 15-35 turns
-export const RESEARCH_TIER_COSTS = [0, 35, 90, 180, 320, 520];
+// Points to reach each level of an element or a school.
+export const RESEARCH_TIER_COSTS = [0, 12, 40, 100, 200, 340];
+/** Cost to discover an element nobody can teach. */
+export const EXPERIMENT_COST = 60;
+/** What a mage gives per turn for each magic level: this much to the element, and as much again to its schools. */
+export const RESEARCH_PER_LEVEL = 2;
+/** The schools each element teaches. */
+export const PATH_SCHOOLS = {
+  F: ['evocation', 'conjuration'],
+  A: ['evocation', 'alteration'],
+  W: ['evocation', 'alteration'],
+  E: ['construction', 'alteration'],
+  S: ['thaumaturgy', 'enchantment'],
+  D: ['enchantment', 'conjuration', 'thaumaturgy'],
+  N: ['conjuration', 'enchantment'],
+  B: ['conjuration', 'evocation'],
+};
+/** How fast mages study by where they stand, plus the flat research of a court and of each castle. */
+export const RESEARCH_PLACES = {
+  field: { id: 'field', name: 'In the field', mult: 1 },
+  castle: { id: 'castle', name: 'Castle', mult: 1.5 },
+  archive: { id: 'archive', name: 'Archive', mult: 2 },
+  library: { id: 'library', name: 'Library', mult: 2.5 },
+  shrine: 2,
+  court: 8,
+  fort: 3,
+};
+export const FACTION_RESEARCH = { vael: 1.12, abyss: 1.08, aethel: 1.08 };
 export const MAX_RESEARCH_TIER = 5;
 
 export const TERRAIN_TYPES = {
@@ -393,7 +412,7 @@ export const DOMINION_SCALES = [
   { id: 'heat', neg: 'Cold', pos: 'Heat', desc: 'Matches your faction climate; harsh mismatch adds fatigue in battle.' },
   { id: 'growth', neg: 'Death', pos: 'Growth', desc: 'Growth boosts Gold & healing; Death empowers Undead & yields Corpses.' },
   { id: 'luck', neg: 'Misfortune', pos: 'Luck', desc: 'Luck boosts Gold (+3%/pt) & windfalls; Misfortune triggers losses & unrest.' },
-  { id: 'magic', neg: 'Drain', pos: 'Magic', desc: 'Magic boosts Research (+12%/pt) & reduces spell fatigue; Drain raises MR.' },
+  { id: 'magic', neg: 'Drain', pos: 'Magic', desc: 'Magic boosts Research (+8%/pt) & reduces spell fatigue; Drain raises MR.' },
 ];
 
 export const BLESS_EFFECTS = [
@@ -414,7 +433,6 @@ export const ARMY_STANCES = {
   siege: { id: 'siege', name: 'Maintain Siege', icon: '🧱', desc: 'Sustains siege lines against adjacent hostile walls (+35% sapper wall damage/turn).' },
   storm: { id: 'storm', name: 'Storm Castle', icon: '🔥', desc: 'Launches an immediate all-out assault against an adjacent enemy fortification.' },
   preach: { id: 'preach', name: 'Preach', icon: '☀', desc: 'Priest preaches your faith to spread Dominion candles here each turn.' },
-  auto_research: { id: 'auto_research', name: 'Research', icon: '📜', desc: 'Mage studies arcane lore in friendly territory contributing full Research/turn.' },
   auto_search: { id: 'auto_search', name: 'Site Search', icon: '✦', desc: 'Mage roams friendly territory discovering hidden Magic Sites & gems.' },
   auto_expand: { id: 'auto_expand', name: 'Auto-Expand', icon: '🏴', desc: 'Automatically marches into weaker independent or rival territories.' },
   guard: { id: 'guard', name: 'Hold Ground', icon: '🛡', desc: 'Holds current position ready to defend (+1 Defence).' },

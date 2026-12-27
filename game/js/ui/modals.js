@@ -10,10 +10,6 @@ import { FACTIONS_BY_ID } from '../data/factions.js';
 import {
   MAGIC_PATHS,
   PATH_LIST,
-  RESEARCH_SCHOOLS,
-  SCHOOL_LIST,
-  RESEARCH_TIER_COSTS,
-  MAX_RESEARCH_TIER,
   SPIRE_TYPES,
 } from '../data/constants.js';
 import {
@@ -33,6 +29,7 @@ import { unitArt } from './format.js';
 import { icon, pathIcon } from './icons.js';
 import { getArmyMagePaths, getCommanderPaths } from './commandPanel.js';
 import { renderManage } from './managePanel.js';
+import { renderResearch } from './researchPanel.js';
 import { sound } from '../audio.js';
 
 function escapeHtml(str) {
@@ -328,7 +325,7 @@ export class ModalManager {
     }
 
     const guidance = {
-      research: 'Choose one school. Your mages study it automatically each turn. Battle spells marked with gems burn only what the caster carries.',
+      research: 'A spell needs its element and its school at its level, and a caster strong enough in that element.',
       rituals: 'Choose a mage and a target. Each mage can cast once per turn. Rituals spend treasury gems, not the gems mages carry.',
       forge: 'Forge with treasury gems, then equip an item from the vault.',
     };
@@ -339,71 +336,12 @@ export class ModalManager {
     ]);
 
     if (this.activeTab === 'research') {
-      this._renderResearchTab(player);
+      renderResearch(this.elBody, this.state, this.loreKey);
     } else if (this.activeTab === 'rituals') {
       this._renderRitualsTab(player);
     } else {
       this._renderForgeTab(player);
     }
-  }
-
-  _renderResearchTab(player) {
-    const state = this.state;
-    const income = GameState.getNationIncome(state, player.id);
-    const rate = Math.round(income?.research || 0);
-    const activeSchool = player.research?.targetSchool || 'evocation';
-
-    const schoolCards = SCHOOL_LIST.map((sid) => {
-      const s = RESEARCH_SCHOOLS[sid];
-      const lv = player.research?.levels?.[sid] || 0;
-      const pts = player.research?.progress?.[sid] || 0;
-      const nextCost = lv < MAX_RESEARCH_TIER ? RESEARCH_TIER_COSTS[lv + 1] || 100 : 100;
-      const pct = lv >= MAX_RESEARCH_TIER ? 100 : Math.min(100, Math.round((pts / nextCost) * 100));
-      const isActive = sid === activeSchool;
-      const turns = Math.ceil((nextCost - pts) / Math.max(1, rate));
-
-      // Preview next tier unlocks
-      let nextUnlocks = [];
-      if (lv < MAX_RESEARCH_TIER) {
-        if (sid === 'construction') {
-          nextUnlocks = ARTIFACTS.filter((a) => a.tier === lv + 1)
-            .slice(0, 3)
-            .map((a) => a.name);
-        } else {
-          nextUnlocks = SPELLS.filter((sp) => sp.school === sid && sp.tier === lv + 1)
-            .slice(0, 3)
-            .map((sp) => sp.gemCost > 0
-              ? `${sp.name} (${sp.gemCost} ${MAGIC_PATHS[sp.path].name} gem${sp.gemCost === 1 ? '' : 's'}${sp.kind === 'combat' ? '' : ', ritual'})`
-              : sp.name);
-        }
-      }
-
-      return `
-        <button class="school-card${isActive ? ' active' : ''}" data-action="set-research" data-school="${escapeHtml(sid)}" type="button" aria-pressed="${isActive}" ${lv >= MAX_RESEARCH_TIER ? 'disabled' : ''}>
-          <div class="school-head">
-            <span class="school-name">${isActive ? icon('check', 16) : ''} ${escapeHtml(s.name)} <small>Level ${lv}</small></span>
-            <span class="badge ${isActive ? 'badge-bronze' : ''} num">${lv >= MAX_RESEARCH_TIER ? 'Mastered' : `${turns} turn${turns === 1 ? '' : 's'}`}</span>
-          </div>
-          <div class="school-desc">${escapeHtml(s.desc)}</div>
-          <div class="progress-track" title="${pts} / ${nextCost} research"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <div class="school-unlocks">
-            ${
-              lv >= MAX_RESEARCH_TIER
-                ? 'All levels unlocked.'
-                : `Next: ${escapeHtml(nextUnlocks.join(', ') || `Level ${lv + 1}`)}`
-            }
-          </div>
-        </button>
-      `;
-    }).join('');
-
-    this.elBody.innerHTML = `
-      <div class="research-banner">
-        <span>Studying <strong>${escapeHtml(RESEARCH_SCHOOLS[activeSchool]?.name || activeSchool)}</strong></span>
-        <span class="badge badge-arcane num">${icon('scroll', 14)} +${rate} research / turn</span>
-      </div>
-      <div class="school-grid">${schoolCards}</div>
-    `;
   }
 
   _pendingMagicOrders(player, kind) {
@@ -468,7 +406,7 @@ export class ModalManager {
         const meta = MAGIC_PATHS[sp.path] || { color: '#b89558', name: sp.path };
         const ours = targetProv.ownerId === player.id;
         let reason = '';
-        if (!eligible.length) reason = `Needs ${meta.name} ${sp.pathLevel}`;
+        if (!eligible.length) reason = `Needs a ${meta.name} ${sp.pathLevel} mage`;
         else if (eligible.every(cmd => cmd.actedThisTurn || state.orders.some(o =>
           o.kind === 'ritual' && o.army === caster.id && o.slot === caster.subCommanders.indexOf(cmd)))) reason = 'Ritual ordered';
         else if (stock < cost) reason = `Needs ${cost} ${meta.name} gem${cost === 1 ? '' : 's'}`;
@@ -478,7 +416,7 @@ export class ModalManager {
         else if (sp.effect === 'teleport' && targetProv.id === caster.provinceId) reason = 'Choose another tile';
         const canCast = !reason;
         const action = sp.effect === 'teleport' && !ours ? 'Plan attack' : 'Plan ritual';
-        const btnLabel = reason || `${action} · ${cost} ${meta.name} gem${cost === 1 ? '' : 's'}`;
+        const btnLabel = reason || action;
         const desc = sp.effect === 'site_search_ritual'
           ? 'Reveal hidden magic sites in your territory at and around the target.'
           : (sp.desc || '').replace(/^(Strategic Ritual|Global Enchantment):\s*/, '');
@@ -491,7 +429,7 @@ export class ModalManager {
             </div>
             <div class="ledger-card-desc">${escapeHtml(desc)}</div>
             <div class="ledger-card-foot">
-              <span class="dim">${sp.kind === 'global' ? 'All territories' : escapeHtml(targetProv.name)}</span>
+              <span class="dim">${cost} ${meta.name} gem${cost === 1 ? '' : 's'}, ${sp.kind === 'global' ? 'all territories' : escapeHtml(targetProv.name)}</span>
               <button
                 class="btn btn-sm ${canCast ? 'btn-bronze' : 'btn-iron'}"
                 data-action="cast-ritual"
@@ -536,7 +474,7 @@ export class ModalManager {
         <div class="path-pill-row">${gemPills || '<span class="dim">No gems free in the treasury</span>'}</div>
       </div>
       <div class="card-grid-2">
-        ${ritualCards || '<div class="muted-note">Study Conjuration to unlock summoning rituals, or recruit mages with new kinds of magic.</div>'}
+        ${ritualCards || '<div class="muted-note">No rituals known yet. They come with higher levels of an element and a school, or with new kinds of mage.</div>'}
       </div>
     `;
   }
@@ -663,9 +601,9 @@ export class ModalManager {
         const canForge = unlocked && stock >= gemCost;
         const meta = MAGIC_PATHS[art.path] || { name: art.path, color: '#b89558' };
 
-        let btnText = `Forge · ${gemCost} ${meta.name} gems`;
+        let btnText = 'Forge';
         if (constLv < art.tier) btnText = `Needs Construction ${art.tier}`;
-        else if (!availableIds.has(art.id)) btnText = `Needs ${meta.name} ${art.pathLevel || 1} mage`;
+        else if (!availableIds.has(art.id)) btnText = `Needs a ${meta.name} ${art.pathLevel || 1} mage`;
         else if (stock < gemCost) btnText = `Needs ${gemCost} ${meta.name} gems`;
 
         return `
@@ -676,7 +614,8 @@ export class ModalManager {
             </div>
             <div class="ledger-card-desc">${escapeHtml(formatArtifactSpecs(art))}</div>
             <div class="ledger-card-foot">
-              <span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(art.path, 12)} ${meta.name} ${art.pathLevel || 1} · ${stock} in treasury</span>
+              <span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(art.path, 12)} ${meta.name} ${art.pathLevel || 1}</span>
+              <span class="dim ledger-cost">${gemCost} ${meta.name} gem${gemCost === 1 ? '' : 's'}, ${stock} held</span>
               <button
                 class="btn btn-sm ${canForge ? 'btn-bronze' : 'btn-iron'}"
                 data-action="forge-artifact"
@@ -704,9 +643,9 @@ export class ModalManager {
             )
             .join('')}
         </div>
-        ${nextTier ? player.research.targetSchool === 'construction'
-          ? '<span class="dim">Studying Construction</span>'
-          : '<button type="button" class="btn btn-sm btn-bronze" data-action="set-research" data-school="construction">Research Construction</button>' : ''}
+        ${nextTier ? GameState.getLore(state, player.id).focus.school === 'construction'
+          ? '<span class="dim">Construction is the priority</span>'
+          : '<button type="button" class="btn btn-sm btn-bronze" data-action="set-research" data-lore="construction">Make Construction the priority</button>' : ''}
         ${hasLaterGear ? `
           <button class="btn btn-sm btn-iron" type="button" data-action="toggle-locked-gear" aria-pressed="${this.showLockedGear}">
             ${this.showLockedGear ? 'Hide later levels' : 'Show all levels'}
@@ -1057,25 +996,33 @@ export class ModalManager {
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">3. Dominions 6 Commander Orders</div>
+          <div class="ledger-card-title">3. Commander Orders</div>
           <div class="ledger-card-desc">
-            Commanders can <strong>Sneak</strong> (−1 MP stealth march), <strong>Hide</strong> (conceal from enemy pursuit + ambush bonus), <strong>Maintain Siege</strong> (+35% wall damage), <strong>Storm Castle</strong> (direct breach assault), and <strong>Construct</strong> Watchtowers, Citadels, or Temple Shrines. Priests also <strong>Preach</strong> &amp; <strong>Sanctify</strong>; Mages <strong>Study</strong>, <strong>Search</strong>, &amp; cast <strong>Rituals</strong>.
+            Commanders can <strong>Sneak</strong> (−1 MP stealth march), <strong>Hide</strong> (conceal from enemy pursuit + ambush bonus), <strong>Maintain Siege</strong> (+35% wall damage), <strong>Storm Castle</strong> (direct breach assault), and <strong>Build</strong> Watchtowers, Citadels, Temple Shrines, or a Library inside a castle. Priests also <strong>Preach</strong> &amp; <strong>Sanctify</strong>; Mages <strong>Search</strong> &amp; cast <strong>Rituals</strong>.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">4. Battles</div>
+          <div class="ledger-card-title">4. Research</div>
+          <div class="ledger-card-desc">
+            Research needs no orders. Every mage adds each turn to the elements it knows and to their schools, faster in a castle, an archive or a shrine of its element, and fastest in a castle with a <strong>Library</strong>.
+            <br />Your court and buildings add to one priority element and school. Choose them under <strong>Magic</strong>.
+            <br />A level 2 Fire spell of Evocation needs Fire 2, Evocation 2 and a mage with enough Fire to cast it.
+          </div>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-title">5. Battles</div>
           <div class="ledger-card-desc">
             <strong>Battle plan</strong> sets where each group stands, its formation, its orders and the spells your mages cast. Split a unit into groups to post them apart. When a fight begins you can still move groups and change orders and spells before you press <strong>Start</strong>.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">5. End Turn (Two-Phase WeGo)</div>
+          <div class="ledger-card-title">6. End Turn (Two-Phase WeGo)</div>
           <div class="ledger-card-desc">
             Press <strong>Space</strong> to resolve turns: Phase 1 standard marches execute first, then Phase 2 reactive pursuits intercept moving enemies, followed by battles, sieges, construction, and recruitment. Capture and hold enough <strong>Ascension Thrones</strong> to win.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">6. Independents</div>
+          <div class="ledger-card-title">7. Independents</div>
           <div class="ledger-card-desc">
             Every den, camp, crypt and cove on the map has a population. It grows, sends out bands, and settles new ground when it is crowded. March onto the home to end it for good; each one pays gold and gems. Raiders pillage open land and capture villages and mines left unguarded, so garrison your borders. Each people keeps to its own country and every group goes by a name of its own, so the Amazons of a deep wood and the hill clans above it field quite different troops. Not everyone wants a fight: hoburgs, stags and the fae leave you alone until you strike first or crowd their woods. They all fight each other too, and what you clear out may have been keeping something worse away.
           </div>
@@ -1115,8 +1062,15 @@ export class ModalManager {
         this.callbacks.onCancelOrder?.(Number(btn.dataset.index));
         break;
       case 'set-research':
-        this.callbacks.onSetResearchTarget?.(btn.dataset.school);
+        this.callbacks.onSetResearchFocus?.(btn.dataset.lore);
         break;
+      case 'select-lore': {
+        const { lore } = btn.dataset;
+        this.loreKey = lore && lore !== this.loreKey ? lore : null;
+        sound.playClick();
+        this.refresh();
+        break;
+      }
       case 'cast-ritual':
         this.callbacks.onCastRitual?.(
           btn.dataset.spellId,

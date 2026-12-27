@@ -5,11 +5,12 @@
 
 import * as GameState from '../engine/gameState.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
-import { MAGIC_PATHS, PATH_LIST, RESEARCH_SCHOOLS, RESEARCH_TIER_COSTS, MAX_RESEARCH_TIER } from '../data/constants.js';
+import { MAGIC_PATHS, PATH_LIST } from '../data/constants.js';
 import { CommandPanel } from './commandPanel.js';
 import { escapeHtml } from './format.js';
 import { icon, pathIcon, seasonIcon, factionCrest, realmName } from './icons.js';
 import { MusterScreen } from './musterScreen.js';
+import { nextLevel, rowGoal, rowShare } from './researchPanel.js';
 import { TilePanel } from './tilePanel.js';
 import { UnitCardSlot } from './unitCard.js';
 
@@ -19,6 +20,9 @@ function formatDelta(n) {
   if (v < 0) return `-${Math.abs(v)}`;
   return '+0';
 }
+
+/** Two unit cards side by side are as wide as this at most, and at least. */
+const WIDE_CARD = 340, NARROW_CARD = 230;
 
 export class CampaignHUD {
   constructor(callbacks = {}) {
@@ -71,20 +75,32 @@ export class CampaignHUD {
     this.elIdleArmyCount = document.getElementById('idle-army-count');
   }
 
-  /** The left card ends above the commanders in the corner. On a low window it stands beside them instead. */
+  /**
+   * The left card ends above the commanders in the corner. On a low window it stands beside their panel, and both
+   * cards narrow if they would otherwise run into each other.
+   */
   _keepArmyCardClear() {
-    const card = this.armyCard.el, dock = document.getElementById('host-dock');
+    const left = this.armyCard.el, right = this.tileCard.el, dock = document.getElementById('host-dock');
     const place = () => {
-      const from = dock.getBoundingClientRect(), stage = dock.offsetParent?.getBoundingClientRect();
+      const stage = dock.offsetParent?.getBoundingClientRect(), from = dock.getBoundingClientRect();
       if (!stage) return;
       const room = from.height ? from.top - stage.top - 28 : stage.height - 32;
       const beside = room < 300;
-      card.style.left = beside ? `${from.right - stage.left + 12}px` : '';
-      card.style.maxHeight = beside ? '' : `${room}px`;
+      const panel = beside && dock.querySelector('.command-panel')?.getBoundingClientRect();
+      const row = beside && dock.querySelector('.host-cards')?.getBoundingClientRect();
+      const x = beside ? (panel || from).right - stage.left + 12 : 0;
+      const edge = stage.width - parseFloat(getComputedStyle(right).right || 0);
+      const each = Math.floor((edge - x - 12) / 2);
+      const width = beside && each >= NARROW_CARD && each < WIDE_CARD ? `${each}px` : '';
+      left.style.left = beside ? `${x}px` : '';
+      left.style.width = width;
+      left.style.maxHeight = beside ? (row ? `${row.top - stage.top - 28}px` : '') : `${room}px`;
+      right.style.width = left.classList.contains('hidden') ? '' : width;
+      // With room for one card only, the one under the pointer goes first.
+      left.style.visibility = beside && each < NARROW_CARD && !right.classList.contains('hidden') ? 'hidden' : '';
     };
     const watch = new ResizeObserver(place);
-    watch.observe(dock);
-    watch.observe(document.getElementById('screen-campaign'));
+    for (const el of [dock, document.getElementById('screen-campaign'), left, right]) watch.observe(el);
   }
 
   _bindEvents() {
@@ -202,9 +218,6 @@ export class CampaignHUD {
         break;
       case 'consecrate-shrine':
         this.callbacks.onConsecrateShrine?.(provId, armyId);
-        break;
-      case 'toggle-research':
-        this.callbacks.onToggleArcaneStudy?.(armyId);
         break;
       case 'set-stance':
         this.callbacks.onSetArmyStance?.(armyId, btn.dataset.stance);
@@ -496,22 +509,16 @@ export class CampaignHUD {
       this._renderGemLedger(this.gemLedgerPath || PATH_LIST[0]);
     }
 
-    // Research Pill
-    const schoolId = player.research?.targetSchool || 'evocation';
-    const school = RESEARCH_SCHOOLS[schoolId] || { name: schoolId };
-    const curLevel = player.research?.levels?.[schoolId] || 0;
-    const curPts = player.research?.progress?.[schoolId] || 0;
-    const nextCost =
-      curLevel < MAX_RESEARCH_TIER ? RESEARCH_TIER_COSTS[curLevel + 1] || 100 : 100;
-    const pct = curLevel >= MAX_RESEARCH_TIER ? 100 : Math.min(100, Math.round((curPts / nextCost) * 100));
-
+    // Research pill: whatever is learned next
+    const lore = GameState.getLore(this.state, player.id);
+    const row = nextLevel(lore);
     if (this.elResearchLabel) {
-      this.elResearchLabel.textContent = `${school.name} Lv.${curLevel}`;
-      this.elResearchBtn.title = `${school.name} research: ${curLevel === MAX_RESEARCH_TIER ? 'Mastered' : `${curPts} / ${nextCost} points`} · Magic [G]`;
+      this.elResearchLabel.textContent = row ? rowGoal(row) : 'All mastered';
+      this.elResearchBtn.title = row
+        ? `${rowGoal(row)} in ${row.turns} turn${row.turns === 1 ? '' : 's'}. All research: +${Math.round(lore.total)} a turn [G]`
+        : 'Every element and school is mastered [G]';
     }
-    if (this.elResearchBarFill) {
-      this.elResearchBarFill.style.width = `${pct}%`;
-    }
+    if (this.elResearchBarFill) this.elResearchBarFill.style.width = `${row ? rowShare(row) : 100}%`;
   }
 
   _renderGemLedger(path) {
@@ -561,7 +568,7 @@ export class CampaignHUD {
     const needy = new Set(GameState.getNeedsAttention(state, playerId)
       .filter((alert) => alert.type === 'army').map((alert) => alert.armyId));
     return state.armies.filter((a) => a.alive && a.nationId === playerId && a.targetProvinceId == null &&
-      GameState.isCommanded(a) && !GameState.isGarrisonArmy(a) && (needy.has(a.id) || a.stance === 'hold'));
+      GameState.isCommanded(a) && !GameState.isGarrisonArmy(a) && (needy.has(a.id) || (a.stance === 'hold' && !GameState.isStudying(state, a))));
   }
 
   /** Closes pinned unit cards. True if there was one. */

@@ -611,7 +611,7 @@ export const FACTIONS = [
     passive: {
       key: 'spire_glamour',
       name: 'Obsidian Glamour',
-      desc: 'Vael mages produce +25% Research/turn, and Elven elites project Glamour mirages granting +2 Defence and lethal Precision.',
+      desc: 'Vael mages add 12% more research, and Elven elites project Glamour mirages granting +2 Defence and lethal Precision.',
     },
     startingGems: { S: 5, A: 4 },
     startingPaths: ['S', 'A', 'E'],

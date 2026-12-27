@@ -251,7 +251,7 @@ export class TilePanel {
     }
     if (indie.hasIndies) {
       groups.push(groupHtml({
-        name: indie.name || 'Independents', kind: indie.people, desc: indie.peopleDesc, banner: indie.color || '',
+        name: indie.name || 'Independents', kind: indie.people, desc: this.threats.lair?.active ? '' : indie.peopleDesc, banner: indie.color || '',
         units: indie.units, count: indie.totalCount, estimated,
       }));
     }

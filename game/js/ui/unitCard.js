@@ -2,12 +2,15 @@
 // The same card is used on the map, over the recruiting screen and for enemies.
 import * as GameState from '../engine/gameState.js';
 import { getArms } from '../data/arms.js';
-import { MAGIC_PATHS } from '../data/constants.js';
+import { MAGIC_PATHS, RESEARCH_PLACES } from '../data/constants.js';
+import { equip } from '../data/equip.js';
+import { studyRate } from '../engine/research.js';
 import { getUnitDef } from '../data/units.js';
 import { icon, pathIcon } from './icons.js';
 import { bannerOf, cost, escapeHtml, unitArt } from './format.js';
 
 const HOVER_REST_MS = 90;
+const TIP_WIDTH = 260;
 
 const DAMAGE = {
   slash: 'Slashing: a quarter more damage once it is through the armour.',
@@ -65,9 +68,8 @@ export function unitKind(unit) {
   return ROLES[unit.role] || cap(unit.role || 'Soldier');
 }
 
-function trainsIn(unit) {
-  const turns = GameState.getTrainTurns(unit);
-  if (!turns) return 'Joins at once, free to march this turn';
+function trainsIn(turns) {
+  if (!turns) return '';
   return turns === 1 ? 'Ready next turn' : `Takes ${turns} turns to train`;
 }
 
@@ -79,16 +81,26 @@ function weaponsOf(unit, arms) {
     { ...main, use: shoots ? 'Fires from a distance.' : 'Main weapon.' },
     ...(arms.sidearm ? [{ ...arms.sidearm, use: 'Drawn when the enemy closes in.' }] : []),
     ...arms.extras.map((w) => ({ ...w, use: 'Strikes once a round after the main weapon.' })),
+    ...(arms.offhand ? [{ ...arms.offhand, use: 'Held in the other hand. Strikes after the main weapon.' }] : []),
   ];
 }
 
-function weaponRow(unit, w, focus) {
+/** How a figure stands against what it was before the fight. */
+function shift(now, before) {
+  const by = Math.round(now - before);
+  return Number.isFinite(by) && by ? `<em class="${by > 0 ? 'is-up' : 'is-down'}">${signed(by)}</em>` : '';
+}
+
+const strikeOf = (unit, w) => Math.round((w.dmg || 0) + ((w.range || 0) > 0 ? 0 : unit.str ?? 10));
+
+/** `was` is what the same weapon did before the fight, `state` how a shooter stands right now. */
+function weaponRow(unit, w, focus, was, state) {
   const shoots = (w.range || 0) > 0;
-  const total = (w.dmg || 0) + (shoots ? 0 : unit.str || 10);
+  const total = strikeOf(unit, w);
   const attacks = w.attacks || 1;
   const facts = [
     w.use,
-    shoots ? `Damage ${total}; strength does not add to it.` : `Damage ${total}: strength ${unit.str || 10} and ${w.dmg || 0} from the weapon.`,
+    shoots ? `Damage ${total}; strength does not add to it.` : `Damage ${total}: strength ${unit.str ?? 10} and ${w.dmg || 0} from the weapon.`,
     DAMAGE[w.type] || '',
     w.an ? 'Ignores armour altogether.' : w.ap ? 'Armour counts for half.' : '',
     w.magic ? 'Counts as magic, so it harms ethereal foes.' : '',
@@ -102,11 +114,11 @@ function weaponRow(unit, w, focus) {
   return `
     <li class="uc-row" ${tip(w.name, facts)}${focus}>
       <span class="uc-row-icon">${icon(shoots ? 'target' : 'sword', 13)}</span>
-      <span class="uc-row-name">${escapeHtml(w.name)}${flags.length ? `<small>${flags.join(', ')}</small>` : ''}</span>
+      <span class="uc-row-name">${escapeHtml(w.name)}${flags.length ? `<small>${flags.join(', ')}</small>` : ''}${state ? `<small class="num">${escapeHtml(state)}</small>` : ''}</span>
       <span class="uc-row-figs num">
         <span class="uc-fig-type">${cap(w.type || 'slash')}</span>
         <span>${shoots ? `Range ${w.range}` : `Length ${w.length ?? 0}`}</span>
-        <b>${total}${attacks > 1 ? `<i>×${attacks}</i>` : ''}</b>
+        <b>${total}${attacks > 1 ? `<i>×${attacks}</i>` : ''}${was == null ? '' : shift(total, was)}</b>
       </span>
     </li>`;
 }
@@ -133,7 +145,8 @@ function statCells(unit, arms) {
   const body = layered(hide, arms.body?.prot || 0);
   const head = layered(hide, arms.head?.prot || 0);
   const parry = arms.shield?.parry || 0;
-  const steps = GameState.getUnitSteps(unit);
+  // The map goes by the unit itself, whatever it carries.
+  const steps = GameState.getUnitSteps(getUnitDef(unit.id) || unit);
   const brave = (unit.morale ?? 10) >= 40;
   return [
     ['HP', unit.hp, 'Hit points', 'Damage it can take before it dies.'],
@@ -145,32 +158,82 @@ function statCells(unit, arms) {
     ['Prec', unit.prec ?? 10, 'Precision', 'Skill with missiles and aimed spells.'],
     ['Morale', brave ? '–' : unit.morale ?? 10, 'Morale', brave ? 'Knows no fear and never routs.' : 'Courage. Squads with low morale break and run sooner.'],
     ['Enc', unit.enc ?? 2, 'Encumbrance', 'Fatigue gained with every attack. Tired units hit and guard worse, and at 100 they collapse.'],
-    ['Speed', unit.ap ?? 10, 'Combat speed', 'How far it moves in a round of battle.'],
+    ['Speed', unit.ap ?? 11, 'Combat speed', 'How far it moves in a round of battle.'],
     ['Steps', steps, 'Map movement', `Tiles of open ground it can cross in a turn. A host moves at the pace of its slowest unit.`],
     ['Size', unit.size ?? 2, 'Size', 'A man is 2. Large units take more room in the line, so fewer of them fight side by side.'],
   ];
 }
 
+/** The traits of a unit as [name, meaning]. */
 function traitsOf(unit) {
   const ids = new Set(unit.traits || []);
   if (unit.isSacred) ids.add('sacred');
   return [...ids].filter((id) => TRAITS[id]).map((id) => TRAITS[id]);
 }
 
+/** What sets this unit apart, how fast it can be raised first. Each tag is [name, meaning, class]. */
+function tagsOf(unit, recruiting) {
+  const turns = GameState.getTrainTurns(unit);
+  return [
+    ...(turns ? [] : [['Same-turn recruit', 'Joins the moment you recruit it and can march and fight this turn.', 'uc-now']]),
+    ...(turns > 1 && !recruiting ? [[`${turns} turns to train`, 'Leaves the castle that many turns after it is paid for.']] : []),
+    ...(unit.isCommander && GameState.getCommanderProfile({ commanderUnitId: unit.id }).isPriest
+      ? [['Priest', 'Can preach your dominion, sanctify a host and raise shrines for less.']] : []),
+    ...traitsOf(unit),
+  ];
+}
+
+const tagHtml = ([name, text, cls], focus) => `<li${cls ? ` class="${cls}"` : ''} ${tip(name, text)}${focus}>${escapeHtml(name)}</li>`;
+const itemHtml = ({ name, desc }, focus) => `<li class="uc-item" ${tip(name, desc)}${focus}>${icon('gem', 11)}${escapeHtml(name)}</li>`;
+const pathHtml = (p, level, focus, was = level) => `<li class="uc-path num" ${tip(`${MAGIC_PATHS[p]?.name || p} magic, level ${level}`, 'Casts spells of this element up to its level. Gems can raise it for a battle.')}${focus}><span style="color:${MAGIC_PATHS[p]?.color}">${pathIcon(p, 13)}</span>${level}${shift(level, was)}</li>`;
+
+/**
+ * Figures, weapons and armour. `before` is `{ unit, arms }` from ahead of the fight, to show what has changed;
+ * `skip` leaves out figures by label, `more` adds [label, value, title, meaning], `shooting` is how a shooter stands.
+ */
+function figuresHtml(unit, arms, { focus = '', before = null, skip = [], more = [], shooting = '' } = {}) {
+  const was = before && new Map(statCells(before.unit, before.arms).map(([label, value]) => [label, value]));
+  const cells = [...statCells(unit, arms).filter(([label]) => !skip.includes(label)), ...more];
+  const weapons = weaponsOf(unit, arms);
+  return `
+    <ul class="uc-stats num">
+      ${cells.map(([label, value, title, text]) => `<li ${tip(title, text)}${focus}><span>${label}</span><b>${value}${was?.has(label) ? shift(value, was.get(label)) : ''}</b></li>`).join('')}
+    </ul>
+    <ul class="uc-gear" aria-label="Weapons">${weapons.map((w, i) =>
+      weaponRow(unit, w, focus, !i && before ? strikeOf(before.unit, before.unit.weapon || w) : null, i ? '' : shooting)).join('')}</ul>
+    ${arms.head || arms.body || arms.natural || arms.shield ? `<ul class="uc-gear" aria-label="Armour">${armourRows(unit, arms, focus)}</ul>` : ''}`;
+}
+
+/** The body of the card for a fighter in the middle of a battle. `boost` is what a communion adds to its magic. */
+export function fighterHtml({ unit, arms, before, items = [], boost = 0, resists = [], more = [], shooting = '' }) {
+  const paths = Object.entries(unit.paths || {}).filter(([, level]) => level > 0);
+  const tags = [
+    ...paths.map(([p, level]) => pathHtml(p, level + boost, '', before.unit.paths?.[p] || 0)),
+    ...[...traitsOf(unit), ...resists].map((t) => tagHtml(t, '')),
+    ...items.map((it) => itemHtml(it, '')),
+  ].join('');
+  return `${tags ? `<ul class="uc-traits" aria-label="Attributes">${tags}</ul>` : ''}
+    ${figuresHtml(unit, arms, { before, more, shooting, skip: ['HP', 'Steps'] })}`;
+}
+
 /**
  * `banner` colours the figure for units that are not the player's: a faction or a people's colour.
+ * `when` says how far along this very order is, for units already in the queue.
+ * `items` is what a commander carries, and counts in every figure.
  * `pinned` adds a close button and lets the keyboard reach each figure.
  */
-export function unitCardHtml(state, uid, { recruiting = false, banner = null, pinned = false } = {}) {
+export function unitCardHtml(state, uid, { recruiting = false, when = '', banner = null, items = null, pinned = false } = {}) {
   const player = state?.nations?.[state.playerNationId];
   const u = uid ? getUnitDef(uid) : null;
   if (!u || !player) return '';
-  const arms = getArms(u);
+  const fit = equip(u, items);
   const focus = pinned ? ' tabindex="0"' : '';
   const own = u.factionId === player.factionId;
   const price = recruiting ? GameState.getUnitRecruitCost(state, player.id, u.id, 1) : null;
-  const paths = Object.entries(u.paths || {}).filter(([, level]) => level > 0);
-  const traits = traitsOf(u);
+  const paths = Object.entries(fit.unit.paths || {}).filter(([, level]) => level > 0);
+  const tags = [...tagsOf(fit.unit, recruiting), ...fit.gives];
+  const study = studyRate(fit.unit.paths);
+  const ready = when || trainsIn(GameState.getTrainTurns(u));
   const upkeep = recruiting || own ? GameState.getUnitUpkeep(u, 1) : 0;
 
   return `
@@ -180,27 +243,36 @@ export function unitCardHtml(state, uid, { recruiting = false, banner = null, pi
         <h3>${escapeHtml(u.name)}</h3>
         <p>${escapeHtml(unitKind(u))}${upkeep ? `, <span class="num">${upkeep}</span> gold upkeep` : ''}</p>
         ${price ? `<p class="uc-price num">${cost('gold', price.gold)}${price.iron ? cost('iron', price.iron) : ''}${price.unique ? `<span class="cost">${price.unique} ${escapeHtml(player.uniqueResource?.name || '')}</span>` : ''}
-          <span class="uc-when">${trainsIn(u)}</span></p>` : ''}
+          ${ready ? `<span class="uc-when">${escapeHtml(ready)}</span>` : ''}</p>` : ''}
       </div>
       ${pinned ? `<button class="uc-close" data-uc-close type="button" aria-label="Close the card of ${escapeHtml(u.name)}">${icon('close', 13)}</button>` : ''}
     </header>
+    ${paths.length || tags.length || fit.items.length ? `<ul class="uc-traits" aria-label="Attributes">
+      ${paths.map(([p, level]) => pathHtml(p, level, focus)).join('')}
+      ${paths.length ? `<li class="num" ${tip(`Base research ${study}`, `Adds this much to its elements and their schools every turn. ×${RESEARCH_PLACES.castle.mult} in a castle, ×${RESEARCH_PLACES.archive.mult} at an archive, ×${RESEARCH_PLACES.library.mult} in a castle with a Library.`)}${focus}>Base research ${study}</li>` : ''}
+      ${tags.map((t) => tagHtml(t, focus)).join('')}
+      ${fit.items.map((it) => itemHtml(it, focus)).join('')}
+    </ul>` : ''}
     ${u.desc ? `<p class="uc-desc">${escapeHtml(u.desc)}</p>` : ''}
-    <ul class="uc-stats num">
-      ${statCells(u, arms).map(([label, value, title, text]) => `<li ${tip(title, text)}${focus}><span>${label}</span><b>${value}</b></li>`).join('')}
-    </ul>
-    <ul class="uc-gear" aria-label="Weapons">${weaponsOf(u, arms).map((w) => weaponRow(u, w, focus)).join('')}</ul>
-    ${arms.head || arms.body || arms.natural || arms.shield ? `<ul class="uc-gear" aria-label="Armour">${armourRows(u, arms, focus)}</ul>` : ''}
-    ${paths.length || traits.length ? `<ul class="uc-traits">
-      ${paths.map(([p, level]) => `<li class="uc-path num" ${tip(`${MAGIC_PATHS[p]?.name || p} magic, level ${level}`, 'Casts spells of this path up to its level. Gems can raise it for a battle.')}${focus}>${pathIcon(p, 13)}${level}</li>`).join('')}
-      ${traits.map(([name, text]) => `<li ${tip(name, text)}${focus}>${name}</li>`).join('')}
-    </ul>` : ''}`;
+    ${figuresHtml(fit.unit, fit.arms, { focus })}`;
 }
 
 /** What an element with `data-inspect` asks its card to show. */
 export const cardFor = (el) => ({
   recruiting: Boolean(el.dataset.orderUnit) || el.dataset.action === 'open-muster',
+  when: el.dataset.when || '',
   banner: bannerOf(el.dataset.banner),
+  items: el.dataset.items ? JSON.parse(el.dataset.items) : null,
 });
+
+/** Tells the card of a `data-inspect` element what this very commander carries. */
+export const itemsAttr = (items) => {
+  const worn = Object.entries(items || {}).filter(([, id]) => id);
+  return worn.length ? ` data-items="${escapeHtml(JSON.stringify(Object.fromEntries(worn)))}"` : '';
+};
+
+/** One unit type under one banner with the same items on it is one card. */
+const whose = (card) => card && `${card.unitId}|${JSON.stringify([card.banner?.id ?? card.banner ?? null, card.items || null])}`;
 
 /** Units inside `root` show their card on hover and keyboard focus, and pin it on a click. */
 export function inspectInto(root, slot) {
@@ -238,16 +310,39 @@ function showTip(target) {
   tipEl.innerHTML = `<strong>${escapeHtml(target.dataset.ucTitle)}</strong>${escapeHtml(target.dataset.ucTip)}`;
   tipEl.classList.add('is-on');
   target.setAttribute('aria-describedby', 'uc-tip');
-  const card = (target.closest('.unit-card') || target).getBoundingClientRect();
+  const own = target.closest('.unit-card') || target;
+  const card = own.getBoundingClientRect();
   const row = target.getBoundingClientRect();
+  // Beside the card, toward the middle of the screen, in the space the other card leaves.
+  let [from, to] = [0, innerWidth];
+  for (const other of document.querySelectorAll('.unit-card:not(.hidden)')) {
+    const box = other.getBoundingClientRect();
+    if (other === own || !box.width) continue;
+    if (box.left >= card.right) to = Math.min(to, box.left);
+    else if (box.right <= card.left) from = Math.max(from, box.right);
+  }
+  const [before, after] = [card.left - from - 16, to - card.right - 16];
+  const middle = card.left + card.right < innerWidth;
+  const right = Math.min(before, after) < TIP_WIDTH ? after > before : middle;
+  tipEl.style.maxWidth = `${Math.min(TIP_WIDTH, Math.max(140, right ? after : before))}px`;
   const { offsetWidth: w, offsetHeight: h } = tipEl;
-  // Beside the card, toward the middle of the screen, so it covers neither the card nor the panel it came from.
-  const right = card.left + card.right < innerWidth && card.right + 8 + w <= innerWidth;
   tipEl.style.left = `${Math.max(8, right ? card.right + 8 : card.left - 8 - w)}px`;
   tipEl.style.top = `${Math.max(8, Math.min(innerHeight - h - 8, row.top + row.height / 2 - h / 2))}px`;
 }
 
 const hideTip = () => tipEl?.classList.remove('is-on');
+
+/** Explains the figures inside `el` on hover and keyboard focus. */
+export function bindTips(el) {
+  for (const [on, off] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]) {
+    el.addEventListener(on, (e) => {
+      const target = e.target.closest?.('[data-uc-tip]');
+      if (target) showTip(target);
+      else hideTip();
+    });
+    el.addEventListener(off, hideTip);
+  }
+}
 
 /**
  * A place on screen that holds one unit card. Hovering a unit shows its card for as long as the
@@ -261,19 +356,16 @@ export class UnitCardSlot {
     this.sticky = sticky;
     this.pinned = null;
     this.shown = null;
+    /** The player closed the card, so nothing opens here until they point at a unit. */
+    this.shut = false;
     this.timer = 0;
     el.classList.add('unit-card');
     el.addEventListener('click', (e) => {
-      if (e.target.closest('[data-uc-close]')) this.clear();
+      if (!e.target.closest('[data-uc-close]')) return;
+      this.reset();
+      this.shut = true;
     });
-    for (const [on, off] of [['pointerover', 'pointerout'], ['focusin', 'focusout']]) {
-      el.addEventListener(on, (e) => {
-        const target = e.target.closest?.('[data-uc-tip]');
-        if (target) showTip(target);
-        else hideTip();
-      });
-      el.addEventListener(off, hideTip);
-    }
+    bindTips(el);
   }
 
   /** The first card opens at once; passing over other units on the way elsewhere does not flick through them. */
@@ -295,7 +387,7 @@ export class UnitCardSlot {
   pin(unitId, opts = {}, { toggle = true } = {}) {
     if (!getUnitDef(unitId)) return;
     clearTimeout(this.timer);
-    const same = this.pinned?.unitId === unitId;
+    const same = Boolean(this.pinned) && whose(this.pinned) === whose({ unitId, ...opts });
     if (same && toggle) {
       this.pinned = null;
       this._paint(this.shown);
@@ -317,6 +409,7 @@ export class UnitCardSlot {
   reset() {
     clearTimeout(this.timer);
     this.pinned = null;
+    this.shut = false;
     this._paint(null);
   }
 
@@ -326,9 +419,10 @@ export class UnitCardSlot {
   }
 
   _paint(card, force = false) {
-    const pinned = Boolean(card && this.pinned?.unitId === card.unitId);
-    const key = card ? `${card.unitId}|${Boolean(card.recruiting)}|${JSON.stringify(card.banner?.id ?? card.banner ?? null)}|${pinned}` : '';
+    const pinned = Boolean(card && this.pinned) && whose(this.pinned) === whose(card);
+    const key = card ? `${whose(card)}|${Boolean(card.recruiting)}|${card.when || ''}|${pinned}` : '';
     this.shown = card;
+    if (card) this.shut = false;
     this.el.classList.toggle('hidden', !card);
     this.el.classList.toggle('is-pinned', pinned);
     if (key === this.key && !force) return;
@@ -338,5 +432,7 @@ export class UnitCardSlot {
     this.key = key;
     this.html = html;
     this.el.innerHTML = html;
+    if (this.unitId !== card?.unitId) this.el.scrollTop = 0;
+    this.unitId = card?.unitId;
   }
 }
