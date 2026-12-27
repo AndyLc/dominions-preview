@@ -3,6 +3,7 @@ import { SPIRE_TYPES, MAGIC_PATHS } from '../data/constants.js';
 
 import { frontierMask, tileAt, tileCorners, getStructureAnchor, structureCenter } from '../engine/grid.js';
 import { buildLandmarks } from './landmarks.js';
+import { buildHomes, mapHomes } from './homes.js';
 
 export const STRATEGIC_PITCH = 48;
 export const TILTED_PITCH = 34;
@@ -960,15 +961,27 @@ export class Map3D {
       for (const p of provinces) if (!p.isSea) this.borders.set(p.id, tileCorners(p, map.tileSize));
       this._buildRelief(map);
       this.lastMapSig = sig;
-      this.lastInk = this.lastMask = this.lastSites = this.lastCohorts = null;
+      this.lastInk = this.lastMask = this.lastSites = this.lastHomes = this.lastCohorts = null;
     }
     const siteSig = provinces.filter(p => p.poi && p.isStructureAnchor !== false).map(p => {
       const owner = state.nations?.[p.throneClaimedBy || p.ownerId];
       return `${p.id}:${p.poi}:${owner?.color}:${owner?.secondaryColor}`;
     }).join('|');
-    if (siteSig !== this.lastSites) {
-      this._buildLandmarks(map, state.nations);
+    const homes = mapHomes(state).sort((a,b) => a.id-b.id);
+    const homeSig = homes.map(h => `${h.id}:${h.look}:${Boolean(h.cleared)}`).join('|');
+    if (siteSig !== this.lastSites || homeSig !== this.lastHomes) {
+      if (siteSig !== this.lastSites) {
+        this.poiBatch = buildLandmarks(map, state.nations, (x,z) => this.getElevation(x,z));
+      }
+      if (homeSig !== this.lastHomes) {
+        const previous = this.homeBatch?.sites;
+        this.homeBatch = buildHomes(map, homes, (x,z) => this.surfaceHeight(x,z));
+        if (this.lastHomes === null || previous.size !== this.homeBatch.sites.size ||
+            homes.some(h => !previous.has(h.id))) this._clearHomeTrees(map);
+      }
+      this._uploadLandmarks(map, siteSig !== this.lastSites);
       this.lastSites = siteSig;
+      this.lastHomes = homeSig;
       this.lastInk = null;
     }
     if (this.lastCohorts !== cohorts) {
@@ -1056,26 +1069,48 @@ export class Map3D {
     gl.bindVertexArray(null);
   }
 
-  _buildLandmarks(map, nations) {
+  _uploadLandmarks(map, rebuildSites) {
     const gl = this.gl;
-    const batch = buildLandmarks(map, nations, (x,z) => this.getElevation(x,z));
+    const batch = this.poiBatch, homes = this.homeBatch;
+    // Keep the static architecture and mutable homes independently cached,
+    // but draw them together in both the shadow pass and the main view.
+    for (const part of [batch, homes]) {
+      if (!Array.isArray(part.vertices)) continue;
+      part.vertices = new Float32Array(part.vertices);
+      part.particles = new Float32Array(part.particles);
+      part.indices = new Uint32Array(part.indices);
+    }
     this.sites = batch.sites;
     this.bridges = batch.bridges;
-    this.landmarkDraws = [...batch.sites.values(), ...batch.bridges.values()];
-    this.landmarkIndexCount = batch.indices.length;
-    this.particleCount = batch.particles.length / 7;
-    for (const [vao, buffer, data] of [[this.emitters, this.emitterData, batch.particles],
-      [this.buildings, this.buildingData, batch.vertices]]) {
+    this.landmarkDraws = [...this.sites.values(), ...batch.bridges.values(),
+      ...Array.from(homes.sites.values(), site => ({...site, start:site.start+batch.indices.length}))];
+    this.landmarkIndexCount = batch.indices.length + homes.indices.length;
+    this.particleCount = (batch.particles.length + homes.particles.length) / 7;
+    // Reserve space for discoveries. A cleared camp only replaces the small
+    // suffix of each buffer, not the many megabytes of towns and castles.
+    const upload = (target, key, b) => {
+      const a = batch[key];
+      if (rebuildSites || b.byteLength > this.homeCapacity[key]) {
+        this.homeCapacity[key] = Math.ceil(b.byteLength * 1.25);
+        gl.bufferData(target, a.byteLength + this.homeCapacity[key], gl.STATIC_DRAW);
+        if (a.length) gl.bufferSubData(target, 0, a);
+      }
+      if (b.length) gl.bufferSubData(target, a.byteLength, b);
+    };
+    if (rebuildSites) this.homeCapacity = {};
+    for (const [vao, buffer, key] of [[this.emitters, this.emitterData, 'particles'],
+      [this.buildings, this.buildingData, 'vertices']]) {
       gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+      upload(gl.ARRAY_BUFFER, key, homes[key]);
       gl.enableVertexAttribArray(0);
       gl.enableVertexAttribArray(1);
       gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
       gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
     }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.buildingIndices);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(batch.indices), gl.STATIC_DRAW);
+    const base = batch.vertices.length / 7;
+    upload(gl.ELEMENT_ARRAY_BUFFER, 'indices', homes.indices.map(i => base + i));
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.sunBuffer);
     gl.viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE);
     gl.enable(gl.DEPTH_TEST);
@@ -1083,7 +1118,7 @@ export class Map3D {
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.sun.prog);
     gl.uniform2f(this.sun.uniforms.uSize, map.width, map.height);
-    gl.drawElements(gl.TRIANGLES, batch.indices.length, gl.UNSIGNED_INT, 0);
+    gl.drawElements(gl.TRIANGLES, this.landmarkIndexCount, gl.UNSIGNED_INT, 0);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.bindVertexArray(null);
   }
@@ -1346,22 +1381,39 @@ export class Map3D {
     // Batch quads into one indexed mesh. Some software GL drivers emulate each
     // instanced triangle strip with an individual draw call.
     const treeVertices = new Float32Array(trees.length * 4);
-    const treeIndices = new Uint32Array(trees.length);
     for (let i = 0; i < trees.length; i += 6) {
       const vertex = i / 6 * 4;
       const tree = this.treeInstances.subarray(i, i + 6);
       for (let q = 0; q < 4; q++) treeVertices.set(tree, (vertex + q) * 6);
-      treeIndices.set([vertex, vertex + 1, vertex + 2, vertex + 2, vertex + 1, vertex + 3], i);
     }
     gl.bufferData(gl.ARRAY_BUFFER, treeVertices, gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.treeIndices);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, treeIndices, gl.STATIC_DRAW);
     for (const i of [0, 1]) {
       gl.enableVertexAttribArray(i);
       gl.vertexAttribPointer(i, i ? 2 : 4, gl.FLOAT, false, 24, i * 16);
     }
     gl.bindVertexArray(null);
     this.hasMesh = true;
+  }
+
+  _clearHomeTrees(map) {
+    // Leave the strip offsets and vertex buffer intact. Empty triangles are
+    // reversible if a tile drops out of the player's known list.
+    const gl = this.gl, trees = this.treeInstances, size = map.tileSize;
+    const indices = new Uint32Array(trees.length);
+    this.hiddenTrees = new Uint8Array(trees.length / 6);
+    for (let i = 0; i < trees.length; i += 6) {
+      const tile = tileAt(map, Math.floor(trees[i]/size), Math.floor(trees[i+2]/size));
+      if (this.homeBatch.sites.has(tile?.id)) {
+        this.hiddenTrees[i/6] = 1;
+        continue;
+      }
+      const v = i / 6 * 4;
+      indices.set([v, v+1, v+2, v+2, v+1, v+3], i);
+    }
+    gl.bindVertexArray(this.trees);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.treeIndices);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
   }
 
   _bakeInk(map, state, lens) {
@@ -1380,6 +1432,7 @@ export class Map3D {
     ctx.save();
     ctx.globalAlpha = .38;
     for (let i = 0; i < trees.length; i += 6) {
+      if (this.hiddenTrees[i/6]) continue;
       const x = trees[i], z = trees[i + 2], size = trees[i + 3];
       const variant = Math.floor(x + z) % 4;
       ctx.setTransform(INK_W / map.width, 0, 0, INK_H / map.height, 0, 0);
@@ -1393,7 +1446,7 @@ export class Map3D {
       stroke('#ac7748', 3.0, .77);
       stroke('#f2d19a', lens === 'logistics' ? 2.5 : 1.45, lens === 'logistics' ? .96 : .74);
     }
-    for (const {x,y,radius} of this.sites.values()) {
+    for (const {x,y,radius} of [...this.sites.values(), ...this.homeBatch.sites.values()]) {
       const r = radius * 1.36;
       const shadow = ctx.createRadialGradient(x,y,0,x,y,r);
       shadow.addColorStop(0, 'rgba(30,22,18,.86)');
@@ -1791,7 +1844,8 @@ export class Map3D {
     if (this.landmarkIndexCount > 0) {
       gl.bindVertexArray(this.buildings);
       const lm = use(this.landmarks);
-      const hoverSite = hoveredLandmarkId != null ? this.sites?.get(hoveredLandmarkId) : null;
+      const hoverSite = hoveredLandmarkId != null
+        ? this.sites.get(hoveredLandmarkId) || this.homeBatch.sites.get(hoveredLandmarkId) : null;
       if (hoverSite) {
         gl.uniform4f(lm.uHoverSite, hoverSite.x, hoverSite.y, Math.max(24, hoverSite.radius * 1.35 + 12), 1.0);
       } else {
@@ -1845,6 +1899,7 @@ export class Map3D {
       for (const texture of this.textures || []) gl.deleteTexture(texture);
     }
     this.gl = this.state = this.cohorts = this.lastCohorts = null;
+    this.poiBatch = this.homeBatch = this.hiddenTrees = null;
     this.ready = this.hasMesh = false;
   }
 }

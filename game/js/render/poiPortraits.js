@@ -2,6 +2,7 @@
 // snapshots, not live views: opening the inspector again does no drawing.
 import { POI_TYPES, TILE_SIZE } from '../data/constants.js';
 import { buildLandmarks } from './landmarks.js';
+import { buildHomes, HOME_LOOKS } from './homes.js';
 import {
   program, shadows, shadowVS, shadowFS, landmarkVS, landmarkFS, particleVS, particleFS,
   createSunBuffer, mapNoise, pineTexture,
@@ -28,6 +29,7 @@ in vec2 uv;
 uniform sampler2D uNoise, uPine;
 uniform vec4 uFrame;
 uniform vec2 uRight;
+uniform bool uReef;
 out vec4 color;
 ${shadows}
 float noiseAt(vec2 p) { return textureLod(uNoise,p/256.,0.).r-.5; }
@@ -68,6 +70,7 @@ void main() {
     float grit=rough(field*1.9);
     float turf=rough(field*.11);
     earth=mix(vec3(.24,.27,.17),vec3(.45,.37,.27),.48+turf)+.16*grit;
+    if(uReef) earth=vec3(.13,.24,.28)+.11*rough(field*vec2(.19,1.9))+.04*grit;
     earth*=.36+.64*shadow(p);
   }
   vec3 lit=mix(sky,earth,smoothstep(0.,.25,-q.y));
@@ -157,7 +160,7 @@ function snapshot(gl, width, height, key) {
   return output;
 }
 
-function render(poi, ownerColor, secondaryColor, width, height, key) {
+function render(poi, ownerColor, secondaryColor, width, height, key, home) {
   if (!canvas) {
     canvas = document.createElement('canvas');
     canvas.width = 800;
@@ -187,7 +190,9 @@ function render(poi, ownerColor, secondaryColor, width, height, key) {
   const tile = { id: 8, x: WORLD/2, y: WORLD/2, poi, passable: true, terrain: 'plains',
     ownerId: ownerColor ? 'owner' : null };
   const owner = { color: ownerColor, secondaryColor };
-  const batch = buildLandmarks({ provinces: [tile], tileSize: TILE_SIZE }, { owner }, () => GROUND);
+  const batch = home
+    ? buildHomes({ provinces: {[tile.id]:tile}, tileSize:TILE_SIZE }, [{id:tile.id,...home}], () => GROUND)
+    : buildLandmarks({ provinces: [tile], tileSize: TILE_SIZE }, { owner }, () => GROUND);
   const v = batch.vertices;
   // Fit the projected silhouette, ignoring the buried part of the foundation.
   let top = 0, bottom = 0, radius = 0;
@@ -234,8 +239,10 @@ function render(poi, ownerColor, secondaryColor, width, height, key) {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   const bg = use(surface);
   gl.uniform1i(bg.uPine, 3);
+  gl.uniform1i(bg.uReef, home?.look === 'reef');
   gl.uniform2f(bg.uRight, cy, -sy);
-  gl.uniform4f(bg.uFrame, aspect, span, middle, Object.keys(POI_TYPES).indexOf(poi)*4.7);
+  const seed = home ? HOME_LOOKS.indexOf(home.look) : Object.keys(POI_TYPES).indexOf(poi);
+  gl.uniform4f(bg.uFrame, aspect, span, middle, seed*4.7);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   const lm = use(solid);
   gl.uniform3f(lm.uEye, tile.x+sy*cp*distance, GROUND+middle+sp*distance, tile.y+cy*cp*distance);
@@ -258,12 +265,21 @@ function render(poi, ownerColor, secondaryColor, width, height, key) {
 
 /** Mount the returned 2x canvas directly. Its `ready` promise resolves after
  * painting. Returns null for plain terrain or if WebGL is unavailable. */
-export function getPoiPortrait(tileOrPoiKey, { ownerColor, secondaryColor, width = 400, height = 130 } = {}) {
+export function getPoiPortrait(tileOrPoiKey, options) {
   const poi = typeof tileOrPoiKey === 'string' ? tileOrPoiKey : tileOrPoiKey?.poi;
   if (!Object.hasOwn(POI_TYPES, poi)) return null;
+  return portrait(poi, options);
+}
+
+export function getHomePortrait(look, {cleared = false, width, height} = {}) {
+  if (!HOME_LOOKS.includes(look)) return null;
+  return portrait(null, {width,height}, {look,cleared});
+}
+
+function portrait(poi, { ownerColor, secondaryColor, width = 400, height = 130 } = {}, home) {
   width = Math.max(1, Math.round(width*2));
   height = Math.max(1, Math.round(height*2));
-  const key = [poi, ownerColor, ownerColor && secondaryColor, width, height].join(':');
+  const key = [home ? `home:${home.look}:${home.cleared}` : poi, ownerColor, ownerColor && secondaryColor, width, height].join(':');
   const cached = cache.get(key);
   if (cached) {
     if (!cached.parentNode) return cached;
@@ -277,7 +293,7 @@ export function getPoiPortrait(tileOrPoiKey, { ownerColor, secondaryColor, width
     });
     return copy;
   }
-  const result = render(poi, ownerColor, secondaryColor, width, height, key);
+  const result = render(poi, ownerColor, secondaryColor, width, height, key, home);
   if (result) {
     if (cache.size >= 64) cache.delete(cache.keys().next().value);
     cache.set(key, result);

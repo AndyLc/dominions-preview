@@ -3,8 +3,10 @@ import * as GameState from '../engine/gameState.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { MAGIC_PATHS, POI_TYPES, TERRAIN_TYPES } from '../data/constants.js';
 import { getUnitDef } from '../data/units.js';
+import { MOOD_LABEL } from '../data/independents.js';
+import { canEnterTile } from '../engine/grid.js';
 import { countLabel, tileReport, tileSight, REMEMBERED, UNSEEN } from '../engine/vision.js';
-import { getPoiPortrait } from '../render/poiPortraits.js';
+import { getHomePortrait, getPoiPortrait } from '../render/poiPortraits.js';
 import { getUnitArtDataURL } from '../render/sprites.js';
 import { commandersOn } from './commandPanel.js';
 import { cost, escapeHtml, roleLabel, tileDetails, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
@@ -57,6 +59,7 @@ export class TilePanel {
     const here = state.armies.filter((a) => a.alive !== false && foot.has(a.provinceId));
     this.hosts = commandersOn(state, tile);
 
+    this.threats = GameState.getTileThreats(state, tile.id);
     this._renderHeader(state, tile, own);
     const scroll = moved ? 0 : this.body.scrollTop;
     this.body.innerHTML = [
@@ -82,24 +85,24 @@ export class TilePanel {
     const faction = owner && FACTIONS_BY_ID[owner.factionId];
     const poi = unseen ? null : POI_TYPES[tile.poi];
 
-    this.hero.classList.toggle('hidden', !poi);
+    const lair = poi ? null : this.threats.lair;
+
+    this.hero.classList.toggle('hidden', !poi && !lair);
     const { clientWidth: width, clientHeight: height } = this.hero;
-    const key = poi ? `${tile.id}|${tile.poi}|${owner?.id}|${tile.looted ? 1 : 0}|${width}x${height}` : null;
+    const key = poi ? `${tile.id}|${tile.poi}|${owner?.id}|${tile.looted ? 1 : 0}|${width}x${height}`
+      : lair ? `${tile.id}|${lair.look}|${lair.active}|${width}x${height}` : null;
     if (key !== this.portraitKey) {
       this.portraitKey = key;
-      const canvas = key && getPoiPortrait(tile, {
-        ownerColor: faction?.color,
-        secondaryColor: faction?.secondaryColor,
-        width: width || 400,
-        height: height || 132,
-      });
+      const size = { width: width || 400, height: height || 132 };
+      const canvas = poi ? getPoiPortrait(tile, { ownerColor: faction?.color, secondaryColor: faction?.secondaryColor, ...size })
+        : lair ? getHomePortrait(lair.look, { cleared: !lair.active, ...size }) : null;
       this.art.replaceChildren(...(canvas ? [canvas] : []));
       this.hero.classList.toggle('hidden', !canvas);
     }
 
     const terrain = TERRAIN_TYPES[tile.terrain] || {};
     this.title.textContent = unseen ? 'Unexplored land' : tile.name || poi?.name || terrain.name;
-    const kind = poi ? `${poi.name}${poi.isThrone ? ` · +${poi.ascensionPoints} pts` : ''}` : terrain.name || '';
+    const kind = poi ? `${poi.name}${poi.isThrone ? ` · +${poi.ascensionPoints} pts` : ''}` : lair ? `${lair.name} · ${terrain.name}` : terrain.name || '';
     const holder = own
       ? ''
       : owner
@@ -178,21 +181,33 @@ export class TilePanel {
 
   // ---- dangers nearby ------------------------------------------------------
 
-  _threatsHtml(state, tile) {
-    const threats = GameState.getTileThreats?.(state, tile.id);
-    if (!threats) return '';
-    const { lair, bands = [], pillagedTurns = 0 } = threats;
-    const line = (art, name, text) =>
-      `<div class="threat-line">${icon(art, 14)}<span><strong>${escapeHtml(name)}</strong> ${escapeHtml(text)}</span></div>`;
-    const lines = [];
-    if (lair) {
-      const next = !lair.active || lair.nextRaidIn == null ? ''
-        : lair.nextRaidIn <= 1 ? ' Raiders are about to set out.' : ` Raiders set out in about ${lair.nextRaidIn} turns.`;
-      lines.push(line('skull', lair.name, `${lair.desc || ''}${next}`));
-    }
-    for (const band of bands) lines.push(line('swords', band.name, `${countLabel(band.count, band.estimated)}. ${band.intent || ''}`));
-    if (pillagedTurns > 0) lines.push(line('flame', 'Pillaged.', `No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.`));
-    return lines.length ? `<section class="threats">${lines.join('')}</section>` : '';
+  _threatsHtml() {
+    const { lair, bands, pillagedTurns } = this.threats;
+    return [
+      lair ? this._lairHtml(lair) : '',
+      ...bands.map((band) => `
+        <div class="band-row${band.threat ? ' is-threat' : ''}">
+          <span class="unit-art-thumb"><img src="${unitArt(getUnitDef(band.units[0]?.unitId))}" alt="" /></span>
+          <span class="indie-info"><span class="indie-name">${escapeHtml(band.name)}</span><span class="indie-role">${escapeHtml(band.intent)}${band.home ? `, from ${escapeHtml(band.home)}` : ''}</span>
+            <span class="band-units">${band.units.map((u) => `${countLabel(u.count, band.estimated && u.count > 1)} ${escapeHtml(getUnitDef(u.unitId)?.name || '')}`).join(', ')}</span></span>
+          <span class="unit-count-pill num">${countLabel(band.count, band.estimated)}</span>
+        </div>`),
+      pillagedTurns > 0 ? `<div class="tile-note pillaged">${icon('flame', 13)} Pillaged. No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.</div>` : '',
+    ].join('');
+  }
+
+  _lairHtml(lair) {
+    if (!lair.active) return `<div class="tile-note">${escapeHtml(lair.name)}, empty now. Nothing sets out from here any more.</div>`;
+    const raid = lair.nextRaidIn == null ? ''
+      : lair.nextRaidIn <= 1 ? 'The next band is about to set out.' : `The next band sets out in about ${lair.nextRaidIn} turns.`;
+    return `
+      <section class="lair${lair.threat ? ' is-threat' : ''}">
+        <header><h3>${escapeHtml(lair.people)}</h3><span class="lair-mood">${lair.threat ? MOOD_LABEL.hostile : MOOD_LABEL[lair.mood]}</span>
+          ${lair.numbers ? `<span class="lair-numbers" title="How many live here. A crowded home sends out more, and settles new ground.">${lair.numbers}</span>` : ''}</header>
+        <p>${escapeHtml(lair.desc)}</p>
+        <ul>${lair.habits.map((h) => `<li>${escapeHtml(h)}</li>`).join('')}</ul>
+        ${raid ? `<p class="lair-raid">${raid}</p>` : ''}
+      </section>`;
   }
 
   // ---- land that is not ours -----------------------------------------------
@@ -236,11 +251,12 @@ export class TilePanel {
       : estimated && rows.length
         ? `<div class="scout-note">${icon('eye', 13)}<span>Scout estimates. Move a host next to this tile for a closer count.</span></div>`
         : '';
+    if (!rows.length && !note && tile.passable === false) return '';
     return `
       <section class="tile-section">
-        <header class="tile-section-head"><h3>Defenders</h3></header>
+        <header class="tile-section-head"><h3>Garrison</h3></header>
         ${note}
-        ${rows.join('') || '<div class="stack-none">No defenders seen</div>'}
+        ${rows.join('') || '<div class="stack-none">No garrison seen</div>'}
       </section>
     `;
   }
@@ -248,7 +264,7 @@ export class TilePanel {
   _landHtml(state, tile, own) {
     if (!own && tileSight(state, tile.id) === UNSEEN) return '';
     const sites = (tile.sites || []).filter((s) => s.name && (s.discoveredBy?.includes(state.playerNationId) || (!own && s.landmark)));
-    const crossing = tile.passable === false && !GameState.canEnterTile(tile, {}) ? this._crossingNote(tile) : '';
+    const crossing = tile.passable === false && !canEnterTile(tile, {}) ? this._crossingNote(tile) : '';
     const poi = POI_TYPES[tile.poi];
     const claim = own && poi?.isThrone && tile.throneClaimedBy !== state.playerNationId && !this.hosts.length
       ? '<div class="tile-note">Station a commander here to claim this throne.</div>'

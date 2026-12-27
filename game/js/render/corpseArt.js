@@ -799,6 +799,25 @@ function beast(b, primary, trim, variant, family) {
   line('M19 5L23-2 29-3 34-11M24 7L28 1 32-2', '#893423', 1.4);
 }
 
+function chitin({ at, line, oval, path, shade }, variant) {
+  const shell = ['#75452c', '#4f4342', '#87442c'][variant];
+  const rim = lighten(shell, .38);
+  for (const side of [-1, 1]) for (let i = 0; i < 4; i++) {
+    at(-25 + i * 14, side * 9, side * (1.2 - i * .69), () => {
+      path('M-4 0L-6 16-18 22-25 19-17 27-1 21 3 16 5 4Z', shade(shell, 0, 24));
+      line('M-3 6L-3 15-14 22M-5 17L1 18', rim, 1.3);
+    }, side * (i === variant ? .7 : 1.14));
+  }
+  for (const [x, r] of [[24, 24], [-7, 20], [-31, 13]]) {
+    oval(x, 0, r + 1, r, ink);
+    oval(x, 0, r, r - 2, shade(shell, -r, r, .5));
+    line(`M${x - 5} ${-r + 3}q8-2 14 4`, rim, 1.6);
+  }
+  path('M-39-7Q-56-16-62-3L-54-6-39-2M-39 4Q-58 12-61 4L-54 13-35 8Z', shade(shell, -12, 13));
+  path('M17-20L29-8 22-5 33 9 20 0 15 4 22-9Z', '#142b21');
+  line('M16-19L23-9 18 2M23-5L31 7', '#63937a', 1.7);
+}
+
 function wings(b, color, pairs) {
   const { c, at, path, shade, line } = b;
   for (let i = 0; i < pairs; i++) for (const side of [-1, 1]) {
@@ -1063,7 +1082,7 @@ const reliefProfiles = {
   archer: 'light', goblinArcher: 'light', crossbow: 'light', musket: 'light', spearman: 'light', mummy: 'light', vampire: 'light',
   priest: 'mage', monk: 'mage', alchemist: 'mage', druid: 'mage', lich: 'mage',
   demon: 'skeleton', boneArcher: 'skeleton', boneGiant: 'brute', mount: 'beast', centaur: 'beast', bloodKnight: 'beast',
-  warg: 'beast',
+  warg: 'beast', chitin: 'beast',
   hellhound: 'beast', griffin: 'beast', jaguar: 'beast', serpent: 'dragon',
   orc: 'brute', goblin: 'brute', troll: 'brute', titan: 'brute', jotun: 'brute', deep: 'brute',
   flayer: 'brute', skink: 'brute', rat: 'brute', plague: 'brute',
@@ -1144,6 +1163,7 @@ export function paintCorpse(family, material, primary, trim, variant, fx, rand) 
         break;
       case 'mount': case 'centaur': case 'bloodKnight': case 'beast': case 'hellhound': case 'jaguar': case 'warg':
       case 'griffin': beast(b, primary, trim, variant, family); break;
+      case 'chitin': chitin(b, variant); break;
       case 'dragon': case 'serpent': serpent(b, family === 'dragon', variant); break;
       case 'seraph': case 'winged': case 'harpy':
         wings(b, family === 'harpy' ? '#947c70' : family === 'seraph' ? '#ead299' : '#d9d6c9', family === 'seraph' ? 3 : 1);

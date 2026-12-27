@@ -8,8 +8,7 @@ import { armyOrderStatus, cost, escapeHtml, troopTotal, troopsIn, unitArt, unitM
 import { icon } from './icons.js';
 import { unitCardHtml } from './unitCard.js';
 
-const FORECAST_TURNS = 5;
-const WAITING = { capacity: 'Needs room', gold: 'Needs gold', iron: 'Needs iron', army: 'Needs an army' };
+const WAITING = { capacity: 'Needs room', gold: 'Needs gold', iron: 'Needs iron', army: 'Needs an army', ready: 'Still training' };
 
 export class MusterScreen {
   constructor(hud) {
@@ -47,6 +46,7 @@ export class MusterScreen {
     this.tileId = null;
     this._clearPicks();
     this._endDrag();
+    this.plan.release();
     this.root.classList.add('hidden');
     if (this.returnFocus?.isConnected) this.returnFocus.focus({ preventScroll: true });
     return true;
@@ -81,7 +81,7 @@ export class MusterScreen {
     root.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       const unit = e.target.closest('[data-order-unit]:not([aria-disabled])');
-      if (unit) this._call('onTakeBackUnits', this.tileId, unit.dataset.orderUnit, e.shiftKey ? 5 : 1);
+      if (unit) this._takeBack(unit, e.shiftKey ? 5 : 1);
     });
     root.addEventListener('click', (e) => this._onClick(e));
     root.addEventListener('dblclick', (e) => {
@@ -113,6 +113,11 @@ export class MusterScreen {
     });
   }
 
+  /** From a chip in the queue only what the chip counts is taken back; from a unit card, the newest order. */
+  _takeBack({ dataset: { orderUnit, chip, count } }, step) {
+    this._call('onTakeBackUnits', this.tileId, orderUnit, chip ? Math.min(step, Number(count)) : step, chip);
+  }
+
   _onClick(e) {
     if (this.skipClick) {
       this.skipClick = false;
@@ -133,7 +138,7 @@ export class MusterScreen {
         this._call('onOrderUnits', tileId, unitId, step);
         break;
       case 'take-back':
-        this._call('onTakeBackUnits', tileId, unitId, step);
+        this._takeBack(btn, step);
         break;
       case 'set-loop':
         this._call('onSetRecruitLoop', tileId, btn.getAttribute('aria-checked') !== 'true');
@@ -252,7 +257,7 @@ export class MusterScreen {
     this.root.classList.toggle('is-holding', n > 0);
     for (const row of this.els.hosts.querySelectorAll('[data-host]')) {
       const mine = row.dataset.host === lane;
-      const takes = n > 0 && !mine && !(leaders && row.dataset.host === 'garrison');
+      const takes = n > 0 && !mine && !(leaders && row.dataset.host === 'garrison') && (leaders || row.dataset.host !== 'detach');
       row.classList.toggle('takes', takes);
       row.classList.toggle('source', n > 0 && mine);
       if (takes) targets.push(row.dataset.host);
@@ -270,7 +275,7 @@ export class MusterScreen {
   _paintSendBar(n, targets) {
     const bar = this.els.hosts.querySelector('.send-bar');
     if (!bar) return;
-    const name = (lane) => (lane === 'detach' ? 'New host' : lane === 'garrison' ? 'Garrison' : this.hosts.find((a) => a.id === lane)?.name);
+    const name = (lane) => (lane === 'detach' ? 'New army' : lane === 'garrison' ? 'Garrison' : this.hosts.find((a) => a.id === lane)?.name);
     bar.innerHTML = n ? `
       <span>Move <strong class="num">${n}</strong> to</span>
       ${targets.map((lane) => `<button class="btn btn-sm btn-bronze" data-action="send" data-target="${escapeHtml(lane)}" type="button">${escapeHtml(name(lane))}</button>`).join('')}
@@ -432,7 +437,10 @@ export class MusterScreen {
     this._paintTab();
     this.els.strip.innerHTML = recruiting ? this._stripHtml(state, tile) : '';
     if (planned) this.plan.render(state, planned, this.faction);
-    else this.els.hosts.innerHTML = this._hostsHtml(state, own, recruiting);
+    else {
+      this.plan.release();
+      this.els.hosts.innerHTML = this._hostsHtml(state, own, recruiting);
+    }
     for (const [el, top] of scroll) el.scrollTop = this.fresh ? 0 : top;
     this._keepPicks();
     this._paintPicks();
@@ -493,14 +501,15 @@ export class MusterScreen {
     const dest = recruiting ? GameState.getLocalRecruitDestination(state, this.tileId, state.playerNationId) : null;
     const joins = dest?.kind === 'army' && dest.army && !GameState.isGarrisonArmy(dest.army) ? dest.army.id : 'garrison';
     const movable = [...hosts, garrison].some((a) => a && (troopsIn(a).length || a.subCommanders?.length));
+    const canFound = [...hosts, garrison].some((a) => a?.subCommanders?.length);
     return `
       ${movable ? '<div class="send-bar"></div>' : ''}
       ${hosts.map((a) => this._hostHtml(state, a, recruiting, joins)).join('')}
       ${hosts.length ? '' : '<p class="tile-note">No commander is here. Recruit one to lead troops into the field.</p>'}
       ${own ? this._garrisonHtml(recruiting, joins) : ''}
-      ${movable ? `
+      ${canFound ? `
         <div class="host-lane new-lane" data-host="detach">
-          <span>${icon('plus', 12)} New host</span>
+          <span>${icon('plus', 12)} New army. Choose an attached commander to lead it.</span>
         </div>` : ''}
     `;
   }
@@ -632,49 +641,54 @@ export class MusterScreen {
     `;
   }
 
-  /** What joined this turn and what arrives in each of the next few. */
+  /** Everything ordered here. Troops that will not be ready next turn are greyed out. */
   _stripHtml(state, tile) {
-    const { turns, waiting, reason } = GameState.forecastMuster(state, state.playerNationId, tile.id, FORECAST_TURNS);
-    const now = Object.entries(GameState.getInstantMuster(state, tile.id).units).map(([unitId, count]) => ({ unitId, count }));
+    const { turns: [next = []], reason } = GameState.forecastMuster(state, state.playerNationId, tile.id, 1);
+    const tally = (list) => (list || []).reduce((m, it) => ({ ...m, [it.unitId]: (m[it.unitId] || 0) + (it.count || 1) }), {});
+    const joined = GameState.getInstantMuster(state, tile.id).units;
+    const training = tally(tile.training), queue = tally(tile.recruitQueue);
+    const done = tally(next.filter((r) => r.underway)), due = tally(next.filter((r) => !r.underway));
     const loop = Boolean(tile.recruitLoop);
-    // A looping list always has something left over; only name what never gets its turn.
-    const due = new Set(turns.flat().map((it) => it.unitId));
-    const stuck = loop ? waiting.filter((it) => !due.has(it.unitId)) : waiting;
+    const chips = { joined: [], due: [], later: [] };
+    const add = (group, ...args) => args[1] > 0 && chips[group].push(this._chipHtml(...args));
+    for (const unitId of new Set([joined, training, queue].flatMap(Object.keys))) {
+      const here = joined[unitId] || 0;
+      // Troops on a repeating list that joined at once stay on the list, so they are not shown twice.
+      const listed = (queue[unitId] || 0) - (loop ? here : 0);
+      const soon = Math.min(listed, Math.max(0, (due[unitId] || 0) - (loop ? here : 0)));
+      add('joined', unitId, here, 'here now', '', 'joined');
+      // Paid for and in training: these can no longer be taken back.
+      add('due', unitId, done[unitId] || 0, 'ready next turn');
+      add('due', unitId, soon, 'ready next turn', '', 'queue');
+      add('later', unitId, (training[unitId] || 0) - (done[unitId] || 0), 'not ready next turn', 'later');
+      add('later', unitId, listed - soon, 'not ready next turn', 'later', 'queue');
+    }
     const uniqueName = state.nations[state.playerNationId].uniqueResource?.name;
-    const column = (label, items, cls = '') => `
-      <div class="strip-turn ${cls}">
-        <span class="strip-when">${escapeHtml(label)}</span>
-        <div class="strip-units">${this._stripUnits(items)}</div>
-      </div>`;
-    const why = WAITING[reason] || (reason === 'unique' ? `Needs ${uniqueName}` : 'Later');
+    const short = Object.keys(training).length && !tile.recruitQueue?.length ? 'ready' : reason;
+    const why = chips.later.length && (WAITING[short] || (short === 'unique' ? `Needs ${uniqueName}` : ''));
+    const queued = [...chips.joined, ...chips.due, ...chips.later];
     return `
+      <span class="strip-title">Queue</span>
+      <div class="strip-units">${queued.join('') || '<span class="tile-note">Nothing queued. Click a unit below to recruit it.</span>'}
+        ${why ? `<span class="strip-why">${escapeHtml(why)}</span>` : ''}</div>
       <div class="strip-controls">
         <button class="loop-switch" data-action="set-loop" type="button" role="switch" aria-checked="${loop}"
-          title="Train this whole list again and again">${icon('repeat', 14)}<span>Repeat</span><i aria-hidden="true"></i></button>
-        <button class="btn btn-xs btn-line" data-action="clear-queue" type="button"${tile.recruitQueue?.length ? '' : ' disabled'}>Clear list</button>
+          title="Train this whole list again and again">${icon('repeat', 14)}<span>Repeat</span><i class="switch-track" aria-hidden="true"></i></button>
+        <button class="btn btn-xs btn-line" data-action="clear-queue" type="button"${tile.recruitQueue?.length ? '' : ' disabled'}>Clear</button>
       </div>
-      ${now.length ? column('Now', now, 'now') : ''}
-      ${turns.map((items, i) => column(i ? `Turn ${state.turn + i + 1}` : 'Next turn', items, i ? '' : 'next')).join('')}
-      ${stuck.length ? column(why, stuck, 'waiting') : ''}
     `;
   }
 
-  _stripUnits(items) {
-    const merged = new Map();
-    for (const it of items) {
-      const at = merged.get(it.unitId) || { count: 0, underway: true };
-      merged.set(it.unitId, { count: at.count + it.count, underway: at.underway && Boolean(it.underway) });
-    }
-    return [...merged].map(([unitId, { count, underway }]) => {
-      const unit = getUnitDef(unitId);
-      const id = escapeHtml(unitId);
-      const name = escapeHtml(unit?.name || unitId);
-      return `
-        <button class="strip-unit" data-action="take-back" data-unit-id="${id}" data-order-unit="${id}" data-inspect="${id}" type="button"
-          title="${count} ${name}. ${underway ? 'Already in training.' : 'Click to take one back.'}"
-          aria-label="${count} ${name}, ${underway ? 'already in training' : 'take one back'}"${underway ? ' aria-disabled="true"' : ''}>
-          <img src="${unitArt(unit, this.faction)}" alt="" draggable="false" />${unitMark(unit)}<span class="num">${count}</span>
-        </button>`;
-    }).join('');
+  /** `from` is where a click takes one back from; without it the troops are already in training. */
+  _chipHtml(unitId, count, when, cls = '', from = null) {
+    const unit = getUnitDef(unitId);
+    const id = escapeHtml(unitId);
+    const name = escapeHtml(unit?.name || unitId);
+    return `
+      <button class="strip-unit ${cls || (from === 'joined' ? 'joined' : '')}" data-action="take-back" data-count="${count}" data-order-unit="${id}" data-inspect="${id}" type="button"
+        title="${count} ${name}, ${when}. ${from ? 'Click to take one back.' : 'Already in training.'}"
+        aria-label="${count} ${name}, ${when}, ${from ? 'take one back' : 'already in training'}"${from ? ` data-chip="${from}"` : ' aria-disabled="true"'}>
+        <img src="${unitArt(unit, this.faction)}" alt="" draggable="false" />${unitMark(unit)}<span class="num">${count}</span>
+      </button>`;
   }
 }

@@ -488,7 +488,9 @@ export class BattleRenderer {
     this.resize();
   }
 
-  loadReplay(replay) {
+  /** @param {{keepCamera?: boolean}} options keepCamera carries the view over from the hosts drawing up to the battle itself. */
+  loadReplay(replay, { keepCamera = false } = {}) {
+    const view = keepCamera && this.replay ? { goal: this._goal, camera: this._camera } : null;
     this.pause();
     this.replay = replay || null;
     this.roundIdx = 0;
@@ -503,6 +505,8 @@ export class BattleRenderer {
     this._frames = [];
     this._deaths = new Map();
     this._remains = new Map();
+    this.deploy = null;
+    this._carry = null;
     this._previousFrame = null;
     this._previousById = new Map();
     this._facingById.clear();
@@ -538,11 +542,199 @@ export class BattleRenderer {
     this.battle3d.load(this.bounds, replay.terrain, this.battleSeed, replay.spire);
     this.terrainKey = this.battle3d.terrain;
     this.resetView(false);
+    if (view) {
+      this._goal = view.goal;
+      this._camera = view.camera;
+    }
     this._prepareEffects();
     this._prepareScenery();
     this._emitRoundChange();
     this.render();
     this._ensureLoop();
+  }
+
+  // -------------------------------------------------------------------------
+  // Drawing up the hosts: the player's battle groups can be picked and dragged before the fighting starts.
+  // -------------------------------------------------------------------------
+
+  /**
+   * @param {{side: 'attacker'|'defender', selected: string|null, labels: Map<string, string>,
+   *   onSelect: (key: string|null) => void, onDrop: (key: string, moved: object[], all: object[]) => void} | null} deploy
+   * Groups are keyed `armyId|who`, using the roster of a `deployOnly` replay. Only groups with a label can be moved.
+   */
+  setDeployment(deploy) {
+    this.deploy = deploy;
+    this._carry = null;
+  }
+
+  /** Swaps in the hosts as they stand after a change of plan, keeping the camera and the ground. */
+  updateDeployment(replay) {
+    if (!this.replay || this.replay.frames.length !== 1) return;
+    this._carry = null;
+    Object.assign(this.replay, { frames: replay.frames, roster: replay.roster, attacker: replay.attacker, defender: replay.defender });
+    this._previousFrame = null;
+    this._facingById.clear();
+    this._headingById.clear();
+    this.render();
+  }
+
+  deployKey(unit) {
+    const at = this.deploy && unit?.side === this.deploy.side && this.replay.roster?.[unit.id];
+    const key = at && `${at.armyId}|${at.who}`;
+    return key && this.deploy.labels.has(key) ? key : null;
+  }
+
+  deployUnits(key) {
+    return this.replay?.frames[0].units.filter((u) => this.deployKey(u) === key) || [];
+  }
+
+  /** The own group under the pointer; gaps between soldiers count as part of the group. */
+  _pickGroup(x, y, isTouch) {
+    const direct = this._pickUnitAtScreen(x, y, isTouch)?.unit;
+    if (direct) return direct;
+    let best = null, reach = isTouch ? 30 : 20;
+    for (const it of this._lastDrawList) {
+      if (!it.unit || !this.deployKey(it.unit)) continue;
+      const d = Math.hypot(x - it.footX, y - (it.footY - it.drawH * .4));
+      if (d < reach) { reach = d; best = it.unit; }
+    }
+    return best;
+  }
+
+  _startCarry(p, isTouch) {
+    const unit = this._pickGroup(p.x, p.y, isTouch);
+    const key = this.deployKey(unit);
+    const from = key && this.battle3d.pickGround(p.x, p.y);
+    if (!from) return false;
+    const all = this.deployUnits(key);
+    // Riders with no plan of their own wait on both wings; only the wing under the pointer moves.
+    const mid = this.replay[this.deploy.side].zone.midY;
+    const winged = !this.replay.roster[unit.id].placed && (unit.role === 'cavalry' || unit.role === 'flyer') &&
+      all.some((u) => u.ty > mid) && all.some((u) => u.ty < mid);
+    const units = winged ? all.filter((u) => (u.ty > mid) === (unit.ty > mid)) : all;
+    this._carry = { key, all, units, from, at: units.map((u) => [u.x, u.y, u.tx, u.ty]) };
+    return true;
+  }
+
+  _moveCarry(p) {
+    const { units, from, at } = this._carry;
+    const to = this.battle3d.pickGround(p.x, p.y);
+    if (!to) return;
+    const { frontX, depth, breadth, midY } = this.replay[this.deploy.side].zone;
+    const attacking = this.deploy.side === 'attacker', width = this.replay.tilesW;
+    const file = tx => attacking ? tx : width - 1 - tx;
+    const front = Math.max(...at.map(a => file(a[2])));
+    const rows = at.map(a => a[3]), centre = (Math.min(...rows) + Math.max(...rows)) / 2;
+    const ahead = Math.round((to.x - from.x) / this.tileSize) * (attacking ? 1 : -1);
+    const dx = (clamp(front + ahead, frontX + 6 - depth, frontX + 6) - front) * (attacking ? 1 : -1);
+    const dy = clamp(centre + (to.z - from.z) / this.tileSize, midY - breadth / 2, midY + breadth / 2) - centre;
+    this._carry.moved = true;
+    units.forEach((u, i) => {
+      const [x, y, tx, ty] = at[i];
+      u.tx = tx + dx;
+      u.ty = ty + dy;
+      u.x = x + dx * this.tileSize;
+      u.y = y + dy * this.tileSize;
+    });
+    this._facingById.clear();
+    this._headingById.clear();
+  }
+
+  /** Which half of a split pair of wings a rider stands in, or '' where the group stands together. */
+  _wingOf(unit) {
+    if (this.replay.roster[unit.id].placed || (unit.role !== 'cavalry' && unit.role !== 'flyer')) return '';
+    return unit.ty > this.replay[this.deploy.side].zone.midY ? '+' : '-';
+  }
+
+  /** The ground this host may draw up on. */
+  _drawZone(ctx) {
+    const zone = this.replay[this.deploy.side].zone;
+    const { frontX, depth, breadth, midY } = zone, tile = this.tileSize;
+    const wx = file => (this.deploy.side === 'attacker' ? file + .5 : this.replay.tilesW - .5 - file) * tile;
+    const x0 = wx(frontX + 6.5 - depth), x1 = wx(frontX + 6.5);
+    const z0 = (midY + .5 - breadth / 2) * tile, z1 = (midY + .5 + breadth / 2) * tile;
+    const line = (ax, az, bx, bz, steps) => {
+      for (let i = 0; i <= steps; i++) {
+        const p = this.battle3d.ground(mix(ax, bx, i / steps), mix(az, bz, i / steps));
+        if (p.visible) ctx.lineTo(p.sx, p.sy);
+      }
+    };
+    ctx.save();
+    ctx.beginPath();
+    line(x0, z0, x1, z0, 18);
+    line(x1, z0, x1, z1, 24);
+    line(x1, z1, x0, z1, 18);
+    line(x0, z1, x0, z0, 24);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(214,190,137,.075)';
+    ctx.fill();
+    ctx.setLineDash([7, 6]);
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = 'rgba(226,205,159,.5)';
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    line(x1, z0, x1, z1, 24);
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = 'rgba(226,205,159,.72)';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /** A plate over each own group: its size, and its name while it is picked or pointed at. */
+  _drawGroupLabels(ctx) {
+    const groups = new Map();
+    for (const it of this._lastDrawList) {
+      const key = it.unit && this.deployKey(it.unit);
+      if (!key) continue;
+      const wing = this._wingOf(it.unit), g = groups.get(key + wing) || { key, wing, x: 0, n: 0, top: Infinity };
+      g.x += it.footX;
+      g.n++;
+      g.top = Math.min(g.top, it.footY - it.drawH * .92);
+      groups.set(key + wing, g);
+    }
+    const hoverKey = this._hoverGroup();
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const taken = [];
+    const order = g => (g.key === this.deploy.selected ? 0 : g.key === hoverKey ? 1 : 2);
+    for (const g of [...groups.values()].sort((a, b) => order(a) - order(b))) {
+      const { name, count: total } = this.deploy.labels.get(g.key);
+      let count = total;
+      if (g.wing && total) {
+        const all = this.deployUnits(g.key), here = all.filter((u) => this._wingOf(u) === g.wing).length;
+        const share = Math.round(total * (g.wing === '+' ? here : all.length - here) / all.length);
+        count = g.wing === '+' ? share : total - share;
+      }
+      const on = g.key === this.deploy.selected, near = g.key === hoverKey;
+      if (!on && !near && !count) continue;
+      const text = on || near ? (count ? `${name}  ${count}` : name) : String(count);
+      ctx.font = `600 ${on || near ? 13 : 12}px "Alegreya Sans",system-ui,sans-serif`;
+      const w = ctx.measureText(text).width + 14, h = 20;
+      const x = clamp(g.x / g.n - w / 2, 6, this.width - w - 6);
+      let y = clamp(g.top - h - 5, 6, this.height - 60);
+      for (let i = 0; i < 6; i++) {
+        const hit = taken.find(b => x < b.x + b.w + 3 && b.x < x + w + 3 && y < b.y + h + 3 && b.y < y + h + 3);
+        if (!hit) break;
+        y = hit.y - h - 3;
+      }
+      taken.push({ x, y, w });
+      ctx.fillStyle = on ? 'rgba(191,165,112,.95)' : 'rgba(13,16,18,.86)';
+      ctx.strokeStyle = on ? '#f0dfb6' : near ? '#cfb57f' : 'rgba(178,154,110,.42)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = on ? '#14130f' : '#ebe4d5';
+      ctx.fillText(text, x + w / 2, y + h / 2 + .5);
+    }
+    ctx.restore();
+  }
+
+  _hoverGroup() {
+    return this._carry?.key || (this.deploy.near ?? this._nearKey ?? null);
   }
 
   play() {
@@ -795,6 +987,16 @@ export class BattleRenderer {
     const field = { targetX: (minX + maxX) / 2, targetZ: mix(minY, maxY, legacy ? .5 : .55), yaw: 0, pitch: 42 * RAD, distance: widest, fov };
     const units = this.replay?.frames?.[0]?.units?.filter((u) => Number.isFinite(u.x) && Number.isFinite(u.y));
     if (!units?.length) return field;
+    const zone = this.replay.deployOnly && !this.replay.defender.startCount && this.replay.attacker.zone;
+    if (zone) {
+      // The planner opens on the soldiers, with room around them to move into.
+      const tile = this.tileSize, { frontX, midY } = zone, tan = Math.tan(fov / 2), pitch = 36 * RAD;
+      const back = Math.min(...units.map(u => u.x)), front = (frontX + 7) * tile;
+      const halfW = (front - back) / 2 + tile * 5;
+      const halfD = Math.max(tile * 13, ...units.map(u => Math.abs(u.y - midY * tile) + tile * 5));
+      const distance = Math.max(halfW / (tan * Math.max(.5, this.width / this.height || 1.6)), halfD * Math.sin(pitch) / tan) + halfD * .55;
+      return { ...field, pitch, targetX: (front + back) / 2, targetZ: midY * tile, distance };
+    }
 
     // Frame both hosts as they deploy, so a skirmish opens close and a grand battle opens wide.
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
@@ -1000,9 +1202,12 @@ export class BattleRenderer {
       }
       const isTouch = e.pointerType === 'touch';
       const orbit = isTouch ? this._touchOrbit : (e.button !== 0 || e.shiftKey);
+      const onButton = this._buttonAt(p);
+      const carrying = Boolean(this.deploy && !orbit && !onButton && this._startCarry(p, isTouch));
+      if (carrying) this.deploy.onSelect(this._carry.key);
       this._drag = {
         x: p.x, y: p.y, lastX: p.x, lastY: p.y,
-        id: e.pointerId, orbit, isTouch, moved: false,
+        id: e.pointerId, orbit, isTouch, moved: false, carrying,
       };
     });
 
@@ -1062,6 +1267,10 @@ export class BattleRenderer {
         const dx = p.x - drag.lastX, dy = p.y - drag.lastY;
         drag.lastX = p.x;
         drag.lastY = p.y;
+        if (drag.carrying) {
+          if (this._carry) this._moveCarry(p);
+          return;
+        }
         const cam = this._goal;
         const step = cam.distance / this.battle3d.focalLen;
         this.setCamera3D(drag.orbit
@@ -1069,8 +1278,10 @@ export class BattleRenderer {
           : this._pan(cam, -dx * step, dy * step / Math.sin(cam.pitch)));
       } else if (e.pointerType !== 'touch') {
         const button = this._buttonAt(p);
-        this.hoveredUnitId = button ? null : this._pickUnitAtScreen(p.x, p.y)?.unit.id ?? null;
-        canvas.style.cursor = button || this.hoveredUnitId != null ? 'pointer' : 'grab';
+        const unit = button ? null : this.deploy ? this._pickGroup(p.x, p.y) : this._pickUnitAtScreen(p.x, p.y)?.unit;
+        this.hoveredUnitId = unit?.id ?? null;
+        this._nearKey = this.deploy ? this.deployKey(unit) : null;
+        canvas.style.cursor = this._nearKey ? 'move' : button || unit ? 'pointer' : 'grab';
       }
     });
 
@@ -1106,6 +1317,14 @@ export class BattleRenderer {
       }
       this._drag = null;
       canvas.style.cursor = 'grab';
+      if (drag.carrying) {
+        const carry = this._carry;
+        this._carry = null;
+        if (!carry?.moved) return;
+        if (e.type === 'pointerup') this.deploy?.onDrop(carry.key, carry.units, carry.all);
+        else carry.units.forEach((u, i) => ([u.x, u.y, u.tx, u.ty] = carry.at[i]));
+        return;
+      }
       if (drag.moved || (drag.orbit && !drag.isTouch) || e.type !== 'pointerup' || !this.replay) return;
       const pos = local(e), button = this._buttonAt(pos);
       if (button) {
@@ -1121,6 +1340,7 @@ export class BattleRenderer {
     this._on(canvas, 'pointerleave', () => {
       this._hoverScreen = null;
       this.hoveredUnitId = null;
+      this._nearKey = null;
     });
     this._on(canvas, 'dblclick', e => {
       if (!this._buttonAt(local(e))) this.resetCamera();
@@ -1898,7 +2118,9 @@ export class BattleRenderer {
     const leader = u.isCommander || u.isPretender;
     const radius = height * (leader ? .31 : .258);
     const lift = item.lift || 0;
-    const selected = u.id === this.selectedUnitId, hover = u.id === this.hoveredUnitId;
+    const group = this.deploy && this.deployKey(u);
+    const selected = group ? group === this.deploy.selected : u.id === this.selectedUnitId;
+    const hover = group ? group === this._hoverGroup() : u.id === this.hoveredUnitId;
     ctx.globalAlpha = visibility;
 
     const fleeing = item.condition === 'Fleeing';
@@ -1957,9 +2179,10 @@ export class BattleRenderer {
     ctx.lineWidth = leader ? 1.55 : .91;
     ctx.stroke();
     if (selected || hover || (!fleeing && !u.unconscious && (leader || u.blessed))) {
-      world.groundPath(ctx, x, z, radius + (selected || hover ? 1.16 : .48), 28);
+      // A whole group is lit at once, so each soldier in it gets a finer ring than one picked on his own.
+      world.groundPath(ctx, x, z, radius + (group ? .1 : selected || hover ? 1.16 : .48), 28);
       ctx.strokeStyle = selected ? '#ffe082' : hover ? '#fff2ce' : 'rgba(250,204,115,.76)';
-      ctx.lineWidth = selected ? 2.4 : hover ? 1.55 : .9;
+      ctx.lineWidth = group ? 1.4 : selected ? 2.4 : hover ? 1.55 : .9;
       ctx.stroke();
     }
     ctx.globalAlpha = 1;
@@ -2749,7 +2972,9 @@ export class BattleRenderer {
     const terrain = TERRAIN_TYPES[this.terrainKey]?.name || this.terrainKey.replace(/^./, c => c.toUpperCase());
     const spire = SPIRE_TYPES[this.replay.spire]?.name;
     const location = spire ? `${terrain} · ${spire}` : terrain;
-    const hint = isTouchUI
+    const hint = this.deploy
+      ? `${location}  ·  Drag a group to move it  ·  ${isTouchUI ? 'Pinch' : 'Right-drag to orbit  ·  Scroll'} to zoom`
+      : isTouchUI
       ? `${location}  ·  Pinch to zoom  ·  Drag to ${this._touchOrbit ? 'orbit' : 'pan'}`
       : `${location}  ·  Drag to pan  ·  Right-drag to orbit  ·  Scroll to zoom`;
     const scale = Math.min(1, (w - 16) / 316);
@@ -2799,7 +3024,8 @@ export class BattleRenderer {
       ctx.fillStyle = hot === b ? '#14130f' : '#cfb57f';
       ctx.fillText(b.name, b.x + b.w / 2, y + pillH * 0.5, b.w - 6);
     }
-    if (this.hoveredUnitId != null && this._hoverScreen && !hot) {
+    if (this.deploy) this._drawGroupLabels(ctx);
+    if (this.hoveredUnitId != null && this._hoverScreen && !hot && !this._nearKey && !this._carry) {
       const item = this._lastDrawList.find(it => it.unit.id === this.hoveredUnitId) ||
         this._lastFallenList.find(it => it.unit.id === this.hoveredUnitId);
       if (item) {
@@ -2862,6 +3088,7 @@ export class BattleRenderer {
     this.battle3d.setCamera(cam, this.width, this.height);
     this.battle3d.render(ctx, this.dpr, this._animTime, this._moving, this.showGrid ? this.tileSize || 12 : 0);
     this._drawScars(ctx);
+    if (this.deploy) this._drawZone(ctx);
     const scene = this._buildScene();
     const effects = this._frames[this.roundIdx].effects;
     const t = this.subProgress >= .999 ? .52 : this.subProgress;

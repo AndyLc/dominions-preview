@@ -1,18 +1,26 @@
-// The battle plan of one army: where each unit stands, what it does, and what its mages cast.
+// The battle plan: the hosts drawn up on the real field, and a panel that groups, shapes, orders and scripts them.
+// The recruit screen uses it to plan one army ahead; the battle screen uses it to draw up both sides before a fight.
 import * as GameState from '../engine/gameState.js';
-import { defaultBattlePlaces } from '../engine/combat.js';
+import { GROUP_SHAPES, defaultShape, getBattleGroups, groupUnitId, shapeRanks, splitKeys } from '../engine/battleGroups.js';
+import { BattleRenderer } from '../render/battleRenderer.js';
 import { MAGIC_PATHS } from '../data/constants.js';
 import { getUnitDef } from '../data/units.js';
-import { escapeHtml, troopsIn, unitArt, unitMark } from './format.js';
-import { icon } from './icons.js';
+import { escapeHtml, unitArt, unitMark } from './format.js';
 
 const FORMATIONS = [
   ['line', 'Line', 'A broad, even front'],
   ['wedge', 'Wedge', 'A narrow point that breaks through the centre'],
   ['phalanx', 'Phalanx', 'Tight ranks that hold against a charge'],
   ['skirmish', 'Skirmish', 'Loose order that suffers less from arrows and blast spells'],
-  ['guard_cmd', 'Guard', 'Troops ring the commander'],
+  ['guard_cmd', 'Guard', 'Close ranks with the commander right behind them'],
 ];
+const SHAPE_LABELS = {
+  line: ['Line', 'Wide and shallow'],
+  block: ['Block', 'Tight and deep'],
+  column: ['Column', 'Narrow and very deep'],
+  wedge: ['Wedge', 'Point towards the enemy'],
+  loose: ['Loose', 'Gaps between soldiers'],
+};
 const SQUAD_ORDER_LABELS = {
   attack: ['Attack', 'Advance on the nearest enemy'],
   hold: ['Hold', 'Stand until the enemy closes in'],
@@ -29,22 +37,74 @@ const DOCTRINES = [
   ['custom', 'Follow a script'],
 ];
 const SCRIPT_ROUNDS = 5;
-const COLUMNS = 14;
-const ROWS = 10;
-const BLOCK_FIGURES = 15;
-// Places nearer than this along the field would overlap when drawn.
-const BLOCK_WIDTH = 0.16;
+// One press of an arrow key moves a group this far across the ground it may use.
+const STEP = { x: 1 / 15, y: 1 / 20 };
 
-const snap = (v, steps) => Math.round(Math.min(1, Math.max(0, v)) * steps) / steps;
 const isMage = (unit) => Object.values(unit?.paths || {}).some((lv) => lv > 0);
+const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
-export class BattlePlan {
-  /** @param {(name: string, ...args) => any} call runs one of the HUD callbacks */
-  constructor(root, call) {
-    this.root = root;
-    this.call = call;
-    this.who = null;
+/** A small plan of a shape as rows of soldiers, facing right like the hosts on the field. */
+function shapeGlyph(shape) {
+  return glyph(shapeDots(shape));
+}
+
+const glyph = (marks) => `<svg class="shape-glyph" viewBox="0 -1 27 28" width="27" height="28" aria-hidden="true">${marks}</svg>`;
+
+function shapeDots(shape) {
+  const pitch = shape === 'loose' ? 5 : 3.4;
+  const rows = shapeRanks(shape, shape === 'line' ? 8 : shape === 'wedge' ? 16 : 12);
+  return rows.flatMap((n, rank) => Array.from({ length: n }, (_, i) => {
+    const across = (i - (n - 1) / 2) * pitch + (shape === 'loose' && rank % 2 ? pitch / 2 : 0);
+    return `<rect x="${(21 - rank * pitch).toFixed(1)}" y="${(12 + across).toFixed(1)}" width="2.2" height="2.2"/>`;
+  })).join('');
+}
+
+const FORMATION_GLYPHS = {
+  line: shapeGlyph('line'),
+  wedge: shapeGlyph('wedge'),
+  phalanx: shapeGlyph('block'),
+  skirmish: shapeGlyph('loose'),
+  guard_cmd: glyph(`${[21, 17.6].flatMap((x) => [2, 5.4, 8.8, 12.2, 15.6, 19, 22.4].map((y) => `<rect x="${x}" y="${y}" width="2.2" height="2.2"/>`)).join('')}<circle cx="11" cy="13.3" r="3.4"/>`),
+};
+
+/** The panel and the groups on the field, for the armies the player leads into one battle. */
+export class Deployment {
+  /**
+   * @param {HTMLElement} root where the panel is drawn
+   * @param {BattleRenderer} renderer
+   * @param {(edit: (state) => object) => object} commit runs a change to the plan and shows the result
+   */
+  constructor(root, renderer, commit) {
+    Object.assign(this, { root, renderer, commit, picked: null, armies: [] });
     this._bind();
+  }
+
+  /** Shows the hosts of `replay` (a `deployOnly` battle) and the plan of `armies`, which stand on `side`. */
+  show(state, armies, faction, replay, side = 'attacker') {
+    const fresh = this.renderer.replay?.id !== replay.id || !this.renderer.deploy;
+    Object.assign(this, { state, armies, faction, side, replay });
+    if (fresh) this.renderer.loadReplay(replay);
+    this.pieces = armies.flatMap((army) => this._piecesOf(army));
+    if (!this.pieces.some((p) => p.id === this.picked)) {
+      this.picked = (this.pieces.find((p) => !p.leader) || this.pieces[0])?.id ?? null;
+    }
+    this.renderer.setDeployment({
+      side,
+      selected: this.picked,
+      labels: new Map(this.pieces.map((p) => [p.id, { name: p.name, count: p.leader ? 0 : p.count }])),
+      onSelect: (id) => id && this.pick(id),
+      onDrop: (id, moved, all) => this._drop(id, moved, all),
+    });
+    if (!fresh) this.renderer.updateDeployment(replay);
+    this._draw();
+  }
+
+  pick(id) {
+    if (this.picked === id) return;
+    this.picked = id;
+    this.renderer.deploy.selected = id;
+    this._draw();
+    this.root.querySelector('.plan-pick.is-on')?.scrollIntoView({ block: 'nearest' });
   }
 
   // -------------------------------------------------------------------------
@@ -55,247 +115,259 @@ export class BattlePlan {
     const { root } = this;
     root.addEventListener('change', (e) => {
       const el = e.target;
-      const leader = this._leader();
-      if (!leader) return;
-      const old = this._script(leader);
-      if (el.matches('.doctrine-pick')) this._setDoctrine(el.value, null);
+      const piece = this._piece();
+      if (!piece?.leader) return;
+      const old = this._script(piece);
+      if (el.matches('.doctrine-pick')) this._setDoctrine(piece, el.value, null);
       else if (el.matches('.script-pick')) {
         const script = Array.from({ length: SCRIPT_ROUNDS }, (_, i) => old[i] || null);
         script[Number(el.dataset.round)] = el.value || null;
-        this._setDoctrine('custom', script);
+        this._setDoctrine(piece, 'custom', script);
       }
+    });
+    root.addEventListener('input', (e) => {
+      if (e.target.matches('.split-range')) root.querySelector('.split-count').textContent = this._splitText(Number(e.target.value));
     });
     root.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-plan]');
       if (!btn) return;
-      const { armyId } = this;
-      if (btn.dataset.plan === 'formation') this.call('onSetFormation', armyId, btn.dataset.formation);
-      else if (btn.dataset.plan === 'order') this.call('onSetSquadOrder', armyId, this.who, btn.dataset.order);
-      else if (btn.dataset.plan === 'reset') this.call('onClearBattlePlaces', armyId);
-      else if (btn.dataset.plan === 'pick') this._select(btn.dataset.who);
-    });
-    // A unit can stand in two wings; pointing at either one, or at its name, lights up all of it.
-    root.addEventListener('pointerover', (e) => {
-      const who = e.target.closest('[data-who]')?.dataset.who;
-      for (const el of root.querySelectorAll('[data-who]')) el.classList.toggle('is-near', el.dataset.who === who);
-    });
-    root.addEventListener('pointerdown', (e) => {
-      const field = e.target.closest('.plan-field');
-      if (!field || e.button !== 0) return;
-      const block = e.target.closest('.plan-block');
-      if (block) this._select(block.dataset.who);
-      this.drag = { field, x: e.clientX, y: e.clientY, onBlock: Boolean(block), moved: false };
-      field.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    });
-    root.addEventListener('pointermove', (e) => {
-      const { drag } = this;
-      if (!drag?.onBlock) return;
-      if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
-      drag.moved = true;
-      const blocks = [...drag.field.querySelectorAll('.plan-block.is-on')];
-      const at = this._placeAt(drag.field, e);
-      blocks.forEach((b, i) => {
-        b.style.left = `${at.x * 100}%`;
-        b.style.top = `${at.y * 100}%`;
-        b.classList.toggle('hidden', i > 0);
+      const { plan, formation, order, shape, who } = btn.dataset;
+      const piece = this._piece();
+      if (plan === 'formation') this.commit((s) => GameState.setArmyFormation(s, this.armies[0].id, formation));
+      else if (plan === 'reset') this.commit((s) => {
+        for (const army of this.armies) GameState.clearBattlePlaces(s, army.id);
+        return { ok: true };
       });
+      else if (plan === 'pick') this.pick(who);
+      else if (plan === 'order') this.commit((s) => GameState.setSquadOrder(s, piece.army.id, piece.who, order));
+      else if (plan === 'shape') this._setShape(piece, shape);
+      else if (plan === 'split') this._split(piece, Number(root.querySelector('.split-range')?.value) || 1);
+      else if (plan === 'rejoin') this.commit((s) => GameState.mergeSquadGroups(s, piece.army.id, piece.unit.id));
     });
-    root.addEventListener('pointerup', (e) => {
-      const { drag } = this;
-      this.drag = null;
-      if (!drag || !this.who || (drag.onBlock && !drag.moved)) return;
-      this.call('onSetBattlePlace', this.armyId, this.who, this._placeAt(drag.field, e));
-    });
-    root.addEventListener('pointercancel', () => {
-      this.drag = null;
-    });
+    const near = (e) => {
+      if (this.renderer.deploy) this.renderer.deploy.near = e.type === 'pointerleave' ? null : e.target.closest('.plan-pick')?.dataset.who;
+    };
+    root.addEventListener('pointerover', near);
+    root.addEventListener('pointerleave', near);
     root.addEventListener('keydown', (e) => {
-      const block = e.target.closest?.('.plan-block');
+      const row = e.target.closest?.('.plan-pick');
       const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-      if (!block) return;
-      if (e.key === 'Enter' || e.key === ' ') this._select(block.dataset.who);
-      else if (step) {
-        this._select(block.dataset.who);
-        const at = this._places(this._pieces().find((p) => p.who === this.who))[0];
-        this.call('onSetBattlePlace', this.armyId, this.who, {
-          x: snap(at.x + step[0] / COLUMNS, COLUMNS),
-          y: snap(at.y + step[1] / ROWS, ROWS),
-        });
-        this.root.querySelector(`.plan-block[data-who="${CSS.escape(this.who)}"]`)?.focus();
-      } else return;
+      if (!row || !step) return;
       e.preventDefault();
       e.stopPropagation();
+      this.pick(row.dataset.who);
+      const piece = this._piece();
+      const [at, other] = this._wingsOf(piece).map((w) => this._placeOf(w));
+      const ahead = this.side === 'attacker' ? step[0] : -step[0];
+      const to = { x: at.x + ahead * STEP.x, y: at.y + step[1] * STEP.y };
+      // Two wings become two groups, so moving one leaves the other where it stands.
+      this.commit((s) => (other
+        ? GameState.splitSquadGroup(s, piece.army.id, piece.who, Math.floor(piece.count / 2), [to, other])
+        : GameState.setBattlePlace(s, piece.army.id, piece.who, to)));
+      root.querySelector('.plan-pick.is-on')?.focus();
     });
   }
 
-  _placeAt(field, e) {
-    const inner = field.querySelector('.plan-ground').getBoundingClientRect();
-    return {
-      x: snap((e.clientX - inner.left) / inner.width, COLUMNS),
-      y: snap((e.clientY - inner.top) / inner.height, ROWS),
-    };
+  // -------------------------------------------------------------------------
+  // Changes to the plan
+  // -------------------------------------------------------------------------
+
+  _piece() {
+    return this.pieces.find((p) => p.id === this.picked) || null;
   }
 
-  _select(who) {
-    if (this.who === who) return;
-    this.who = who;
-    for (const el of this.root.querySelectorAll('[data-who]')) el.classList.toggle('is-on', el.dataset.who === who);
-    this.root.querySelector('.plan-side').innerHTML = this._sideHtml();
+  _unitsOf(piece) {
+    return this.renderer.deployUnits(piece.id);
   }
 
-  _subIndex() {
-    return this.who?.startsWith('sub:') ? Number(this.who.slice(4)) : -1;
+  _placeOf(units) {
+    return GameState.placeFromTiles(units, this.side, this.replay[this.side].zone);
   }
 
-  _leader() {
-    if (this.who === 'cmd') return this.army;
-    return this.army?.subCommanders?.[this._subIndex()] || null;
+  /** Riders with no plan yet wait half on each wing; those halves, or the whole group as one. */
+  _wingsOf(piece) {
+    const units = this._unitsOf(piece);
+    const mid = this.replay[this.side].zone.midY;
+    const wings = !piece.place && ['cavalry', 'flyer'].includes(piece.unit.role)
+      ? [units.filter((u) => u.ty <= mid), units.filter((u) => u.ty > mid)].filter((w) => w.length) : [];
+    return wings.length === 2 ? wings : [units];
   }
 
-  /** The rounds a leader will follow; a script kept from before only counts while it is switched on. */
-  _script(leader) {
-    return (leader.doctrine || this.army.doctrine) === 'custom' ? leader.customScript || [] : [];
+  _drop(id, moved, all) {
+    const piece = this.pieces.find((p) => p.id === id);
+    const at = this._placeOf(moved);
+    if (moved.length === all.length) {
+      this.commit((s) => GameState.setBattlePlace(s, piece.army.id, piece.who, at));
+      return;
+    }
+    const rest = this._placeOf(all.filter((u) => !moved.includes(u)));
+    this._splitInto(piece, piece.count * moved.length / all.length, [rest, at]);
   }
 
-  _setDoctrine(doctrine, script) {
-    this.call('onSetDoctrine', this.armyId, this._subIndex(), doctrine, script);
+  _splitInto(piece, count, places) {
+    const { army } = piece;
+    this.commit((s) => {
+      const made = GameState.splitSquadGroup(s, army.id, piece.who, count, places);
+      if (made.ok) this.picked = `${army.id}|${made.key}`;
+      return made;
+    });
+  }
+
+  _split(piece, count) {
+    const wings = this._wingsOf(piece);
+    if (wings.length === 2) {
+      this._splitInto(piece, count, wings.map((w) => this._placeOf(w)));
+      return;
+    }
+    // The two halves stand side by side where the group stood.
+    const [units] = wings;
+    const { breadth } = this.replay[this.side].zone;
+    const rows = units.map((u) => u.ty);
+    const squares = new Set(units.map((u) => `${u.tx},${u.ty}`)).size;
+    const wide = (n) => Math.max(...shapeRanks(this._shapeOf(piece), Math.max(1, Math.round(n))));
+    const pitch = Math.max(1, (Math.max(...rows) - Math.min(...rows) + 1) / wide(squares));
+    const share = count / piece.count;
+    const [a, b] = [wide(squares * (1 - share)) * pitch, wide(squares * share) * pitch];
+    const gap = 2, at = this._placeOf(units), all = (a + b + gap) / breadth;
+    const top = Math.min(1 - all / 2, Math.max(all / 2, at.y)) - all / 2;
+    this._splitInto(piece, count, [
+      { x: at.x, y: clamp01(top + a / 2 / breadth) },
+      { x: at.x, y: clamp01(top + (a + gap + b / 2) / breadth) },
+    ]);
+  }
+
+  _setShape(piece, shape) {
+    const wings = this._wingsOf(piece).map((w) => this._placeOf(w));
+    const { id } = piece.army;
+    this.commit((s) => {
+      if (wings.length === 2 && piece.count > 1) {
+        const made = GameState.splitSquadGroup(s, id, piece.who, Math.floor(piece.count / 2), wings);
+        GameState.setSquadShape(s, id, made.key, shape);
+        return GameState.setSquadShape(s, id, piece.who, shape);
+      }
+      return GameState.setSquadShape(s, id, piece.who, shape, wings[0]);
+    });
+  }
+
+  _setDoctrine(piece, doctrine, script) {
+    this.commit((s) => GameState.setCommanderDoctrine(s, piece.army.id, doctrine, script, null, piece.sub ?? -1));
   }
 
   // -------------------------------------------------------------------------
-  // Rendering
+  // Panel
   // -------------------------------------------------------------------------
 
-  /** Everything the plan can place: the commander, attached leaders and each kind of troop. */
-  _pieces() {
-    const { army } = this;
+  /** Everything that can be placed: the commander, attached leaders and each group of troops. */
+  _piecesOf(army) {
     const pieces = [];
-    const lead = getUnitDef(army.commanderUnitId);
-    if (lead && !GameState.isLeaderless(army)) pieces.push({ who: 'cmd', unit: lead, name: army.name || lead.name, count: 1, place: army.place, leader: true });
+    const add = (who, unit, name, rest) => unit && pieces.push({ id: `${army.id}|${who}`, who, army, unit, name, count: 1, ...rest });
+    if (!GameState.isLeaderless(army)) {
+      const lead = getUnitDef(army.commanderUnitId);
+      add('cmd', lead, army.name || lead?.name, { leader: true, mind: army, place: army.place });
+    }
     (army.subCommanders || []).forEach((sub, i) => {
       const unit = getUnitDef(sub.unitId);
-      if (unit) pieces.push({ who: `sub:${i}`, unit, name: sub.name || unit.name, count: 1, place: sub.place, leader: true });
+      add(`sub:${i}`, unit, sub.name || unit?.name, { leader: true, mind: sub, sub: i, place: sub.place });
     });
-    for (const sq of troopsIn(army)) {
-      const unit = getUnitDef(sq.unitId);
-      if (unit) pieces.push({ who: sq.unitId, unit, name: unit.name, count: sq.count, place: army.squadPlaces?.[sq.unitId] });
+    for (const g of getBattleGroups(army)) {
+      const unit = getUnitDef(g.unitId);
+      const splits = splitKeys(army, g.unitId);
+      const mark = splits.length ? ` ${String.fromCharCode(65 + splits.indexOf(g.key) + 1)}` : '';
+      add(g.key, unit, `${unit?.name}${mark}`, { count: g.count, place: g.place, shape: g.shape, order: g.order, splits: splits.length });
     }
     return pieces;
   }
 
-  _places(piece) {
-    return piece.place ? [piece.place] : defaultBattlePlaces(piece.unit, this.army.formation || 'line');
+  _shapeOf(piece) {
+    return piece.shape || defaultShape(piece.army.formation, piece.unit);
   }
 
-  render(state, army, faction) {
-    if (this.armyId !== army.id) this.who = null;
-    this.state = state;
-    this.army = army;
-    this.armyId = army.id;
-    this.faction = faction;
-    this.leaderless = GameState.isLeaderless(army);
-    const pieces = this._pieces();
-    if (!pieces.some((p) => p.who === this.who)) {
-      this.who = (pieces.find((p) => isMage(p.unit)) || pieces.find((p) => !p.leader) || pieces[0])?.who || null;
-    }
-    const formation = army.formation || 'line';
-    const planned = pieces.some((p) => p.place);
+  /** The rounds a leader will follow; a script kept from before only counts while it is switched on. */
+  _script(piece) {
+    return this._doctrineOf(piece) === 'custom' ? piece.mind.customScript || [] : [];
+  }
+
+  _doctrineOf(piece) {
+    return piece.mind.doctrine || piece.army.doctrine || 'balanced';
+  }
+
+  _splitText(count) {
+    const { count: total } = this._piece();
+    return `${total - count} and ${count}`;
+  }
+
+  _draw() {
+    const list = this.root.querySelector('.plan-picks');
+    const top = list?.scrollTop || 0;
+    const piece = this._piece();
+    const formation = this.armies[0]?.formation || 'line';
+    const leaderless = this.armies.every((a) => GameState.isLeaderless(a));
+    const planned = this.pieces.some((p) => p.place || p.splits);
     this.root.innerHTML = `
-      <div class="plan-main">
-        <div class="plan-top">
-          <span class="plan-label">Formation</span>
-          <div class="seg-row" role="group" aria-label="Formation">
-            ${FORMATIONS.filter(([f]) => !this.leaderless || f !== 'guard_cmd').map(([f, label, title]) => `
-              <button class="seg-btn${formation === f ? ' active' : ''}" aria-pressed="${formation === f}" data-plan="formation"
-                data-formation="${f}" type="button" title="${escapeHtml(title)}">${label}</button>`).join('')}
-          </div>
-          <button class="btn btn-sm btn-line" data-plan="reset" type="button"${planned ? '' : ' disabled'}>Reset places</button>
-        </div>
-        <div class="plan-field">
-          <span class="plan-edge rear">Rear</span>
-          <div class="plan-ground" style="--cols:${COLUMNS};--rows:${ROWS}">${this._blocksHtml(pieces)}</div>
-          <span class="plan-edge foe">Enemy ${icon('arrowRight', 12)}</span>
-        </div>
-        <p class="plan-hint">Pick a unit, then click the ground where it should stand. You can also drag it.</p>
+      <h4 class="plan-title">Whole army</h4>
+      <div class="plan-formation" role="group" aria-label="Formation">
+        ${FORMATIONS.filter(([f]) => !leaderless || f !== 'guard_cmd').map(([f, label, title]) => `
+          <button class="shape-pick${formation === f ? ' is-on' : ''}" aria-pressed="${formation === f}" data-plan="formation"
+            data-formation="${f}" type="button" title="${escapeHtml(title)}">${FORMATION_GLYPHS[f]}<span>${label}</span></button>`).join('')}
       </div>
-      <aside class="plan-side muster-scroll">${this._sideHtml()}</aside>
-    `;
+      <div class="plan-picks muster-scroll">
+        ${this.armies.map((army) => `
+          ${this.armies.length > 1 ? `<h4 class="plan-host">${escapeHtml(army.name || 'Host')}</h4>` : ''}
+          ${this.pieces.filter((p) => p.army === army).map((p) => this._pickHtml(p)).join('')}`).join('')}
+      </div>
+      ${piece ? `<div class="plan-orders muster-scroll"><h4>${escapeHtml(piece.name)}</h4>${piece.leader ? this._leaderHtml(piece) : this._groupHtml(piece)}</div>` : ''}
+      <button class="btn btn-sm btn-line plan-reset" data-plan="reset" type="button"${planned ? '' : ' disabled'}>Reset groups and places</button>`;
+    this.root.querySelector('.plan-picks').scrollTop = top;
   }
 
-  _blocksHtml(pieces) {
-    // Pieces with no plan of their own share one line, so those close together are fanned out here to stay readable.
-    const spots = pieces.flatMap((piece) => this._places(piece).map((at) => ({ piece, at: { ...at } })));
-    const columns = [];
-    for (const s of spots.filter((x) => !x.piece.place && x.at.y === 0.5).sort((a, b) => a.at.x - b.at.x)) {
-      const last = columns.at(-1);
-      if (last && s.at.x - last.at(-1).at.x < BLOCK_WIDTH) last.push(s);
-      else columns.push([s]);
-    }
-    for (const list of columns) {
-      const pitch = Math.min(0.22, 0.84 / list.length);
-      list.forEach((s, i) => {
-        s.at.y = 0.5 + (i - (list.length - 1) / 2) * pitch;
-      });
-    }
-    return spots.map(({ piece, at }, i) => {
-      const wings = this._places(piece).length;
-      const second = spots[i - 1]?.piece === piece;
-      const share = second ? Math.floor(piece.count / wings) : Math.ceil(piece.count / wings);
-      if (!share) return '';
-      const shown = Math.min(BLOCK_FIGURES, Math.max(1, Math.ceil(share / (share > 45 ? 5 : share > 15 ? 3 : 1))));
-      const ranks = Math.min(3, Math.max(1, Math.ceil(Math.sqrt(shown))));
-      return `
-        <div class="plan-block${piece.leader ? ' leader' : ''}${piece.who === this.who ? ' is-on' : ''}${piece.place ? ' placed' : ''}"
-          data-who="${escapeHtml(piece.who)}" data-inspect="${escapeHtml(piece.unit.id)}" role="button" tabindex="0"
-          aria-label="${piece.leader ? '' : `${piece.count} `}${escapeHtml(piece.name)}"
-          style="left:${at.x * 100}%;top:${at.y * 100}%;--ranks:${ranks};--art:url('${unitArt(piece.unit, this.faction)}')">
-          <span class="plan-figs">${'<i></i>'.repeat(shown)}</span>
-          <span class="plan-tag num">${piece.leader ? icon('crown', 9) : wings > 1 ? `${share} of ${piece.count}` : share}</span>
-        </div>`;
-    }).join('');
-  }
-
-  _sideHtml() {
-    const pieces = this._pieces();
-    const piece = pieces.find((p) => p.who === this.who);
+  _pickHtml(p) {
+    const note = p.order && p.order !== 'attack' ? SQUAD_ORDER_LABELS[p.order][0] : '';
     return `
-      <div class="plan-picks">
-        ${pieces.map((p) => `
-          <button class="plan-pick${p.who === this.who ? ' is-on' : ''}" data-plan="pick" data-who="${escapeHtml(p.who)}"
-            data-inspect="${escapeHtml(p.unit.id)}" type="button">
-            <span class="plan-pick-art"><img src="${unitArt(p.unit, this.faction)}" alt="" draggable="false" />${unitMark(p.unit)}</span>
-            <span>${escapeHtml(p.name)}</span><span class="num">${p.leader ? '' : p.count}</span>
-          </button>`).join('')}
-      </div>
-      ${piece ? `<div class="plan-orders"><h4>${escapeHtml(piece.name)}</h4>${piece.leader ? this._leaderHtml(piece) : this._ordersHtml(piece)}</div>` : ''}
-    `;
+      <button class="plan-pick${p.id === this.picked ? ' is-on' : ''}" data-plan="pick" data-who="${escapeHtml(p.id)}"
+        data-inspect="${escapeHtml(p.unit.id)}" aria-pressed="${p.id === this.picked}" type="button">
+        <span class="plan-pick-art"><img src="${unitArt(p.unit, this.faction)}" alt="" draggable="false" />${unitMark(p.unit)}</span>
+        <span>${escapeHtml(p.name)}</span><small>${note}</small><span class="num">${p.leader ? '' : p.count}</span>
+      </button>`;
   }
 
-  _ordersHtml(piece) {
-    const now = this.army.squadOrders?.[piece.who] || 'attack';
-    return GameState.SQUAD_ORDERS.map((o) => `
-      <button class="order-pick${now === o ? ' is-on' : ''}" aria-pressed="${now === o}" data-plan="order" data-order="${o}" type="button">
-        <strong>${SQUAD_ORDER_LABELS[o][0]}</strong><span>${SQUAD_ORDER_LABELS[o][1]}</span>
-      </button>`).join('');
+  _groupHtml(piece) {
+    const shape = this._shapeOf(piece), order = piece.order || 'attack';
+    const half = Math.floor(piece.count / 2);
+    return `
+      <div class="plan-shapes" role="group" aria-label="Shape">
+        ${GROUP_SHAPES.map((s) => `
+          <button class="shape-pick${shape === s ? ' is-on' : ''}" aria-pressed="${shape === s}" data-plan="shape" data-shape="${s}"
+            type="button" title="${SHAPE_LABELS[s][1]}">${shapeGlyph(s)}<span>${SHAPE_LABELS[s][0]}</span></button>`).join('')}
+      </div>
+      <div class="seg-row" role="group" aria-label="Orders">
+        ${GameState.SQUAD_ORDERS.map((o) => `
+          <button class="seg-btn${order === o ? ' active' : ''}" aria-pressed="${order === o}" data-plan="order" data-order="${o}"
+            type="button" title="${SQUAD_ORDER_LABELS[o][1]}">${SQUAD_ORDER_LABELS[o][0]}</button>`).join('')}
+      </div>
+      <p class="tile-note">${SQUAD_ORDER_LABELS[order][1]}.</p>
+      ${piece.count > 1 ? `
+        <div class="plan-split">
+          <label>Split into <strong class="split-count num">${this._splitText(half)}</strong>
+            <input class="split-range" type="range" min="1" max="${piece.count - 1}" value="${half}" aria-label="Soldiers in the new group" /></label>
+          <button class="btn btn-sm btn-line" data-plan="split" type="button">Split</button>
+        </div>` : ''}
+      ${piece.splits ? `<button class="btn btn-sm btn-line" data-plan="rejoin" type="button">Rejoin all ${escapeHtml(getUnitDef(groupUnitId(piece.who)).name)} groups</button>` : ''}`;
   }
 
   _leaderHtml(piece) {
     if (!isMage(piece.unit)) return '<p class="tile-note">Leads from where you place them.</p>';
-    const who = this._leader();
-    const doctrine = who.doctrine || this.army.doctrine || 'balanced';
-    const name = escapeHtml(piece.name);
-    const head = `
+    const name = escapeHtml(piece.name), doctrine = this._doctrineOf(piece);
+    const spells = GameState.getAvailableSpellsForArmy(this.state, {
+      nationId: piece.army.nationId,
+      commanderUnitId: piece.unit.id,
+      items: piece.mind.items,
+    }).sort((a, b) => a.name.localeCompare(b.name));
+    const chosen = this._script(piece);
+    const gems = (sp) => (sp.gemCost ? ` (${sp.gemCost} ${escapeHtml(MAGIC_PATHS[sp.path].name)})` : '');
+    return `
       <select class="doctrine-pick" aria-label="How ${name} uses magic">
         ${DOCTRINES.map(([d, label]) => `<option value="${d}"${d === doctrine ? ' selected' : ''}>${label}</option>`).join('')}
-      </select>`;
-    const spells = GameState.getAvailableSpellsForArmy(this.state, {
-      nationId: this.army.nationId,
-      commanderUnitId: piece.unit.id,
-      items: who.items,
-    }).sort((a, b) => a.name.localeCompare(b.name));
-    const chosen = this._script(who);
-    const gems = (sp) => (sp.gemCost ? ` (${sp.gemCost} ${escapeHtml(MAGIC_PATHS[sp.path].name)})` : '');
-    return `${head}
+      </select>
       <h5 class="script-title">Spells by round</h5>
       <div class="script-rounds">
         ${Array.from({ length: SCRIPT_ROUNDS }, (_, i) => `
@@ -307,5 +379,27 @@ export class BattlePlan {
           </label>`).join('')}
       </div>
       <p class="tile-note">After round 5 they choose freely. Brackets show gems the mage must carry.</p>`;
+  }
+}
+
+/** The planner on the recruit screen: one army on an empty field. */
+export class BattlePlan {
+  /** @param {(name: string, ...args) => any} call runs one of the HUD callbacks */
+  constructor(root, call) {
+    this.root = root;
+    this.call = call;
+  }
+
+  render(state, army, faction) {
+    if (!this.view) {
+      this.renderer = new BattleRenderer(this.root.querySelector('canvas'), {});
+      this.view = new Deployment(this.root.querySelector('.plan-side'), this.renderer, (edit) => this.call('onEditPlan', edit));
+    }
+    this.view.show(state, [army], faction, GameState.previewDeployment(state, army.id));
+  }
+
+  /** Stops drawing the field while it is not on screen. */
+  release() {
+    if (this.renderer?.replay) this.renderer.loadReplay(null);
   }
 }

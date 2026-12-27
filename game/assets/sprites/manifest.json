@@ -25,6 +25,16 @@
       "w": 2021,
       "h": 615,
       "bytes": 1202336
+    },
+    "atlas_units_2.png": {
+      "w": 1166,
+      "h": 514,
+      "bytes": 610792
+    },
+    "atlas_units_attack_2.png": {
+      "w": 1226,
+      "h": 453,
+      "bytes": 609898
     }
   },
   "units": {
@@ -531,6 +541,62 @@
       "y": 254,
       "w": 256,
       "h": 159
+    },
+    "bear": {
+      "atlas": "atlas_units_2.png",
+      "x": 2,
+      "y": 2,
+      "w": 262,
+      "h": 173
+    },
+    "boar": {
+      "atlas": "atlas_units_2.png",
+      "x": 268,
+      "y": 2,
+      "w": 256,
+      "h": 182
+    },
+    "stag": {
+      "atlas": "atlas_units_2.png",
+      "x": 528,
+      "y": 2,
+      "w": 258,
+      "h": 249
+    },
+    "spider": {
+      "atlas": "atlas_units_2.png",
+      "x": 790,
+      "y": 2,
+      "w": 269,
+      "h": 142
+    },
+    "ant": {
+      "atlas": "atlas_units_2.png",
+      "x": 2,
+      "y": 255,
+      "w": 256,
+      "h": 132
+    },
+    "crab": {
+      "atlas": "atlas_units_2.png",
+      "x": 262,
+      "y": 255,
+      "w": 275,
+      "h": 156
+    },
+    "hydra": {
+      "atlas": "atlas_units_2.png",
+      "x": 541,
+      "y": 255,
+      "w": 310,
+      "h": 257
+    },
+    "sea_serpent": {
+      "atlas": "atlas_units_2.png",
+      "x": 855,
+      "y": 255,
+      "w": 309,
+      "h": 231
     }
   },
   "spires": {
@@ -1397,6 +1463,94 @@
       "anchorY": 146.28,
       "baseH": 168,
       "baseW": 256
+    },
+    "bear": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 2,
+      "y": 2,
+      "w": 270,
+      "h": 171,
+      "anchorX": 118.0,
+      "anchorY": 168.08,
+      "baseH": 173,
+      "baseW": 262
+    },
+    "boar": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 276,
+      "y": 2,
+      "w": 268,
+      "h": 173,
+      "anchorX": 112.0,
+      "anchorY": 168.72,
+      "baseH": 182,
+      "baseW": 256
+    },
+    "stag": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 548,
+      "y": 2,
+      "w": 269,
+      "h": 220,
+      "anchorX": 108.0,
+      "anchorY": 214.04,
+      "baseH": 249,
+      "baseW": 258
+    },
+    "spider": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 821,
+      "y": 2,
+      "w": 286,
+      "h": 139,
+      "anchorX": 117.5,
+      "anchorY": 134.32,
+      "baseH": 142,
+      "baseW": 269
+    },
+    "ant": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 2,
+      "y": 226,
+      "w": 274,
+      "h": 139,
+      "anchorX": 114.0,
+      "anchorY": 134.72,
+      "baseH": 132,
+      "baseW": 256
+    },
+    "crab": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 280,
+      "y": 226,
+      "w": 292,
+      "h": 155,
+      "anchorX": 120.5,
+      "anchorY": 150.76,
+      "baseH": 156,
+      "baseW": 275
+    },
+    "hydra": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 576,
+      "y": 226,
+      "w": 315,
+      "h": 225,
+      "anchorX": 135.0,
+      "anchorY": 220.72,
+      "baseH": 257,
+      "baseW": 310
+    },
+    "sea_serpent": {
+      "atlas": "atlas_units_attack_2.png",
+      "x": 895,
+      "y": 226,
+      "w": 329,
+      "h": 191,
+      "anchorX": 134.5,
+      "anchorY": 186.76,
+      "baseH": 231,
+      "baseW": 309
     }
   }
 }

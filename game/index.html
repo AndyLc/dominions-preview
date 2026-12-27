@@ -121,9 +121,9 @@
               <div class="customize-section">
                 <span class="field-label">Independents</span>
                 <div id="wilds-toggle" class="seg-row" role="radiogroup" aria-label="Independents">
-                  <button class="seg-btn" data-wilds="calm" type="button" title="Few raiders. They never take forts.">Calm</button>
-                  <button class="seg-btn active" data-wilds="wild" type="button" title="Lairs send out raiding bands every few turns.">Wild</button>
-                  <button class="seg-btn" data-wilds="savage" type="button" title="More and bigger bands, stronger guards. Capitals can fall.">Savage</button>
+                  <button class="seg-btn" data-wilds="calm" type="button" title="Few homes and small bands. They never take forts.">Calm</button>
+                  <button class="seg-btn active" data-wilds="wild" type="button" title="A living wilderness. Raids every few turns.">Wild</button>
+                  <button class="seg-btn" data-wilds="savage" type="button" title="Crowded with homes, and the bands are big. Capitals can fall.">Savage</button>
                 </div>
               </div>
 
@@ -269,12 +269,12 @@
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l3.2-10h9.6L20 17H4z"/><path d="M7.5 12h9"/><path d="M12 7v10"/></svg>
               <span>Tilt</span>
             </button>
-            <span class="cam-sep" aria-hidden="true"></span>
-            <button id="btn-map-reveal" class="cam-btn cam-btn-text" type="button" aria-pressed="false" title="Lift the fog of war and show exact enemy strength everywhere [V]">
-              <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.8 12S6.5 5.5 12 5.5 21.2 12 21.2 12 17.5 18.5 12 18.5 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.8"/></svg>
-              <span>Reveal</span>
-            </button>
           </div>
+
+          <button id="btn-map-reveal" class="view-switch" type="button" role="switch" aria-checked="false" title="Lift the fog of war: see every tile, army and exact number [V]">
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 12S6.5 5.5 12 5.5 21.2 12 21.2 12 17.5 18.5 12 18.5 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.8"/></svg>
+            <span>Full visibility</span><i class="switch-track" aria-hidden="true"></i>
+          </button>
 
           <button id="btn-chronicle-strip" class="chronicle-strip" type="button" title="Open Battle Chronicle [B]">
             <svg class="ui-icon chronicle-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -325,6 +325,7 @@
             <h2 id="muster-title">Recruit</h2>
             <button id="btn-close-muster" class="btn btn-line btn-sm" type="button" title="Back to the map [Esc]">Back to map</button>
           </header>
+          <div id="muster-strip" class="muster-strip" role="group" aria-label="Recruitment queue"></div>
           <div class="muster-left">
             <div id="muster-roster" class="muster-roster muster-scroll"></div>
             <div id="muster-card" class="muster-card muster-scroll"></div>
@@ -332,9 +333,11 @@
           <div class="muster-main">
             <div id="muster-views" class="muster-views"></div>
             <div id="muster-hosts" class="muster-hosts muster-scroll"></div>
-            <div id="muster-plan" class="muster-plan"></div>
+            <div id="muster-plan" class="muster-plan">
+              <div class="plan-stage"><canvas></canvas></div>
+              <aside class="plan-side"></aside>
+            </div>
           </div>
-          <div id="muster-strip" class="muster-strip"></div>
         </section>
       </main>
     </section>
@@ -413,6 +416,9 @@
           <div id="battle-outcome-overlay" class="battle-outcome-overlay hidden" aria-live="polite"></div>
         </div>
 
+        <!-- Drawing up the hosts before the first blow -->
+        <aside id="battle-plan" class="plan-side battle-plan" aria-label="Deployment"></aside>
+
         <!-- Battle Log (collapsed by default) -->
         <aside id="battle-sidebar" class="battle-sidebar collapsed" aria-label="Battle Log">
           <div class="battle-sidebar-section">
@@ -448,6 +454,15 @@
 
       <!-- Slim Bottom Playback Bar (44px) -->
       <footer id="battle-controls" class="battle-controls">
+        <div class="deploy-bar">
+          <label for="battle-pause">Stop here before</label>
+          <select id="battle-pause" class="iron-select">
+            <option value="always">every battle</option>
+            <option value="large">large battles</option>
+            <option value="never">no battles</option>
+          </select>
+          <button id="btn-battle-start" class="btn btn-crimson" type="button" title="Start the battle [Space]">Start battle</button>
+        </div>
         <div class="battle-transport">
           <button id="btn-battle-prev" class="btn btn-iron btn-sm btn-icon-only" type="button" title="Previous Round [Left Arrow]" aria-label="Previous Round">
             <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6v12"/><path d="M18 6l-8.5 6L18 18V6z" fill="currentColor"/></svg>

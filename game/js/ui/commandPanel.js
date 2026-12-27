@@ -169,12 +169,13 @@ export class CommandPanel {
 
   _panelHtml(state, tile, army) {
     const leaderless = GameState.isLeaderless(army);
+    const led = GameState.isCommanded(army);
     const unit = getUnitDef(GameState.getLeadUnitId(army)) || {};
     const profile = GameState.getCommanderProfile(army);
     const maxHp = GameState.getCommanderMaxHp(army.commanderUnitId, army.items);
     const hp = Math.max(1, Math.min(maxHp, Math.round(army.commanderHp ?? maxHp)));
     const drawers = {
-      construct: leaderless && !army.subCommanders?.length ? '' : this._constructHtml(state, army, tile),
+      construct: !led ? '' : this._constructHtml(state, army, tile),
       gems: this._battleGemsHtml(army),
       sites: this._siteSearchHtml(army),
       gear: leaderless ? '' : this._gearHtml(state, army, unit),
@@ -189,7 +190,7 @@ export class CommandPanel {
           <div class="command-id">
             <h3>${escapeHtml(army.name || unit.name)}</h3>
             <div class="command-facts num">
-              ${leaderless ? '<span>No commander</span>' : `<span>${escapeHtml(profile.roleLabel || 'Commander')}</span>
+              ${leaderless ? `<span${led ? '' : ' class="is-hurt"'}>No commander</span>` : `<span>${escapeHtml(profile.roleLabel || 'Commander')}</span>
               <span class="${hp < maxHp ? 'is-hurt' : ''}">${hp}/${maxHp} HP</span>`}
               ${this._traitsHtml(army)}
             </div>
@@ -198,8 +199,8 @@ export class CommandPanel {
             title="${canRecruit ? 'Recruit, move troops and plan battles' : 'Move troops and plan battles'} [R]">${canRecruit ? 'Recruit' : 'Troops'}</button>
         </header>
         ${this._compositionHtml(state, army)}
-        ${this._orderCueHtml(state, army)}
-        ${this._actionsHtml(state, army, tile, profile, drawers)}
+        ${led ? this._orderCueHtml(state, army) + this._actionsHtml(state, army, tile, profile, drawers)
+          : '<div class="order-cue is-idle"><span>Troops only march under a commander. Bring one here and give them these troops.</span></div>'}
         ${this.tab ? `<div class="command-body">${drawers[this.tab]}</div>` : ''}
       </section>
     `;

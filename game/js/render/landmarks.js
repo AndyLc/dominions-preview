@@ -32,7 +32,7 @@ function landmarkTier(tile) {
   return 'minor';
 }
 
-class Mason {
+export class Mason {
   constructor(mesh, tile, nation, ground, scale) {
     this.mesh = mesh;
     this.tile = tile;

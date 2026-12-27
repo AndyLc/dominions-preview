@@ -13,7 +13,7 @@ export const SPRITE_ARCHETYPES = [...new Set(roster.map(u => u.spriteArchetype))
 const highlighted = new Set(roster.filter(u => u.isCommander || u.size >= 4).map(u => u.spriteArchetype));
 const aliases = new Map([
   ['mage', 'elf_mage'], ['infantry', 'halberd'], ['cavalry', 'knight'],
-  ['dragon', 'wyrm'], ['spider', 'horror'], ['zombie', 'thrall'], ['gargoyle', 'demon'],
+  ['dragon', 'wyrm'], ['zombie', 'thrall'], ['gargoyle', 'demon'],
   ['arbalest', 'crossbow'], ['musket', 'musketeer'],
 ]);
 const poses = new Set([
@@ -38,6 +38,12 @@ const raisedWeapons = new Set([
   'knight', 'paladin', 'halberd', 'warboss', 'skink', 'vampire', 'elf_blade', 'mummy',
   'sun_guard', 'bone_giant', 'runesmith',
 ]);
+// Portrait centre and square crop width, as fractions of the source frame.
+const creaturePortraits = {
+  bear: [.73, .42, .46], boar: [.71, .49, .51], stag: [.64, .45, .83],
+  spider: [.64, .46, .5], ant: [.72, .43, .5], crab: [.65, .44, .65],
+  hydra: [.58, .39, .79], sea_serpent: [.69, .34, .59],
+};
 const neutral = '#8f7a5a';
 let atlas = null;
 let loading = null;
@@ -198,7 +204,15 @@ export function getPortraitDataURL(archetype, factionColor = '#8c2d2d', accentCo
   const top = creature && h < 190 ? (192 - h) / 2 : 12 - 0.057 * h;
   const cx = raised ? Math.min(96, 185 - h * frame.w / frame.h * 0.45) : 96;
   entry.art ??= heraldicFrame(frame, factionColor);
-  drawFrame(ctx, entry.art, cx, top, h);
+  const focus = creaturePortraits[frame.name];
+  if (focus) {
+    const [u, v, span] = focus;
+    const width = canvas.width / span;
+    const height = width * frame.h / frame.w;
+    drawFrame(ctx, entry.art, 96 + (.5 - u) * width, 96 - v * height, height);
+  } else {
+    drawFrame(ctx, entry.art, cx, top, h);
+  }
 
   const vignette = ctx.createRadialGradient(96, 77, 58, 96, 77, 139);
   vignette.addColorStop(0, 'rgba(5,4,6,0)');

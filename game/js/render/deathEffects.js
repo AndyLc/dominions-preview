@@ -42,6 +42,8 @@ const ARCHETYPES = {
   vampire: 'vampire', orc: 'orc', warboss: 'orc', goblin: 'goblin', troll: 'troll',
   frost_giant: 'jotun', jotun: 'jotun', giant: 'troll', titan: 'titan', ratman: 'rat',
   wolf: 'beast', jaguar: 'jaguar', hellhound: 'hellhound', serpent: 'serpent', wyrm: 'dragon', dragon: 'dragon',
+  bear: 'beast', boar: 'beast', stag: 'beast', hydra: 'serpent', sea_serpent: 'serpent',
+  spider: 'chitin', ant: 'chitin', crab: 'chitin',
   griffin: 'griffin', seraph: 'seraph', angel: 'seraph', sky_knight: 'winged', valkyrie: 'winged', harpy: 'harpy',
   kraken: 'kraken', deep_one: 'deep', mind_flayer: 'flayer', skink: 'skink',
   abomination: 'plague', bat_swarm: 'bats', cavalry: 'mount', centaur: 'centaur', chariot: 'chariot',
@@ -92,6 +94,7 @@ const FAMILIES = {
   spirit: 'ethereal', air: 'ethereal', water: 'ethereal', tree: 'nature',
   siege: 'siege', trebuchet: 'siege', chariot: 'siege',
   deep: 'ichor', flayer: 'ichor', kraken: 'ichor', skink: 'ichor', dragon: 'ichor', serpent: 'ichor', plague: 'ichor',
+  chitin: 'ichor',
 };
 const PARTS = {
   polearm: ['arm', 'wood', 'meat', 'blade'], dwarf: ['arm', 'plate', 'meat', 'helm'],
@@ -109,6 +112,7 @@ const PARTS = {
   jaguar: ['tooth', 'meat', 'bone', 'tooth'], hellhound: ['char', 'ember', 'shard', 'tooth'],
   warg: ['bone', 'meat', 'wood', 'blade'],
   serpent: ['shell', 'plume', 'shell', 'plume'], dragon: ['shard', 'shell', 'ember', 'horn'],
+  chitin: ['shell', 'tooth', 'shell', 'shell'],
   winged: ['plume', 'arm', 'meat', 'plume'], harpy: ['plume', 'meat', 'tooth', 'plume'],
   seraph: ['plume', 'plate', 'plume', 'plume'], griffin: ['plume', 'tooth', 'meat', 'plume'],
   skink: ['shell', 'tooth', 'shell', 'blade'], plague: ['tooth', 'shell', 'bone', 'tentacle'],

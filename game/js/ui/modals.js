@@ -26,6 +26,9 @@ import {
   normalizeEquipmentItems,
   isOffhandLockedByTwoHand,
 } from '../data/spells.js';
+import { getUnitDef } from '../data/units.js';
+import { INDEPENDENTS, MOOD_LABEL } from '../data/independents.js';
+import { unitArt } from './format.js';
 import { icon, pathIcon } from './icons.js';
 import { getArmyMagePaths, getCommanderPaths } from './commandPanel.js';
 import { renderManage } from './managePanel.js';
@@ -954,6 +957,17 @@ export class ModalManager {
                 .join('')}
             </div>
           </div>
+          <div class="setting-row">
+            <span>Set Up Before Battles</span>
+            <div class="seg-row" style="width:240px">
+              ${[['always', 'All'], ['large', 'Large'], ['never', 'None']]
+                .map(
+                  ([value, label]) =>
+                    `<button class="seg-btn${(prefs.battlePause || 'always') === value ? ' active' : ''}" data-action="set-battle-pause" data-value="${value}" type="button">${label}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
             <button class="btn btn-bronze" data-action="launch-debug-battle" type="button">${icon('sword', 14)} <span>Epic Battle Debug (840v840)</span></button>
             <button class="btn btn-iron" data-action="open-codex" type="button">${icon('book', 14)} <span>Rules Guide</span></button>
@@ -1032,13 +1046,13 @@ export class ModalManager {
         <div class="ledger-card">
           <div class="ledger-card-title">1. Left-Click Select · Right-Click March or Intercept</div>
           <div class="ledger-card-desc">
-            <strong>Left-click</strong> selects a tile. Pick one of its commanders (Shift-click for several), then <strong>Right-click</strong> a tile to plot a march, or <strong>Right-click an enemy army</strong> to issue a crimson <strong>Follow &amp; Attack</strong> order. Standard marches resolve first, then pursuers track their target's new position along the shortest passable path.
+            <strong>Left-click</strong> selects a tile. Pick one of its commanders (Shift-click for several), then <strong>Right-click</strong> a tile to plot a march, or <strong>Right-click an enemy army</strong> to issue a crimson <strong>Follow &amp; Attack</strong> order. Standard marches resolve first, then pursuers track their target's new position along the shortest passable path. <strong>V</strong> turns full visibility on or off.
           </div>
         </div>
         <div class="ledger-card">
           <div class="ledger-card-title">2. Armies &amp; Recruitment</div>
           <div class="ledger-card-desc">
-            Press <strong>R</strong> on a tile you hold to recruit and manage its troops. <strong>Click</strong> a unit to recruit one, <strong>Shift-click</strong> for five, <strong>right-click</strong> to take one back. The strip below shows what arrives each turn, and <strong>Repeat</strong> trains the whole list again and again. To move troops, click or box-select them, then click the army they should join. <strong>Battle plan</strong> sets where each unit stands, what it does and which spells your mages cast. <strong>Manage [T]</strong> lists every holding and commander.
+            Press <strong>R</strong> on a tile you hold to recruit and manage its troops. <strong>Click</strong> a unit to recruit one, <strong>Shift-click</strong> for five, <strong>right-click</strong> to take one back. The queue sits at the top; units shown grey will not arrive next turn. <strong>Repeat</strong> trains the whole list again and again. To move troops, click or box-select them, then click the army they should join. Troops need a commander to march. <strong>Manage [T]</strong> lists every holding and commander.
           </div>
         </div>
         <div class="ledger-card">
@@ -1048,17 +1062,31 @@ export class ModalManager {
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">4. End Turn (Two-Phase WeGo)</div>
+          <div class="ledger-card-title">4. Battles</div>
+          <div class="ledger-card-desc">
+            <strong>Battle plan</strong> sets where each group stands, its formation, its orders and the spells your mages cast. Split a unit into groups to post them apart. When a fight begins you can still move groups and change orders and spells before you press <strong>Start</strong>.
+          </div>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-title">5. End Turn (Two-Phase WeGo)</div>
           <div class="ledger-card-desc">
             Press <strong>Space</strong> to resolve turns: Phase 1 standard marches execute first, then Phase 2 reactive pursuits intercept moving enemies, followed by battles, sieges, construction, and recruitment. Capture and hold enough <strong>Ascension Thrones</strong> to win.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">5. Independents</div>
+          <div class="ledger-card-title">6. Independents</div>
           <div class="ledger-card-desc">
-            <strong>Lairs</strong> send out raiding bands until someone takes them. Bands pillage open land and capture villages and mines left unguarded, and they grow every turn. Garrison your border sites and clear the nearest lairs early: each one pays gold and gems.
+            Every den, camp, crypt and cove on the map has a population. It grows, sends out bands, and settles new ground when it is crowded. March onto the home to end it for good; each one pays gold and gems. Raiders pillage open land and capture villages and mines left unguarded, so garrison your borders. Not everyone wants a fight: hoburgs, stags and the fae leave you alone until you strike first or crowd their woods. They all fight each other too, and what you clear out may have been keeping something worse away.
           </div>
         </div>
+        <details class="ledger-card bestiary">
+          <summary class="ledger-card-title">Who lives in the wilds</summary>
+          <div class="bestiary-list">${Object.values(INDEPENDENTS).map((k) => `
+            <div>
+              <img src="${unitArt(getUnitDef((k.leader && k.solitary ? k.leader : k.mix[0])[0]))}" alt="" loading="lazy" />
+              <span><strong>${escapeHtml(k.name)}</strong> · ${MOOD_LABEL[k.mood]}<br />${escapeHtml(k.desc)}</span>
+            </div>`).join('')}</div>
+        </details>
       </div>
     `;
   }
@@ -1124,6 +1152,10 @@ export class ModalManager {
         break;
       case 'set-pref-speed':
         this.callbacks.onSetPrefSpeed?.(Number(btn.dataset.speed) || 1);
+        this.refresh();
+        break;
+      case 'set-battle-pause':
+        this.callbacks.onSetBattlePause?.(btn.dataset.value);
         this.refresh();
         break;
       case 'launch-debug-battle':

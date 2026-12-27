@@ -379,6 +379,22 @@ export class Battle3D {
     return this.project(x, this.getTerrainHeight(x, z), z);
   }
 
+  /** The point on the ground under a screen position, or null when it looks at the sky. */
+  pickGround(sx, sy) {
+    const { right: R, up: U, forward: F, eye, focalLen } = this;
+    const a = sx - this.width / 2, b = this.height / 2 - sy;
+    const d = [0, 1, 2].map((k) => F[k] * focalLen + R[k] * a + U[k] * b);
+    if (d[1] >= -1e-6) return null;
+    let x = 0, z = 0, y = 0;
+    for (let i = 0; i < 4; i++) {
+      const t = (y - eye[1]) / d[1];
+      x = eye[0] + d[0] * t;
+      z = eye[2] + d[2] * t;
+      y = this.getTerrainHeight(x, z);
+    }
+    return { x, z };
+  }
+
   // Paths are sampled in world space, not painted as flattened screen ellipses.
   groundPath(ctx, x, z, radius, sides = 20, rotation = 0, stride = 1) {
     ctx.beginPath();

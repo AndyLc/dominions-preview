@@ -9,6 +9,7 @@ import { MAGIC_PATHS, TERRAIN_TYPES } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { SPELLS, SPELLS_BY_ID, ARTIFACTS_BY_ID, normalizeEquipmentItems } from '../data/spells.js';
+import { defaultShape, getBattleGroups, shapeRanks } from './battleGroups.js';
 
 const MAX_ROUNDS = 220;
 // Squad orders: how long "hold" and "guard" troops keep station, and how close a foe breaks it.
@@ -1338,7 +1339,7 @@ function deploySide(field, combatants, side, formation, hostSize) {
   for (const u of combatants) {
     if (u.side !== side) continue;
     if (u.place) {
-      const key = u.isCommander ? u.id : `${u.armyId}|${u.unitId}`;
+      const key = u.isCommander ? u.id : `${u.armyId}|${u.who}`;
       if (!placed.has(key)) placed.set(key, []);
       placed.get(key).push(u);
     } else if ((u.isPretender && u.weapon.range === 0 && u.hp >= 180) ||
@@ -1377,8 +1378,7 @@ function deploySide(field, combatants, side, formation, hostSize) {
   const denseW = Math.round(20 + 22 * scale);
   const looseW = Math.round(18 + 20 * scale);
 
-  const deploy = (list, x, center, width, perTile, pitch = 1, gap = 1) => {
-    if (!list.length) return;
+  const fillSquares = (list, perTile) => {
     const squares = [];
     let load = 0, square;
     for (const u of list) {
@@ -1390,8 +1390,14 @@ function deploySide(field, combatants, side, formation, hostSize) {
       square.push(u);
       load += u.size;
     }
+    return squares;
+  };
+  const deploy = (list, x, center, width, perTile, pitch = 1, gap = 1) => {
+    if (!list.length) return;
+    const squares = fillSquares(list, perTile);
     const ranks = Math.ceil(squares.length / width);
-    const wedge = formation === 'wedge' && (list === front || list === vanguard);
+    // A small wedge comes to a sharp point; a great one is a long shallow arrowhead.
+    const wedge = formation === 'wedge' && (list === front || list === vanguard) ? Math.max(.4, 1 - squares.length / 50) : 0;
     let next = 0;
     for (let rank = 0; rank < ranks; rank++) {
       const rows = Math.ceil((squares.length - next) / (ranks - rank));
@@ -1399,13 +1405,16 @@ function deploySide(field, combatants, side, formation, hostSize) {
       for (let row = 0; row < rows; row++) {
         const offset = (row - (rows - 1) / 2) * pitch + Math.floor(row / 6) - lanes / 2;
         const ty = Math.round(center + offset);
-        const tx = Math.max(1, x - rank * gap - (wedge ? Math.round(Math.abs(offset) * .4) : 0));
+        const tx = Math.max(1, x - rank * gap - Math.round(Math.abs(offset) * wedge));
         for (const u of squares[next++]) field.placeOnFreeTile(u, isAtk ? tx : TILES_W - 1 - tx, ty);
       }
     }
   };
+  // Close formations stay several ranks deep however few there are, so they never thin out into a line.
+  const block = (width, ratio) => clamp(Math.ceil(Math.sqrt(fillSquares(front, 3).length * ratio)), 1, width);
   deploy(vanguard, frontX, midY, Math.round(18 + 18 * scale), 1, 1.25, 1);
-  deploy(front, frontX - (vanguard.length ? 3 : 0), midY, dense ? denseW : loose ? looseW : files,
+  deploy(front, frontX - (vanguard.length ? 3 : 0), midY,
+    dense ? block(denseW, 1.6) : guard ? block(files, 3) : loose ? looseW : files,
     loose ? 1 : 3, loose ? 1.3 : 1, loose ? 2 : 1);
   const station = (epic, small) => Math.round(epic * scale + (frontX - small) * (1 - scale));
   deploy(ranged, station(96, 8), midY, Math.round(24 + 24 * scale), loose ? 1 : 3, 1.15, 1);
@@ -1422,27 +1431,25 @@ function deploySide(field, combatants, side, formation, hostSize) {
   for (const list of placed.values()) {
     const { x, y } = list[0].place;
     const { role, size } = list[0];
-    const perTile = role === 'siege' || size >= 4 ? 1 : role === 'cavalry' || role === 'flyer' ? 2 : 3;
-    const width = Math.max(1, Math.min(48, Math.round(Math.sqrt((list.length / perTile) * 3))));
-    deploy(list, Math.round(frontX + 6 - depth * (1 - x)), midY + (y - 0.5) * breadth, width, perTile,
-      perTile === 1 ? 1.4 : 1, 1);
+    const shape = list[0].shape || defaultShape(formation, list[0]);
+    const open = shape === 'loose';
+    // Few troops stand one to a square in anything but a line, so their shape can be made out.
+    const sparse = open || (shape !== 'line' && list.length <= 30);
+    const perTile = sparse || role === 'siege' || size >= 4 ? 1 : role === 'cavalry' || role === 'flyer' ? 2 : 3;
+    const pitch = open ? 1.6 : perTile === 1 && !sparse ? 1.4 : 1;
+    const squares = fillSquares(list, perTile);
+    const frontTile = Math.round(frontX + 6 - depth * (1 - x));
+    const center = midY + (y - 0.5) * breadth;
+    let next = 0;
+    shapeRanks(shape, squares.length).forEach((rows, rank) => {
+      const tx = Math.max(1, frontTile - rank * (open ? 2 : 1));
+      for (let row = 0; row < rows; row++) {
+        const ty = Math.round(center + (row - (rows - 1) / 2) * pitch);
+        for (const u of squares[next++]) field.placeOnFreeTile(u, isAtk ? tx : TILES_W - 1 - tx, ty);
+      }
+    });
   }
-}
-
-/**
- * Where a unit stands when its army has no plan for it, on the same 0-1 field as `place`.
- * Riders and flyers split between two wings, so they have two places.
- */
-export function defaultBattlePlaces(unitDef, formation = 'line') {
-  const { role, isCommander, isPretender } = unitDef;
-  const range = unitDef.weapon?.range || 0;
-  const at = (back) => ({ x: (24 - back) / 30, y: 0.5 });
-  if (role === 'monster' && !range && !isCommander) return [at(0)];
-  if (isPretender && !range && (unitDef.hp || 0) >= 180) return [at(0)];
-  if (role === 'mage' || isCommander || isPretender) return [at(formation === 'guard_cmd' ? 6 : 11)];
-  if (role === 'siege') return [at(14)];
-  if (role === 'flyer' || role === 'cavalry') return [{ x: at(2).x, y: 0.26 }, { x: at(2).x, y: 0.74 }];
-  return [at(role === 'archer' || range ? 8 : 1)];
+  return { frontX, depth, breadth, midY };
 }
 
 // ---------------------------------------------------------------------------
@@ -1543,21 +1550,22 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         });
       }
       if (Array.isArray(army.squads)) {
-        army.squads.forEach((sq, sIdx) => {
-          if (!sq || sq.count <= 0) return;
-          const ud = getUnitDef(sq.unitId);
-          if (!ud) return;
+        for (const group of getBattleGroups(army)) {
+          const ud = getUnitDef(group.unitId);
+          if (!ud) continue;
           rawEntries.push({
             unitDef: ud,
-            count: sq.count,
+            count: group.count,
             isCommander: false,
             subCommanderIndex: -1,
             armyId: army.id,
-            squadIndex: sIdx,
-            order: army.squadOrders?.[sq.unitId],
-            place: army.squadPlaces?.[sq.unitId],
+            squadIndex: group.index,
+            who: group.key,
+            order: group.order,
+            place: group.place,
+            shape: group.shape,
           });
-        });
+        }
       }
     }
   }
@@ -1574,12 +1582,12 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
     }
   }
 
-  // Coalesce identical (armyId, unitId) troop squads before applying the entity cap.
+  // Coalesce troops of the same army and battle group before applying the entity cap.
   const coalescedMap = new Map();
   const troopEntries = [];
   for (const e of rawEntries) {
     if (e.isCommander) continue;
-    const key = `${e.armyId || 'gar'}::${e.unitDef.id}`;
+    const key = `${e.armyId || 'gar'}::${e.who || e.unitDef.id}`;
     const existing = coalescedMap.get(key);
     if (existing) {
       existing.count += e.count;
@@ -1645,14 +1653,16 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         hasPretenderInBattle,
       })
     );
-    if (cmd.place) combatants[combatants.length - 1].place = cmd.place;
+    const u = combatants[combatants.length - 1];
+    u.who = cmd.subCommanderIndex >= 0 ? `sub:${cmd.subCommanderIndex}` : 'cmd';
+    if (cmd.place) u.place = cmd.place;
   }
 
   const leaders = new Map();
   for (const c of combatants) if (c.armyId && !leaders.has(c.armyId)) leaders.set(c.armyId, c);
 
   for (const sq of troopEntries) {
-    const sKey = `${side}_${sq.armyId || 'gar'}_${sq.unitDef.id}_${sq.squadIndex}`;
+    const sKey = `${side}_${sq.armyId || 'gar'}_${sq.who || sq.unitDef.id}_${sq.squadIndex}`;
     const baseHeads = Math.floor(sq.count / sq.slots);
     const extra = sq.count % sq.slots;
     for (let i = 0; i < sq.slots; i++) {
@@ -1674,6 +1684,8 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         })
       );
       const u = combatants[combatants.length - 1];
+      u.who = sq.who || sq.unitDef.id;
+      if (sq.shape) u.shape = sq.shape;
       if (sq.place) u.place = sq.place;
       if (sq.order) {
         u.order = sq.order;
@@ -4061,8 +4073,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
   const combatants = [...atkBuilt.combatants, ...defBuilt.combatants];
   const field = new Battlefield();
   const hostSize = Math.max(atkBuilt.combatants.length, defBuilt.combatants.length);
-  deploySide(field, atkBuilt.combatants, 'attacker', attackerSpec.formation || 'line', hostSize);
-  deploySide(field, defBuilt.combatants, 'defender', defenderSpec.formation || 'line', hostSize);
+  const atkZone = deploySide(field, atkBuilt.combatants, 'attacker', attackerSpec.formation || 'line', hostSize);
+  const defZone = deploySide(field, defBuilt.combatants, 'defender', defenderSpec.formation || 'line', hostSize);
 
   // Permanent starting HP (never inflated by temporary summons) & per-squad starting HP
   const atkStartHp = atkBuilt.combatants.reduce((s, u) => s + u.maxHp, 0) || 1;
@@ -4106,6 +4118,40 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
   };
   allLogs.push(openingLog);
   frames.push(snapshotFrame(0, combatants, [], [openingLog], activeBattleEnchantments));
+
+  // Everything the battle view needs to show the hosts drawn up, before a blow is struck.
+  if (context.deployOnly) {
+    const side = (spec, built, zone) => ({
+      nationId: spec.nationId || null,
+      nationName: spec.nationName || '',
+      color: spec.color || '#6b6457',
+      secondaryColor: spec.secondaryColor || '#c9b998',
+      factionId: spec.factionId || null,
+      startCount: built.startCount,
+      initialCount: built.startCount,
+      zone,
+    });
+    return {
+      id: context.battleId || `battle_${seed}`,
+      deployOnly: true,
+      tileSize: TILE_SIZE, tilesW: TILES_W, tilesH: TILES_H,
+      fieldWidth: FIELD_W, fieldHeight: FIELD_H, gridW: FIELD_W, gridH: FIELD_H,
+      turn: context.turn || 1,
+      provinceId: context.provinceId ?? 0,
+      provinceName: context.provinceName || 'Unknown Province',
+      terrain: context.terrain || 'plains',
+      spire: context.spire || null,
+      climateHeat: battleClimateHeat,
+      attacker: side(attackerSpec, atkBuilt, atkZone),
+      defender: side(defenderSpec, defBuilt, defZone),
+      roster: Object.fromEntries(combatants.map((u) => [u.id, { armyId: u.armyId, who: u.who, placed: Boolean(u.place) }])),
+      frames,
+      allLogs,
+      unitLogs,
+      unitMeta: Object.fromEntries(combatants.map((u) => [u.id, buildUnitCardMeta(u)])),
+      totalRounds: 0,
+    };
+  }
 
   let roundsExecuted = 0;
   // Main Round-by-Round Loop

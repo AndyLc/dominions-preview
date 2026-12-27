@@ -543,7 +543,7 @@ export class CampaignHUD {
     const needy = new Set(GameState.getNeedsAttention(state, playerId)
       .filter((alert) => alert.type === 'army').map((alert) => alert.armyId));
     return state.armies.filter((a) => a.alive && a.nationId === playerId && a.targetProvinceId == null &&
-      !GameState.isGarrisonArmy(a) && (needy.has(a.id) || a.stance === 'hold'));
+      GameState.isCommanded(a) && !GameState.isGarrisonArmy(a) && (needy.has(a.id) || a.stance === 'hold'));
   }
 
   showUnitCard(unitId, { recruiting = false } = {}) {

@@ -44,15 +44,16 @@ export function frontierMask(map, tile, key = 'ownerId') {
 }
 
 export function canEnterTile(tile, caps = null) {
-  if (!tile || tile.isSea || tile.terrain === 'ocean') return false;
+  if (!tile) return false;
+  if (tile.isSea || tile.terrain === 'ocean') return Boolean(caps?.sea);
   if (tile.passable) return true;
-  if (tile.isRiver || tile.terrain === 'river') return Boolean(caps?.flying || caps?.amphibious);
+  if (tile.isRiver || tile.terrain === 'river') return Boolean(caps?.flying || caps?.amphibious || caps?.sea);
   if (tile.terrain === 'peak') return Boolean(caps?.flying || caps?.mountaineer);
   return false;
 }
 
 export function tileMoveCost(tile, caps = null) {
-  if (tile.isRiver || tile.terrain === 'river') return 1;
+  if (tile.isRiver || tile.terrain === 'river' || tile.isSea || tile.terrain === 'ocean') return 1;
   if (tile.terrain === 'peak') return caps?.flying ? 2 : 3;
   return caps?.flying ? 1 : tile.moveCost || 1;
 }
@@ -83,8 +84,17 @@ function neighbors(map, tileId, caps, details) {
   return result;
 }
 
+// Ground never changes shape once a map is made, so each way of moving has one lasting graph.
+// Keyed by the tiles: the player's fogged map shares the real one's grid but not its terrain.
+const graphs = new WeakMap();
+
 export function getPassableNeighbors(map, tileId, caps = null) {
-  return neighbors(map, tileId, caps, false);
+  let byCaps = graphs.get(map.provinces);
+  if (!byCaps) graphs.set(map.provinces, byCaps = new Map());
+  const key = caps ? (caps.flying ? 1 : 0) | (caps.amphibious ? 2 : 0) | (caps.sea ? 4 : 0) | (caps.mountaineer ? 8 : 0) : 0;
+  let lists = byCaps.get(key);
+  if (!lists) byCaps.set(key, lists = []);
+  return lists[tileId] ??= neighbors(map, tileId, caps, false);
 }
 
 export function getNeighborCrossability(map, tileId, caps = null) {
@@ -92,6 +102,7 @@ export function getNeighborCrossability(map, tileId, caps = null) {
 }
 
 export function connectGrid(map) {
+  graphs.delete(map.provinces);
   for (const p of map.provinces) p.neighbors = canEnterTile(p) ? getPassableNeighbors(map, p.id) : [];
 }
 

@@ -3,6 +3,7 @@ import { SPRITE_BASELINE, createCanvas, drawFrame, glow, hexToRgb, lighten, make
 
 export const NON_HUMANOID_ARCHETYPES = new Set([
   'wyrm', 'wolf', 'hellhound', 'jaguar', 'griffin', 'serpent', 'bat_swarm',
+  'bear', 'boar', 'stag', 'spider', 'ant', 'crab', 'hydra', 'sea_serpent',
   'harpy', 'centaur', 'kraken', 'horror', 'abomination', 'treant', 'oak',
   'monolith', 'elemental_fire', 'elemental_water', 'elemental_earth',
   'elemental_air', 'cannon', 'trebuchet', 'chariot',
@@ -97,14 +98,22 @@ export const SHOT_FOCUS = {
 const BEAST_FOCUS = {
   wyrm: [.9, .52], hellhound: [.85, .5], wolf: [.89, .52], griffin: [.9, .45],
   jaguar: [.86, .5], serpent: [.84, .3], kraken: [.84, .48], oak: [.72, .59],
+  bear: [.8, .56], boar: [.87, .68], stag: [.86, .33], spider: [.7, .52],
+  ant: [.9, .49], crab: [.9, .56], hydra: [.9, .39], sea_serpent: [.89, .34],
 };
 
 const FLYERS = new Set(['wyrm', 'griffin', 'harpy', 'bat_swarm', 'seraph', 'sky_knight', 'imp']);
 const GLIDERS = new Set([
   'wraith', 'elemental_air', 'elemental_water', 'elemental_fire', 'monolith', 'serpent', 'kraken',
+  'hydra', 'sea_serpent',
 ]);
 const SIEGE_ENGINES = new Set(['cannon', 'trebuchet']);
-const QUADRUPEDS = new Set(['wolf', 'hellhound', 'jaguar', 'centaur', 'chariot']);
+// Clear gap between leg groups and the hinge below the jaw or shell (u, v).
+const LOW_STRIDE = {
+  bear: [.63, .7], boar: [.26, .78], stag: [.31, .74],
+  spider: [.45, .7], ant: [.4, .68], crab: [.18, .81],
+};
+const QUADRUPEDS = new Set(['wolf', 'hellhound', 'jaguar', 'centaur', 'chariot', ...Object.keys(LOW_STRIDE)]);
 const ROBED_WALKERS = new Set([
   'lich', 'elf_mage', 'druid', 'dryad', 'priest', 'hierophant', 'matriarch',
   'plague_monk', 'alchemist', 'mind_flayer', 'mummy', 'oak', 'treant', 'abomination', 'horror',
@@ -207,7 +216,7 @@ function poseMotion(name, pose) {
   const quad = mode === 'quadruped';
   const robed = mode === 'robed';
   const beast = WIDE.has(name) || NON_HUMANOID_ARCHETYPES.has(name);
-  const split = siege || flyer || glider ? 0 : beast ? 0.53 : 0.59;
+  const split = siege || flyer || glider || LOW_STRIDE[name] ? 0 : beast ? 0.53 : 0.59;
   const base = {
     split,
     legMode: null,
@@ -227,6 +236,15 @@ function poseMotion(name, pose) {
     upperScaleY: 1,
     lift: 0,
   };
+  if (LOW_STRIDE[name] && pose.startsWith('walk')) {
+    const [gap, legSplit] = LOW_STRIDE[name];
+    const step = pose === 'walk_1' ? 0 : pose === 'walk_2' ? -1 : 1;
+    return {
+      ...base, legMode: 'shear', gap, legSplit, lowerDx: step,
+      backLegAngle: .29 * step, frontLegAngle: -.29 * step,
+      lift: step ? .3 : 3, scaleY: step ? 1 : .99,
+    };
+  }
   if (pose === 'walk' || pose === 'walk_0') {
     if (siege) return { ...base, lowerDx: -0.7, upperTilt: 0.45, lift: 0.25 };
     if (flyer) return { ...base, upperTilt: 3.2, scaleX: 0.96, scaleY: 1.04, lift: 3.2 };
@@ -413,7 +431,7 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
     }
   };
 
-  if (m.legMode === 'split' && m.legSplit > 0) {
+  if (m.legMode && m.legSplit > 0) {
     // Hip-pivoted alternating split-leg stride so feet clearly step instead of gliding.
     const legSplit = m.legSplit;
     const legLen = (0.97 - legSplit) * h;
@@ -424,11 +442,14 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
       const dy = isFront ? m.frontLegLift : m.backLegLift;
       ctx.save();
       ctx.translate(hipScreenX, hipScreenY + dy);
-      ctx.rotate(ang);
+      // Shearing a broad creature's feet leaves the entire hip seam attached.
+      if (m.legMode === 'shear') ctx.transform(1, 0, -ang, 1, 0, 0);
+      else ctx.rotate(ang);
       ctx.scale(m.scaleX, m.scaleY);
       ctx.beginPath();
-      if (isFront) ctx.rect(-1, -2, width + 1, legLen + 26);
-      else ctx.rect(-width, -2, width + 1, legLen + 26);
+      const gap = ((m.gap ?? .5) - .5) * h * ratio;
+      if (isFront) ctx.rect(gap - 1, -2, width + 1, legLen + 26);
+      else ctx.rect(gap - width, -2, width + 1, legLen + 26);
       ctx.clip();
       applyHighlight();
       drawFrame(ctx, art, 0, -legSplit * h, h);

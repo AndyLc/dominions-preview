@@ -17,12 +17,14 @@ import { TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, MAGIC_PATHS, ARMY_STANCES } from
 import { canEnterTile, floodGrid, frontierMask, getNeighborCrossability, getStructureAnchor,
   gridPath, hostileStops, structureCenter, tileAt, tileCorners, tileMoveCost, turnPath, marchTurns } from '../engine/grid.js';
 import { getUnitDef } from '../data/units.js';
+import { getIndependent } from '../data/independents.js';
 import { getArmyCapabilities, getLeadUnitId, isLeaderless, getProvinceIndieInfo, getArmyTotalCount, getProvinceDefensePower } from '../engine/gameState.js';
 import { getTileThreats } from '../engine/wilds.js';
 import { canSeeArmy, countLabel, knownState, sightLevels, tileReport, tileSight, REMEMBERED, UNSEEN, VISIBLE } from '../engine/vision.js';
 import { getUnitSprite, getSpireSprite, SPRITE_BASELINE } from './sprites.js';
 import { NON_HUMANOID_ARCHETYPES } from './unitBodies.js';
 import { Map3D, SHADOW_AZIMUTH, STRATEGIC_PITCH, TILTED_PITCH } from './map3d.js';
+import { mapHomes } from './homes.js';
 
 // ---------------------------------------------------------------------------
 // Utility Helpers
@@ -244,7 +246,8 @@ const THREAT_STYLE = {
   elite:    { accent: '#e0705f', text: '#eeb0a6', ticks: 4 },
 };
 
-const WARBAND_COLOR = '#8f3a2a';
+// Beasts and spirits carry no standards.
+const BANNERLESS = new Set(['game', 'beast', 'bug', 'reptile', 'deep', 'spirit', 'fae']);
 
 function summarizeIndies(prov) {
   const info = getProvinceIndieInfo(prov);
@@ -386,6 +389,7 @@ export class MapRenderer {
     this.provinceHitboxes = [];
     this._provinceCenters = [];
     this._indies = new Map();
+    this._homes = new Map();
     this._byId = new Map();
     this._labelWidths = new Map();
     this._blockedGrid = new BlockedGrid(96);
@@ -510,13 +514,14 @@ export class MapRenderer {
     // Planning changes orders, not personnel. Reuse the entire GPU atlas,
     // formation buffer and ground shadows until an actual muster changes.
     this._sight = state.nations ? sightLevels(state) : map.provinces.map(() => VISIBLE);
+    this._homes = new Map(mapHomes(state).map(h => [h.id,h]));
     const armies = (state.armies || []).filter(a => a.alive !== false);
     const guards = map.provinces.filter(p => !p.ownerId && p.garrison?.length);
     const roster = JSON.stringify([
-      armies.map(a => [a.id,a.nationId,a.provinceId,a.commanderUnitId,a.isPretender,
+      armies.map(a => [a.id,a.nationId,a.provinceId,this._homes.has(a.provinceId),a.commanderUnitId,a.isPretender,
         a.subCommanders?.map(q => q.unitId),a.squads.map(q => [q.unitId,q.count])]),
-      guards.map(p => [p.id,p.garrison]),
-      (state.warbands || []).map(b => [b.id,b.provinceId,b.commanderUnitId,b.squads]),
+      guards.map(p => [p.id,this._homes.has(p.id),p.garrison]),
+      (state.warbands || []).map(b => [b.id,b.provinceId,this._homes.has(b.provinceId),b.commanderUnitId,b.squads]),
       map.provinces.filter(p => p.poi).map(p => [p.id,p.poi,p.structureAnchorId]),
       Object.values(state.nations || {}).map(n => [n.color,n.secondaryColor]),
       this._sight.join(''),
@@ -1141,7 +1146,7 @@ export class MapRenderer {
     const nextId = prov ? prov.id : null;
     const nextArmyId = hoveredArmy ? hoveredArmy.id : null;
     let nextLandmarkId = null;
-    if (!nextArmyId && prov && prov.poi) {
+    if (!nextArmyId && prov && (prov.poi || this._homes.has(prov.id))) {
       const anchorTile = getStructureAnchor(this.state?.map, prov) || prov;
       nextLandmarkId = anchorTile.id;
     }
@@ -1232,7 +1237,7 @@ export class MapRenderer {
     }
     const prov = this._pickProvinceAtScreen(x, y);
     if (this.rallyPreviewFromProvId !== null && !prov?.passable) return;
-    this.callbacks.onSelectProvince?.(prov?.passable ? prov.id : null);
+    this.callbacks.onSelectProvince?.(prov?.passable || this._homes.has(prov?.id) ? prov.id : null);
   }
 
   _handlePointerLeave() {
@@ -1628,6 +1633,24 @@ export class MapRenderer {
         ctx.stroke();
       }
       ctx.restore();
+    }
+    for (const [id,home] of this._homes) {
+      const tile = provinces[id];
+      if (!tile || this._sight[id] === UNSEEN) continue;
+      const {x,y,scale} = this._project(tile.x,tile.y-map.tileSize*.075);
+      const r = scale * (home.cleared ? 7 : 13);
+      ctx.beginPath();
+      ctx.moveTo(x-r,y);
+      ctx.lineTo(x-r*.22,y-r);
+      ctx.lineTo(x+r*.22,y-r*.41);
+      ctx.lineTo(x+r*.53,y-r*.62);
+      ctx.lineTo(x+r,y);
+      ctx.closePath();
+      ctx.fillStyle = '#291f19';
+      ctx.fill();
+      ctx.strokeStyle = home.cleared ? '#706960' : '#ceae76';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
     }
   }
 
@@ -2094,14 +2117,16 @@ export class MapRenderer {
       const center = structureCenter(p,map.tileSize);
       const w = map.tileSize*(p.structureW || 1), h = map.tileSize*(p.structureH || 1);
       const isEpicPoi = Boolean(p.poi && (['great_spire', 'citadel', 'city'].includes(p.poi) || SPIRE_TYPES[p.poi]?.isThrone));
-      const pack = Math.min(1.15, h/123, .91*w/span, p.poi || p.isBridge ? (p.poi ? .3 : .22)*h/Math.max(1,maxDepth) : 1);
-      const z = center.y + (isEpicPoi ? h*.52 : p.poi ? h*.42 : 0);
+      const home = this._homes.has(p.id);
+      const pack = Math.min(1.15, h/123, .91*w/span, p.poi || home || p.isBridge ? (p.poi ? .3 : .22)*h/Math.max(1,maxDepth) : 1);
+      const z = center.y + (isEpicPoi ? h*.52 : p.poi ? h*.42 : home ? h*.35 : 0);
       let left = center.x - span * pack / 2;
       const groups = [];
       for (const [i, plan] of plans.entries()) {
         const band = bands?.includes(armies[i]) ? armies[i] : null;
         const army = band ? null : armies[i], nation = army && this._getNation(army.nationId);
-        const pCol = band ? WARBAND_COLOR : nation?.color || '#706451';
+        const people = band && getIndependent(band.kind);
+        const pCol = band ? people.color : nation?.color || '#706451';
         const sCol = band ? '#cdb58a' : nation?.secondaryColor || indie?.style.accent || '#dfb868';
         const width = plan.width*pack, x = left + width/2;
         left += width + gap*pack;
@@ -2113,7 +2138,7 @@ export class MapRenderer {
           return {x:x+dx*pack, z:z+dz*pack, sprite, flip, baseline:SPRITE_BASELINE,
             height:size*pack*(unit.size>=4 ? 1.19 : 1)};
         });
-        if (army || (band && band.kind !== 'beasts') || (!band && plan.tier >= 2)) {
+        if (army || (band && !BANNERLESS.has(people.side)) || (!band && plan.tier >= 2)) {
           const key = `${pCol}:${sCol}`;
           if (!banners.has(key)) {
             const sprite = document.createElement('canvas');
@@ -2331,6 +2356,8 @@ export class MapRenderer {
     ctx.save();
     ctx.lineCap = ctx.lineJoin = 'round';
     for (const step of this._crossings.steps) {
+      // What bars the way into unexplored country is not known yet.
+      if (this._sight[step.id] === UNSEEN) continue;
       const tile = this._byId.get(step.id);
       const to = this._project(tile.x,tile.y);
       const internal = origin.structureAnchorId != null && tile.structureAnchorId === origin.structureAnchorId;
@@ -3051,11 +3078,12 @@ export class MapRenderer {
       }
     }
     if (threats?.lair) {
-      lines.push({ text: threats.lair.active ? `${threats.lair.name}: raiders come from here` : `${threats.lair.name}, cleared`,
-        color: threats.lair.active ? '#e0705f' : '#a9b3bd', size: 11, bold: true, gapTop: 5 });
+      const { active, name, numbers, threat } = threats.lair;
+      lines.push({ text: `${name}${!active ? ', empty' : numbers ? ` · ${numbers}` : ''}`,
+        color: !active ? '#a9b3bd' : threat ? '#e0705f' : '#b7c79c', size: 11, bold: true, gapTop: 5 });
     }
     for (const b of threats?.bands || []) {
-      lines.push({ text: `${b.name} (${countLabel(b.count, b.estimated)})`, color: '#e88a72', size: 11, bold: true, gapTop: 5 });
+      lines.push({ text: `${b.name} (${countLabel(b.count, b.estimated)})`, color: b.threat ? '#e88a72' : '#b7c79c', size: 11, bold: true, gapTop: 5 });
       for (const u of b.units) lines.push({ text: `  ${countLabel(u.count, b.estimated)} ${getUnitDef(u.unitId)?.name || u.unitId}`, color: '#e8decc', size: 12 });
       lines.push({ text: `  ${b.intent}`, color: '#d9b39c', size: 11 });
     }

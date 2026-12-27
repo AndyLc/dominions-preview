@@ -72,7 +72,7 @@ function memoryOf(state) {
 // is seen. Cheap to call repeatedly: nothing happens until something has moved.
 export function updateVision(state) {
   let v = cache.get(state);
-  if (v?.known === state) return v;
+  if (v?.known === state || (v?.held && v.memory === state.scouting)) return v;
   const sig = signature(state);
   if (v?.sig === sig && v.memory === state.scouting) return v;
   const { map, playerNationId: me } = state;
@@ -117,6 +117,13 @@ export function updateVision(state) {
   return v;
 }
 
+/** Keep the present sight until the returned function is called, however much moves meanwhile. */
+export function holdVision(state) {
+  const v = updateVision(state);
+  v.held = true;
+  return () => { v.held = false; };
+}
+
 const countUnits = units => units.reduce((n, u) => n + (u.count || 0), 0);
 
 function nearestHost(v, tile) {
@@ -136,6 +143,11 @@ function canSee(state, v, army) {
 export function canSeeArmy(state, army) {
   const v = updateVision(state);
   return Boolean(army) && (v.known === state || state.revealMap ? army.alive !== false : canSee(state, v, army));
+}
+
+/** Whether the player's people really see this tile. Rules ask this; full visibility only changes the view. */
+export function inSight(state, id) {
+  return Boolean(updateVision(state).visible[id]);
 }
 
 export function tileSight(state, id) {
@@ -210,6 +222,16 @@ function knownTile(state, v, p) {
   });
 }
 
+// A home is known once its ground has been seen since it was settled. Its fate is only
+// known to those who have looked since.
+function knownHomes(state, v) {
+  const { visible, memory: { lastSeen } } = v;
+  return state.wilds.lairs.filter(l => visible[l.id] || (lastSeen[l.id] && lastSeen[l.id] >= (l.since || 0))).map(l => {
+    if (visible[l.id]) return l;
+    return { ...l, pop: null, next: null, captives: 0, cleared: l.cleared && l.clearedAt <= lastSeen[l.id] };
+  });
+}
+
 function override(tile, values) {
   const known = Object.create(tile);
   for (const [key, value] of Object.entries(values)) {
@@ -231,7 +253,8 @@ export function knownState(state) {
     ...state,
     map: v.map,
     armies: state.armies.map(a => a.nationId === me ? a : a.alive !== false && v.estimates.get(a.id)).filter(Boolean),
-    warbands: (state.warbands || []).filter(b => b.alive && v.visible[b.provinceId]).map(b => knownBand(state, v, b)),
+    warbands: (state.warbands || []).filter(b => b.alive && v.visible[b.provinceId] && (!b.hidden || nearestHost(v, state.map.provinces[b.provinceId]) <= 1)).map(b => knownBand(state, v, b)),
+    ...(state.wilds?.lairs && { wilds: { ...state.wilds, lairs: knownHomes(state, v), nextEvent: null } }),
     events: state.events?.filter(e => !e.nationId || e.nationId === me || PUBLIC_EVENTS.has(e.category) ||
       (e.provinceId != null && v.memory.lastSeen[e.provinceId] >= e.turn)),
   };
