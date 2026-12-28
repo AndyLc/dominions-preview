@@ -530,6 +530,38 @@
     <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
   </div>
 
+  <script>
+    // Just after an update a browser can hold a mix of old and new files, and then the
+    // game never starts. Fetch them all again once, and say so if that does not help.
+    (() => {
+      const RETRY_KEY = 'thrones_of_ash_boot_retry';
+      const ours = url => new URL(url || '', location.href).origin === location.origin;
+      let failed = false;
+      addEventListener('error', async event => {
+        const source = event.target === window ? event.filename : event.target.type === 'module' && event.target.src;
+        if (failed || !source || !ours(source) || !document.getElementById('screen-setup').inert) return;
+        failed = true;
+        let retry = false;
+        try {
+          retry = Date.now() - Number(sessionStorage.getItem(RETRY_KEY)) > 60000;
+          sessionStorage.setItem(RETRY_KEY, Date.now());
+        } catch (_) {
+          retry = false;
+        }
+        if (retry) {
+          const files = performance.getEntriesByType('resource').map(entry => entry.name)
+            .filter(url => ours(url) && /\.(js|css)$/.test(url));
+          await Promise.allSettled([location.href, ...files].map(url => fetch(url, { cache: 'reload' })));
+          location.reload();
+          return;
+        }
+        const toast = document.createElement('div');
+        toast.className = 'toast';
+        toast.textContent = 'The game did not load fully. Wait a minute, then reload the page.';
+        document.getElementById('toast-container').append(toast);
+      }, true);
+    })();
+  </script>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>
