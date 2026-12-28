@@ -1,5 +1,6 @@
 // Campaign setup: the faction gallery, the showcase, and the options drawer.
 
+import { getStartingSquads } from '../engine/gameState.js';
 import { FACTIONS, FACTIONS_BY_ID, PRETENDER_CHASSIS, PRETENDER_BY_ID } from '../data/factions.js';
 import {
   MAP_PRESETS,
@@ -377,8 +378,8 @@ export class SetupView {
   _renderShowcase() {
     const f = FACTIONS_BY_ID[this.selectedFactionId];
 
-    const { commanderId, squads } = f.startingArmy;
-    const hostHtml = [{ unitId: commanderId, count: 1 }, ...squads]
+    const { commanderId } = f.startingArmy;
+    const hostHtml = [{ unitId: commanderId, count: 1 }, ...getStartingSquads(f)]
       .map(({ unitId, count }) => {
         const unit = getUnitDef(unitId);
         const tag = unitId === commanderId ? 'Leader' : unit.isSacred ? 'Sacred' : unit.role;

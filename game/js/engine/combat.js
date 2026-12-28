@@ -10,6 +10,7 @@ import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { armourLayers, getArms } from '../data/arms.js';
 import { SPELLS, ARTIFACTS_BY_ID, knowsSpell, normalizeEquipmentItems } from '../data/spells.js';
+import { bonusOf, starsOf } from './veterans.js';
 import { defaultShape, getBattleGroups, shapeRanks } from './battleGroups.js';
 
 const MAX_ROUNDS = 220;
@@ -317,6 +318,7 @@ function createCombatant(opts) {
     opponentSpec,
     context,
     animSeed,
+    experience = null,
     isSummon = false,
     hasPretenderInBattle = false,
   } = opts;
@@ -540,6 +542,18 @@ function createCombatant(opts) {
       u.coldRes = Math.max(u.coldRes, 100);
       u.frostWard = true;
     }
+  }
+
+  // --- 1b. Experience, heroic abilities and leylines ---
+  const stars = starsOf(experience?.xp);
+  if (stars) u.stars = stars;
+  for (const [key, v] of Object.entries(bonusOf(experience))) {
+    if (key === 'hp') addBattleHp(v);
+    else if (key === 'enc') u.enc = Math.max(0, u.enc + v);
+    else if (key !== 'morale' || u.morale < 40) u[key] += v;
+  }
+  if (sideSpec.leyline && isCommander) {
+    for (const p of Object.keys(u.paths)) if (u.paths[p] > 0) u.paths[p]++;
   }
 
   // --- 2. Throne Global Bless ---
@@ -1409,6 +1423,7 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             doctrine: army.doctrine,
             customScript: army.customScript,
             place: army.place,
+            experience: army,
             gems: army.gems || gemsFromVault(vault, army.gemBudget),
           });
         }
@@ -1430,6 +1445,7 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             doctrine: sub.doctrine || army.doctrine,
             customScript: sub.customScript || army.customScript,
             place: sub.place,
+            experience: sub,
             gems: sub.gems || gemsFromVault(vault, sub.gemBudget ?? army.gemBudget),
           });
         });
@@ -1449,6 +1465,7 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             order: group.order,
             place: group.place,
             shape: group.shape,
+            experience: army.squads[group.index],
           });
         }
       }
@@ -1530,6 +1547,7 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
       doctrine: cmd.doctrine,
       customScript: cmd.customScript,
       carriedGems: { ...cmd.gems },
+      experience: cmd.experience,
       animSeed: rng.int(1, 9999),
     });
     combatants.push(u);
@@ -1553,6 +1571,7 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         armyId: sq.armyId,
         squadKey: sKey,
         isCommander: false,
+        experience: sq.experience,
         animSeed: rng.int(1, 9999),
       });
       combatants.push(u);
@@ -3384,19 +3403,26 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
     const counts = armyId ? initArmy(armyId).squadCounts : nonArmyCounts;
     counts.set(unitId, (counts.get(unitId) || 0) + count);
   };
-  const addCommander = (armyId, subCommanderIndex, unitId, hp) => {
+  // The dead still count towards what their squad has done.
+  const kills = {};
+  const addCommander = (armyId, subCommanderIndex, unitId, hp, slain = 0) => {
     if (!armyId) {
       addTroops(null, unitId, 1);
     } else if (subCommanderIndex >= 0) {
-      initArmy(armyId).subCommanders.push({ subCommanderIndex, unitId, hp });
+      initArmy(armyId).subCommanders.push({ subCommanderIndex, unitId, hp, kills: slain });
     } else {
       const entry = initArmy(armyId);
       entry.commanderAlive = true;
       entry.commanderHp = hp;
+      entry.commanderKills = slain;
     }
   };
 
   for (const u of combatants) {
+    if (u.side === side && u.armyId && !u.isSummon && !u.isCommander) {
+      const squad = (kills[u.armyId] ??= {});
+      squad[u.unitId] = (squad[u.unitId] || 0) + u.kills;
+    }
     if (u.side !== side || u.isSummon || !u.alive) continue;
 
     // Real pursuit happens on the battlefield until fleeing units exit the map;
@@ -3415,7 +3441,7 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
 
     if (u.isCommander) {
       const hp = Math.max(1, Math.min(u.campaignMaxHp, Math.round(u.hp - u.tempBattleHpBonus)));
-      addCommander(u.armyId, u.subCommanderIndex, u.unitId, hp);
+      addCommander(u.armyId, u.subCommanderIndex, u.unitId, hp, u.kills);
     } else {
       addTroops(u.armyId, u.unitId, survivingHeads);
     }
@@ -3441,7 +3467,7 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
   const listCounts = (counts) => [...counts].map(([unitId, count]) => ({ unitId, count }));
   const armySummaries = [...byArmy.values()].map(({ squadCounts, ...army }) => {
     army.subCommanders.sort((a, b) => a.subCommanderIndex - b.subCommanderIndex);
-    return { ...army, squads: listCounts(squadCounts) };
+    return { ...army, squads: listCounts(squadCounts).map((s) => ({ ...s, kills: kills[army.armyId]?.[s.unitId] || 0 })) };
   });
   return { survivedCount, armySummaries, garrisonSurvivors: listCounts(nonArmyCounts) };
 }

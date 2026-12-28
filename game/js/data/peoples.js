@@ -226,6 +226,10 @@ const PLACES = {
   ancient_library: ['keepers'], star_obelisk: ['keepers', 'penitents'], fire_forge: ['fire_cult'], storm_cairn: ['storm_callers'], tidal_shrine: ['tide_priests'],
   earth_cavern: ['cave_dwellers', 'delvers'], bone_barrow: ['barrow_dead'], sacred_grove: ['grove_wardens'], blood_altar: ['altar_cult'],
   monster_lair: ['lair_beasts', 'hill_giants', 'ogres'], ancient_ruins: ['ruin_dwellers'],
+  ancient_forge: ['delvers', 'kobolds', 'ogres'], old_battlefield: ['barrow_dead'], trade_post: ['caravan_guard', 'toll_company'],
+  mercenary_camp: ['hired_company', 'deserters', 'free_knights'], aqueduct: ['freeholders', 'ratfolk'], observatory: ['keepers', 'storm_callers'],
+  deep_gate: ['cave_dwellers', 'delvers'], siege_workshop: ['deserters', 'hired_company', 'ogres'], monastery: ['penitents', 'keepers'],
+  leyline: ['storm_callers', 'grove_wardens', 'keepers'], ancient_portal: ['altar_cult', 'ruin_dwellers'],
 };
 const SETTLEMENTS = new Set(['hamlet', 'village', 'town', 'city', 'watchtower']);
 
@@ -300,7 +304,7 @@ export function settlePeoples(map, rng, { powerOf, isCommander, poiTypes }) {
       continue;
     }
     const near = locals(tile), settled = near.filter(id => PEOPLES[id].settles);
-    const own = SETTLEMENTS.has(tile.poi) && settled.length && rng.chance(.5);
+    const own = SETTLEMENTS.has(tile.poi) && settled.length && rng.chance(.75);
     const id = own ? rng.pick(settled) : tile.poi ? least(PLACES[tile.poi] || near) : scarcest(tile, near);
     const people = PEOPLES[id];
     let power = 0, led = false;

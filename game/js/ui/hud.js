@@ -5,13 +5,17 @@
 import * as GameState from '../engine/gameState.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { MAGIC_PATHS, PATH_LIST } from '../data/constants.js';
+import { LORE } from '../data/discoveries.js';
+import { getUnitDef } from '../data/units.js';
+import { offerTitle } from '../engine/offers.js';
+import { HEROICS } from '../engine/veterans.js';
 import { CommandPanel } from './commandPanel.js';
-import { escapeHtml } from './format.js';
+import { cost, escapeHtml, troopsIn, unitArt } from './format.js';
 import { icon, pathIcon, seasonIcon, factionCrest, realmName } from './icons.js';
 import { MusterScreen } from './musterScreen.js';
 import { nextLevel, rowGoal, rowShare } from './researchPanel.js';
 import { TilePanel } from './tilePanel.js';
-import { UnitCardSlot } from './unitCard.js';
+import { inspectInto, UnitCardSlot, veteranAttr } from './unitCard.js';
 
 function formatDelta(n) {
   const v = Math.round(n || 0);
@@ -99,6 +103,7 @@ export class CampaignHUD {
 
     this.elChronicleStrip = document.getElementById('btn-chronicle-strip');
     this.elTickerFeed = document.getElementById('event-ticker-feed');
+    this.elWanderers = document.getElementById('wanderers');
     this.elBattleHistoryCount = document.getElementById('battle-history-count');
     this.elBtnEndTurn = document.getElementById('btn-end-turn');
     this.elIdleArmyCount = document.getElementById('idle-army-count');
@@ -117,6 +122,12 @@ export class CampaignHUD {
       const beside = room < 300;
       const panel = beside && dock.querySelector('.command-panel')?.getBoundingClientRect();
       const row = beside && dock.querySelector('.host-cards')?.getBoundingClientRect();
+      const court = left.classList.contains('is-guest') && this.elWanderers.getBoundingClientRect();
+      if (court?.width) {
+        left.style.left = `${court.right - stage.left + 12}px`;
+        left.style.maxHeight = left.style.width = left.style.visibility = right.style.width = '';
+        return;
+      }
       const x = beside ? (panel || from).right - stage.left + 12 : 0;
       const edge = stage.width - parseFloat(getComputedStyle(right).right || 0);
       const each = Math.floor((edge - x - 12) / 2);
@@ -128,6 +139,7 @@ export class CampaignHUD {
       // With room for one card only, the one under the pointer goes first.
       left.style.visibility = beside && each < NARROW_CARD && !right.classList.contains('hidden') ? 'hidden' : '';
     };
+    this._placeArmyCard = place;
     const watch = new ResizeObserver(place);
     for (const el of [dock, document.getElementById('screen-campaign'), left, right]) watch.observe(el);
   }
@@ -137,6 +149,18 @@ export class CampaignHUD {
 
     this.elResearchBtn.addEventListener('click', () => this.callbacks.onOpenModal?.('grimoire', { tab: 'research' }));
 
+    this.elWanderers.addEventListener('click', (e) => this.runAction(e));
+    inspectInto(this.elWanderers, this.armyCard);
+    // The card of a wanderer stands beside the list, so the list and its buttons stay in reach.
+    for (const [el, on] of [[this.elWanderers, true], [document.getElementById('host-dock'), false]]) {
+      for (const type of ['pointerover', 'focusin', 'click']) {
+        el.addEventListener(type, (e) => {
+          if (!e.target.closest('[data-inspect]') || this.armyCard.el.classList.contains('is-guest') === on) return;
+          this.armyCard.el.classList.toggle('is-guest', on);
+          this._placeArmyCard();
+        });
+      }
+    }
     this.elResGems.innerHTML = PATH_LIST.map((p) => `
       <button class="gem-cell" data-path="${p}" type="button" aria-describedby="gems-popover" style="--path:${MAGIC_PATHS[p].color}">
         ${pathIcon(p, 14)}<span class="gem-count num">0</span>
@@ -236,6 +260,18 @@ export class CampaignHUD {
       case 'unequip-slot':
         this.callbacks.onUnequipArtifact?.(armyId, btn.dataset.slot);
         break;
+      case 'accept-offer':
+        this.armyCard.clear();
+        this.callbacks.onAcceptOffer?.(btn.dataset.offerId);
+        break;
+      case 'dismiss-offer':
+        this.armyCard.clear();
+        this.callbacks.onDismissOffer?.(btn.dataset.offerId);
+        break;
+      case 'fold-offers':
+        this.offersFolded = !this.offersFolded;
+        this._renderWanderers();
+        break;
       case 'open-forge':
         this.callbacks.onOpenModal?.('grimoire', { tab: 'forge', armyId, slot: btn.dataset.slot });
         break;
@@ -251,6 +287,40 @@ export class CampaignHUD {
     this._renderTopBar();
     this._renderBottomStrip();
     this._renderInspector();
+    this._renderWanderers();
+  }
+
+  /** Those who offer to join for a price. They wait until they are hired, sent away or crowded out by newcomers. */
+  _renderWanderers() {
+    const offers = this.state.nations[this.state.playerNationId]?.offers || [];
+    this.elWanderers.classList.toggle('hidden', !offers.length);
+    const gold = this.state.nations[this.state.playerNationId]?.gold || 0;
+    const card = (o) => {
+      const unit = getUnitDef(o.unitId);
+      const id = escapeHtml(o.id);
+      const paths = Object.entries(unit.paths || {}).map(([p, lv]) =>
+        `<span class="command-path" style="--path:${MAGIC_PATHS[p]?.color}" title="${MAGIC_PATHS[p]?.name} magic ${lv}">${pathIcon(p, 12)}${lv}</span>`).join('');
+      const facts = [
+        ...troopsIn(o).map((s) => `with ${s.count} × ${escapeHtml(getUnitDef(s.unitId)?.name || '')}`),
+        ...(o.lore ? [`<strong title="${LORE[o.lore].effect}">teaches ${LORE[o.lore].name}</strong>`] : []),
+        ...(o.heroic ? [`<strong title="${HEROICS[o.heroic].desc}">${HEROICS[o.heroic].name}</strong>`] : []),
+      ];
+      return `
+        <div class="wanderer">
+          <button class="wanderer-art" data-inspect="${escapeHtml(o.unitId)}"${veteranAttr(o)} type="button" aria-label="${escapeHtml(unit.name)}, show details"><img src="${unitArt(unit)}" alt="" /></button>
+          <div class="wanderer-text">
+            <strong>${escapeHtml(o.name)}</strong>
+            <span>${escapeHtml(unit.name)}, ${offerTitle(o)} ${paths}</span>
+            ${facts.length ? `<span>${facts.join(', ')}</span>` : ''}
+          </div>
+          <button class="btn btn-xs btn-bronze num" data-action="accept-offer" data-offer-id="${id}" type="button" title="They stay for good"${gold < o.gold ? ' disabled' : ''}>Hire ${cost('gold', o.gold)}</button>
+          <button class="btn btn-xs btn-line" data-action="dismiss-offer" data-offer-id="${id}" type="button" title="Send away" aria-label="Send ${escapeHtml(o.name)} away">${icon('close', 11)}</button>
+        </div>`;
+    };
+    this.elWanderers.innerHTML = !offers.length ? '' : `
+      <button class="wanderers-head" data-action="fold-offers" type="button" aria-expanded="${!this.offersFolded}">${icon('flag', 12)}
+        <span>${offers.length} wanderer${offers.length > 1 ? 's' : ''} at your court</span></button>
+      ${this.offersFolded ? '' : offers.map(card).join('')}`;
   }
 
   _renderTopBar() {

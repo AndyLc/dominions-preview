@@ -141,6 +141,12 @@ function pickHomes(state, rng) {
       else open.delete(kind);
     }
   }
+  // Every kingdom hears early from the thieves living closest to it.
+  const raiders = state.wilds.lairs.filter(home => getIndependent(home.kind).mood === 'hostile' && getIndependent(home.kind).tempo === undefined && home.id !== deepest?.id);
+  for (const c of capitals) {
+    const near = raiders.reduce((best, home) => !best || chebyshev(provinces[home.id], c) < chebyshev(provinces[best.id], c) ? home : best, null);
+    if (near) near.next = Math.min(near.next, L.first);
+  }
 }
 
 function strengthenGuards(state) {
@@ -222,7 +228,8 @@ function raiseBand(state, home, rng, tileId, { size = 1, name = null } = {}) {
   const L = levelOf(state), K = whoIs(home), { turn } = state, seq = state.wilds.nextBandSeq++;
   const near = Math.min(1, .7 + nearestCapital(state.map.provinces[home.id], capitalTiles(state)) / 40);
   const seasoned = 1 + L.growth * turn * (K.mood === 'hostile' ? 1 : .5);
-  let power = 620 * seasoned * L.size * K.size * near * (.85 + rng.next() * .3) * (.7 + .6 * (home.pop ?? .6)) * size;
+  let power = 620 * seasoned * L.size * K.size * near * (.85 + rng.next() * .3) * (.7 + .6 * (home.pop ?? .6)) * size *
+    Math.min(1, .3 + .06 * turn); // early raids are a handful of thieves
   const commanderUnitId = K.leader && turn >= K.leader[1] ? K.leader[0] : null;
   if (commanderUnitId) power = Math.max(power * .25, power - getUnitPower(commanderUnitId));
   power = Math.max(power, 40);

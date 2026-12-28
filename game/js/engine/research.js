@@ -19,6 +19,7 @@ import {
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { SPELLS, knowsSpell } from '../data/spells.js';
 import { getUnitDef } from '../data/units.js';
+import { starsOf } from './veterans.js';
 import {
   addEvent,
   getArtifactBonusesForItems,
@@ -75,9 +76,10 @@ function listMages(state, nationId) {
   const mages = [];
   for (const army of state.armies) {
     if (!army.alive || army.nationId !== nationId) continue;
-    const add = (unitId, items, index) => {
+    const add = (unitId, items, index, xp) => {
       const paths = Object.entries(getPathsForCommander(unitId, items)).filter(([, level]) => level > 0);
-      const study = getArtifactBonusesForItems(items).research;
+      // Years of study count: a mage adds a point for each star.
+      const study = getArtifactBonusesForItems(items).research + (paths.length ? starsOf(xp) : 0);
       if (paths.length || study) {
         mages.push({
           armyId: army.id, index, unitId, tileId: army.provinceId, study,
@@ -86,8 +88,8 @@ function listMages(state, nationId) {
         });
       }
     };
-    add(army.commanderUnitId, army.items, -1);
-    (army.subCommanders || []).forEach((sub, i) => add(sub.unitId, sub.items, i));
+    add(army.commanderUnitId, army.items, -1, army.xp);
+    (army.subCommanders || []).forEach((sub, i) => add(sub.unitId, sub.items, i, sub.xp));
   }
   return mages;
 }

@@ -5,11 +5,13 @@
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
+import { DISCOVERIES, getLoreTroops, isUnitLocked, LORE } from '../data/discoveries.js';
 import {
-  buildCitadel, castStrategicRitual, claimThrone, clearArmyMove, constructStructure,
+  acceptOffer, buildCitadel, castStrategicRitual, claimThrone, clearArmyMove, constructStructure,
   equipArtifact, forgeArtifact, getArmyPower, getArmyTotalCount, getArtifactForgeCost,
-  getAvailableArtifactsForNation, getAvailableRitualsForNation, getCitadelCost, getProvinceDefensePower,
-  getRecommendedRecruitBatch, getUnitRecruitCost, isCommanded, isFortSpire, isThroneSpire,
+  getAvailableArtifactsForNation, getAvailableRitualsForNation, getCitadelCost, getConstructionOptions,
+  getProvinceDefensePower,
+  getRecommendedRecruitBatch, getRitualCost, getTileRecruitInfo, getUnitRecruitCost, isCommanded, isFortSpire, isThroneSpire,
   mergeArmiesInProvince, queueRecruit, removeRecruitItem, setArmyFormation, setArmyMove, setArmyStance,
   setCommanderDoctrine,
 } from './gameState.js';
@@ -129,7 +131,7 @@ function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng) {
     if (sp.kind === 'global' && alreadyActiveGlobals.has(sp.id)) continue;
     const avail = nation.gems?.[sp.path] || 0;
     const reserve = sp.kind === 'global' ? 0 : 2;
-    if (avail < (sp.gemCost || 1) + reserve) continue;
+    if (avail < getRitualCost(nation, sp) + reserve) continue;
 
     let priority = sp.tier * 10;
     if (sp.kind === 'global') priority += 50;
@@ -201,7 +203,8 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
   }
 
   // 2. Configure standing recruitment queues at every Citadel/Capital
-  const troopDefs = (faction?.roster || []).map((id) => getUnitDef(id)).filter(Boolean);
+  const roster = faction?.roster || [];
+  const troopDefs = [...roster.filter((id) => !isUnitLocked(nation, id)), ...getLoreTroops(nation, roster)].map((id) => getUnitDef(id)).filter(Boolean);
   const cmdDefs = (faction?.commanders || []).map((id) => getUnitDef(id)).filter(Boolean);
   if (troopDefs.length === 0) return;
 
@@ -264,6 +267,31 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
   }
 }
 
+/** Hosts standing on a held site take on the people who live there. */
+function recruitLocals(state, nation, armies, rng) {
+  for (const army of armies) {
+    if (nation.gold < LOCALS_FUND) return;
+    const tile = state.map.provinces[army.provinceId];
+    if (!isCommanded(army) || tile?.ownerId !== nation.id || isFortSpire(tile.spire) || tile.recruitQueue?.length) continue;
+    const { canRecruit, units } = getTileRecruitInfo(state, tile.id, nation.id);
+    const troops = canRecruit ? units.map(getUnitDef).filter((u) => !u.isCommander && !(u.costUnique > 0)) : [];
+    if (!troops.length) continue;
+    const pick = rng.pick(troops.slice(0, 3));
+    queueRecruit(state, tile.id, pick.id, getRecommendedRecruitBatch(pick), true);
+  }
+}
+
+/** A workshop for soldiers this realm knows how to raise but not how to arm. */
+function buildWorkshop(state, nation, forts, armies) {
+  if (state.turn < 6 || nation.gold < WORKSHOP_FUND) return;
+  const shop = getConstructionOptions(nation).find((c) => c.id.startsWith('lore_'));
+  if (!shop) return;
+  for (const fort of forts) {
+    const builder = armies.find((a) => a.provinceId === fort.id && isCommanded(a));
+    if (builder && constructStructure(state, builder.id, shop.id, fort.id).ok) return;
+  }
+}
+
 /** Power of the strongest enemy force standing on any one tile beside this one. */
 function getAdjacentEnemyThreat(state, prov, nationId) {
   return Math.max(0, ...prov.neighbors.map((nId) => state.armies
@@ -297,10 +325,31 @@ function hasPath2OrPretender(army) {
 const isSoloMage = (army) =>
   !army.isPretender && getArmyTotalCount(army) <= 2 && Object.keys(getUnitDef(army.commanderUnitId)?.paths || {}).length > 0;
 
+/** How much more a site is worth for teaching something this realm doesn't know. */
+function newKnowledge(nation, tile) {
+  const found = DISCOVERIES[tile.poi];
+  return found && ((found.lore && nation.lore && !nation.lore.includes(found.lore)) || (found.spellbook && !tile.bookRead)) ? 60 : 0;
+}
+
+/** The visitor this court wants most among those it can pay. One it could do without must leave gold for soldiers. */
+function pickOffer(nation, roster) {
+  const worth = (o) => {
+    if (o.lore) return (LORE[o.lore].units || []).some((id) => roster.includes(id)) ? 3 : 1;
+    return o.kind === 'mage' && Object.keys(getUnitDef(o.unitId)?.paths || {}).some((p) => !nation.research?.known?.[p]) ? 2 : 1;
+  };
+  return (nation.offers || []).map((o) => ({ o, worth: worth(o) }))
+    .filter((c) => nation.gold >= c.o.gold + (c.worth > 1 ? 30 : 120))
+    .sort((a, b) => b.worth - a.worth || a.o.gold - b.o.gold)[0]?.o;
+}
+
 const isAscending = (nation) => nation?.ascensionCountdown != null;
 
 /** Leaderless troops in at least this number are worth sending a commander for. */
 const STRANDED = 8;
+/** Peasants and clansmen run before an army does, so guards fall to a slightly weaker host. */
+const GUARD_RATIO = 0.95;
+const LOCALS_FUND = 130;
+const WORKSHOP_FUND = 340;
 const LIBRARY_FUND = 310; // a Library, with enough left to go on mustering
 
 export function runAiTurn(state, nationId, rng) {
@@ -310,6 +359,8 @@ export function runAiTurn(state, nationId, rng) {
   const faction = FACTIONS_BY_ID[nation.factionId];
 
   const ownedProvs = state.map.provinces.filter((p) => p.ownerId === nationId);
+  const offer = pickOffer(nation, faction?.roster || []);
+  if (offer) acceptOffer(state, nationId, offer.id);
   const myInitialArmies = state.armies.filter((a) => a.alive && a.nationId === nationId);
 
   // 0. Landless AI nations with surviving armies MUST aggressively retake a province instead of going dormant!
@@ -394,7 +445,9 @@ export function runAiTurn(state, nationId, rng) {
   // 3. Artifacts, Strategic Rituals, Recruitment & Citadels
   manageArtifacts(state, nation, myArmies);
   manageStrategicRituals(state, nation, ownedProvs, myArmies, rng);
+  buildWorkshop(state, nation, ownedProvs.filter((p) => isFortSpire(p.spire)), myArmies);
   manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmies, stranded, rng);
+  recruitLocals(state, nation, myArmies, rng);
 
   // 4. Identify Proportional Garrison Needs (NEVER freeze ALL armies when one enemy is adjacent!)
   const threatByProv = new Map(); // provId -> strongest adjacent enemy power
@@ -672,12 +725,12 @@ export function runAiTurn(state, nationId, rng) {
       const baseMinRatio =
         isThroneSpire(target.spire)
           ? 1.1
-          : state.turn <= 5 && !target.ownerId
-          ? 1.08
+          : !target.ownerId
+          ? GUARD_RATIO
           : state.turn >= 12
           ? 1.12
           : 1.18;
-      const minRatio = Math.max(0.95, baseMinRatio + diffRatioOffset);
+      const minRatio = Math.max(0.85, baseMinRatio + diffRatioOffset);
       if (rawRatio < minRatio) continue;
 
       // CAP power ratio at 2.2 so empty 0-garrison provinces NEVER outweigh Thrones or rival Capitals!
@@ -697,7 +750,7 @@ export function runAiTurn(state, nationId, rng) {
         if (state.nations[target.ownerId]?.capitalProvinceId === target.id) score += 160;
       }
       if (target.spire === 'ancient_tower') score += 28;
-      if (target.poi) score += 60;
+      if (target.poi) score += 60 + newKnowledge(nation, target);
       if (isFortSpire(target.spire)) score += 75;
       if (assignedTargets.has(nId) && !isThroneSpire(target.spire)) score -= 45;
 
@@ -724,7 +777,7 @@ export function runAiTurn(state, nationId, rng) {
       if (!p.passable || p.ownerId === nationId || (!p.poi && cost[p.id] > 4)) continue;
       const defPower = getProvinceDefensePower(state, p.id, nationId);
       const rawRatio = armyPower / Math.max(1, defPower);
-      const minRemoteRatio = Math.max(0.95, (isThroneSpire(p.spire) ? 1.12 : 1.15) + diffRatioOffset);
+      const minRemoteRatio = Math.max(0.85, (isThroneSpire(p.spire) ? 1.12 : p.ownerId ? 1.15 : GUARD_RATIO) + diffRatioOffset);
       if (rawRatio < minRemoteRatio) continue;
 
       const hops = cost[p.id];
@@ -739,7 +792,7 @@ export function runAiTurn(state, nationId, rng) {
       if (blocked) continue;
 
       const cappedRatio = Math.min(2.2, rawRatio);
-      let sc = 140 + cappedRatio * 18 - hops * 21 + (p.poi ? 68 : 0) +
+      let sc = 140 + cappedRatio * 18 - hops * 21 + (p.poi ? 68 + newKnowledge(nation, p) : 0) +
         Math.min(36, p.goldIncome * .25 + p.ironIncome);
       if (isThroneSpire(p.spire)) {
         sc += state.turn < 5 ? 30 : 260;

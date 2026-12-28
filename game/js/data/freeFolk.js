@@ -93,6 +93,24 @@ const ROWS = [
   // --- The cold ------------------------------------------------------------------
   ['ind_fell_hunter', 'Fell Hunter', 'archer', 'archer', [13, 8, 10, 12, 13, 10, 10, 11, 2, 2, 2, 12], [13, 3, 1], shot('Elk-Horn Bow', 9, 'pierce', 11, 12),
     { traits: ['cold_res', 'mountaineer', 'stealth'], sidearm: blade('Skinning Axe', 7, 'slash', 1), wardrobe: CLAN, desc: 'He tracks elk for three days at a time. You are louder than elk.' }],
+
+  // --- Old places ------------------------------------------------------------------
+  ['ind_stargazer', 'Stargazer', 'mage', 'elf_mage', [11, 4, 15, 11, 8, 8, 10, 13, 2, 2, 2, 11], [125, 0, 4], shot('Falling Light', 10, 'magic', 10, 14, { magic: true }),
+    { paths: { S: 2, A: 1 }, traits: [], sidearm: blade('Brass Dividers', 3, 'pierce', 0), desc: 'She has charted your death to within a week. She is polite about it.' }],
+  ['ind_abbot', 'Mountain Abbot', 'priest', 'priest', [14, 7, 15, 15, 10, 9, 11, 11, 2, 2, 2, 11], [105, 0, 3], hit('Iron Crozier', 7, 'blunt', 2),
+    { paths: { N: 1, S: 1 }, traits: ['priest'], desc: 'He buried the last three armies to come up this road. He kept the good boots.' }],
+  ['ind_monk', 'Warrior Monk', 'infantry', 'plague_monk', [12, 6, 13, 14, 11, 12, 13, 10, 2, 2, 2, 13], [14, 0, 1], hit('Ironwood Staff', 7, 'blunt', 3, { attacks: 2 }),
+    { traits: [], desc: 'Forty years of silence, then this.' }],
+  ['ind_gravecaller', 'Gravecaller', 'mage', 'matriarch', [12, 5, 14, 12, 9, 8, 10, 11, 2, 2, 2, 11], [115, 0, 4], shot('Grave Chill', 9, 'cold', 9, 14, { magic: true }),
+    { paths: { D: 2 }, traits: ['cold_res'], sidearm: blade('Burial Spade', 5, 'slash', 1), desc: 'She knows every man in this field by name. They answer.' }],
+  ['ind_diabolist', 'Diabolist', 'mage', 'priest', [12, 5, 14, 13, 9, 9, 10, 12, 2, 2, 2, 11], [120, 0, 4], shot('Hellbrand', 11, 'fire', 9, 14, { magic: true }),
+    { paths: { B: 2, F: 1 }, traits: ['fire_res'], sidearm: blade('Flensing Knife', 5, 'pierce', 0), desc: 'He drew the circle himself. Most of the blood was someone else’s.' }],
+  ['ind_druid', 'Old Druid', 'mage', 'druid', [14, 7, 14, 13, 10, 9, 10, 11, 2, 2, 2, 12], [110, 0, 3], shot('Thorn Lash', 9, 'pierce', 8, 14, { magic: true }),
+    { paths: { N: 2 }, traits: ['poison_res'], sidearm: blade('Bronze Sickle', 5, 'slash', 0), desc: 'The oaks remember who cut their brothers. He translates.' }],
+  ['ind_hedge_witch', 'Hedge Witch', 'mage', 'matriarch', [12, 4, 13, 11, 9, 8, 10, 11, 2, 2, 2, 11], [90, 0, 3], shot('Cold Spite', 9, 'cold', 9, 14, { magic: true }),
+    { paths: { W: 1, N: 1 }, traits: [], sidearm: blade('Paring Knife', 3, 'pierce', 0), desc: 'Three villages burned her house down. She is running out of patience.' }],
+  ['ind_storm_exile', 'Storm Exile', 'mage', 'skald', [14, 7, 13, 13, 12, 11, 11, 11, 2, 2, 2, 12], [115, 0, 3], shot('Skyfire', 11, 'shock', 10, 12, { magic: true }),
+    { paths: { A: 2 }, traits: ['shock_res'], sidearm: blade('Long Seax', 7, 'slash', 1), desc: 'Lightning killed everyone on the ship but him. The others’ kin want a word.' }],
 ];
 
 export const FREE_FOLK_UNITS = Object.fromEntries(ROWS.map(([id, name, role, spriteArchetype, stats, [costGold, costIron, upkeep], weapon, more]) => {

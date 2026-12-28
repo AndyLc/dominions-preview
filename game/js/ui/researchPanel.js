@@ -2,7 +2,9 @@
 import * as GameState from '../engine/gameState.js';
 import { LORE_LIST, isPathLore, loreName } from '../engine/research.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
-import { MAGIC_PATHS, MAX_RESEARCH_TIER, PATH_SCHOOLS, RESEARCH_PLACES, RESEARCH_SCHOOLS } from '../data/constants.js';
+import { DISCOVERIES, LORE } from '../data/discoveries.js';
+import { unlockedBy } from '../engine/discovery.js';
+import { MAGIC_PATHS, MAX_RESEARCH_TIER, PATH_SCHOOLS, POI_TYPES, RESEARCH_PLACES, RESEARCH_SCHOOLS } from '../data/constants.js';
 import { ARTIFACTS, SPELLS } from '../data/spells.js';
 import { getUnitDef } from '../data/units.js';
 import { escapeHtml, unitArt } from './format.js';
@@ -92,6 +94,22 @@ function priorityRows(lore, row) {
     (spare > 0.05 ? flatRow({ label: 'Mages who have mastered their own magic', amount: spare }) : '');
 }
 
+/** Crafts are learned from places, people and workshops, never by study. */
+function craftsHtml(nation, faction) {
+  if (!nation.lore) return '';
+  const where = (id) => Object.keys(DISCOVERIES).filter((poi) => DISCOVERIES[poi].lore === id).map((poi) => POI_TYPES[poi].name).join(', ');
+  const row = (id) => {
+    const known = nation.lore.includes(id);
+    const units = unlockedBy(faction, id).map((u) => getUnitDef(u)?.name).filter(Boolean);
+    return `<li class="craft${known ? ' is-known' : ''}"><strong>${known ? icon('check', 11) : ''}${LORE[id].name}</strong>
+      <p>${LORE[id].effect}${units.length ? ` ${known ? 'Unlocked' : 'Unlocks'} ${units.map(escapeHtml).join(', ')}.` : ''}${known ? '' : ` <span class="dim">Found at: ${where(id)}.</span>`}</p></li>`;
+  };
+  const ids = Object.keys(LORE).sort((a, b) => nation.lore.includes(b) - nation.lore.includes(a));
+  return `<h4>Crafts <span class="lore-amount num">${nation.lore.length} of ${ids.length}</span></h4>
+    <p class="lore-lead">Learned from places you take and people who join you, and kept for good. A castle can also build a workshop for the crafts your own soldiers need.</p>
+    <ul class="crafts">${ids.map(row).join('')}</ul>`;
+}
+
 function overview(state, lore, faction) {
   const targets = [lore.focus.path, lore.focus.school].filter(Boolean).map((key) => `<strong>${escapeHtml(loreName(key))}</strong>`).join(' and ');
   const mages = lore.mages.filter((m) => m.amount > 0).sort((a, b) => b.amount - a.amount);
@@ -103,7 +121,8 @@ function overview(state, lore, faction) {
     <h4>Court and buildings <span class="lore-amount num">+${points(lore.court)}</span></h4>
     <p class="lore-lead">All of these go to the priority${targets ? `, now ${targets}` : ''}. Select any element or school to change it.${
       lore.spare > 0.05 ? ` So do the ${points(lore.spare)} points above that your mages would have added to magic you have mastered.` : ''}</p>
-    ${lore.flat.map(flatRow).join('')}`;
+    ${lore.flat.map(flatRow).join('')}
+    ${craftsHtml(state.nations[state.playerNationId], faction)}`;
 }
 
 /** One thing a spell needs: met or missing. */
@@ -153,7 +172,7 @@ function detail(state, nation, lore, row, faction) {
     <button class="btn btn-sm ${pinned ? 'btn-iron' : 'btn-bronze'}" data-action="set-research" data-lore="${row.key}" type="button"
       title="${pinned ? 'Your scholars pick what your mages can use most' : `Court and building research goes to one element and one school`}">${pinned ? 'Let scholars choose' : row.priority ? 'Keep as priority' : 'Make priority'}</button>`;
   return `
-    <button class="lore-back" data-action="select-lore" data-lore="" type="button">${icon('chevron', 12)}Who is studying</button>
+    <button class="lore-back" data-action="select-lore" data-lore="" type="button">${icon('chevron', 12)}Mages and crafts</button>
     <header class="lore-head">${mark(row.key, 22)}<h3>${name}</h3><span class="lore-tier num">Level ${row.level}</span>${priority}</header>
     <p class="lore-lead">${escapeHtml((MAGIC_PATHS[row.key] || RESEARCH_SCHOOLS[row.key]).desc || '')}</p>
     ${bar(row)}

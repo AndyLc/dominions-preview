@@ -12,10 +12,11 @@ import {
 } from '../data/spells.js';
 import { marchTurns } from '../engine/grid.js';
 import { getLore, loreName, researchPlace } from '../engine/research.js';
+import { bonusOf, HEROICS } from '../engine/veterans.js';
 import { armyOrderStatus, cost, escapeHtml, goalName, troopsIn, unitArt, unitMark } from './format.js';
 import { icon, pathIcon } from './icons.js';
 import { points } from './researchPanel.js';
-import { inspectInto, itemsAttr } from './unitCard.js';
+import { inspectInto, itemsAttr, starsHtml, veteranAttr } from './unitCard.js';
 
 export function getCommanderPaths(commander) {
   const unit = getUnitDef(commander.commanderUnitId || commander.unitId);
@@ -168,8 +169,8 @@ export class CommandPanel {
     const led = GameState.isCommanded(army);
     const unit = getUnitDef(GameState.getLeadUnitId(army)) || {};
     const profile = GameState.getCommanderProfile(army);
-    const maxHp = GameState.getCommanderMaxHp(army.commanderUnitId, army.items);
-    const hp = Math.max(1, Math.min(maxHp, Math.round(army.commanderHp ?? maxHp)));
+    const sound = GameState.getCommanderMaxHp(army.commanderUnitId, army.items), hardened = bonusOf(army).hp || 0;
+    const maxHp = sound + hardened, hp = hardened + Math.max(1, Math.min(sound, Math.round(army.commanderHp ?? sound)));
     const drawers = {
       construct: !led ? '' : this._constructHtml(state, army, tile),
       gems: this._battleGemsHtml(army),
@@ -182,12 +183,12 @@ export class CommandPanel {
     return `
       <section class="command-panel" aria-label="Orders for ${escapeHtml(army.name)}">
         <header class="command-head">
-          <button class="command-art" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(this._gearOf(state, army))} type="button" aria-label="${escapeHtml(unit.name)}, show details"><img src="${unitArt(unit, this._faction(state), 'knight')}" alt="" /></button>
+          <button class="command-art" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(this._gearOf(state, army))}${leaderless ? '' : veteranAttr(army)} type="button" aria-label="${escapeHtml(unit.name)}, show details"><img src="${unitArt(unit, this._faction(state), 'knight')}" alt="" /></button>
           <div class="command-id">
-            <h3>${escapeHtml(army.name || unit.name)}</h3>
+            <h3>${escapeHtml(army.name || unit.name)}${leaderless ? '' : starsHtml(army.xp)}</h3>
             <div class="command-facts num">
               ${leaderless ? `<span${led ? '' : ' class="is-hurt"'}>No commander</span>` : `<span>${escapeHtml(profile.roleLabel || 'Commander')}</span>
-              <span class="${hp < maxHp ? 'is-hurt' : ''}">${hp}/${maxHp} HP</span>`}
+              <span class="${hp < maxHp ? 'is-hurt' : ''}">${hp}/${maxHp} HP</span>${HEROICS[army.heroic] ? `<span class="is-heroic" title="Hall of Fame. ${HEROICS[army.heroic].desc}">${HEROICS[army.heroic].name}</span>` : ''}`}
               ${this._traitsHtml(state, army)}
             </div>
           </div>
@@ -218,17 +219,17 @@ export class CommandPanel {
 
   _compositionHtml(state, army) {
     const faction = this._faction(state);
-    const cell = (unit, count, label, fallback, items) => `
-      <button class="comp-cell" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(items)} type="button" aria-label="${escapeHtml(label)}">
-        <img src="${unitArt(unit, faction, fallback)}" alt="" />${count ? unitMark(unit) : ''}${count ? `<span class="num">${count}</span>` : icon('crown', 9)}
+    const cell = (unit, count, label, who, fallback, items) => `
+      <button class="comp-cell" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(items)}${veteranAttr(who)} type="button" aria-label="${escapeHtml(label)}">
+        <img src="${unitArt(unit, faction, fallback)}" alt="" />${count ? unitMark(unit) : ''}${count ? `<span class="num">${count}</span>` : icon('crown', 9)}${starsHtml(who.xp)}
       </button>`;
     const cells = (army.subCommanders || []).map((s) => {
       const unit = getUnitDef(s.unitId);
-      return unit ? cell(unit, 0, `${s.name || unit.name}, attached leader`, 'mage', s.items) : '';
+      return unit ? cell(unit, 0, `${s.name || unit.name}, attached leader`, s, 'mage', s.items) : '';
     });
     for (const sq of troopsIn(army)) {
       const unit = getUnitDef(sq.unitId);
-      if (unit) cells.push(cell(unit, sq.count, `${sq.count} ${unit.name}`));
+      if (unit) cells.push(cell(unit, sq.count, `${sq.count} ${unit.name}`, sq));
     }
     return `<div class="comp-row">${cells.join('') || '<span class="tile-note">No troops. This commander travels alone.</span>'}</div>`;
   }
@@ -322,7 +323,7 @@ export class CommandPanel {
       fort && stance('siege', 'castle', 'Siege', `Keep breaking the walls of ${fort.name}, 35% faster`, true),
       stance('sneak', 'eye', 'Sneak', 'March unseen, with 1 less move unless every unit is stealthy'),
       stance('hide', 'shield', 'Hide', 'Stay out of sight. +2 Attack and +1 Morale when ambushing'),
-      drawer('construct', 'castle', 'Build', 'Build a watchtower, citadel or shrine on open land, or a Library in a castle', busy),
+      drawer('construct', 'castle', 'Build', 'Build a watchtower, citadel or shrine on open land, or a Library or workshop in a castle', busy),
       priest && button('toggle-preach', 'sparkle', 'Preach', 'Spread 2 Dominion here each turn', { on: army.stance === 'preach' }),
       priest && button('sanctify-host', 'crown', 'Sanctify', '25 gold. Heals commanders and blesses the host for 2 turns', { off: busy || gold < 25 }),
       mage && button('cast-ritual', 'sparkle', 'Ritual', 'Cast a ritual spell'),
@@ -337,7 +338,8 @@ export class CommandPanel {
     if (tile.ownerId !== state.playerNationId) return '';
     const castle = GameState.resolveStructureAnchor(state, tile) || tile;
     const kinds = !tile.poi && tile.structureAnchorId == null ? ['watchtower', 'citadel', 'temple_shrine']
-      : GameState.isFortSpire(castle.spire) && !castle.library ? ['library'] : [];
+      : !GameState.isFortSpire(castle.spire) ? [] : [...(castle.library ? [] : ['library']),
+        ...GameState.getConstructionOptions(state.nations[army.nationId]).map((o) => o.id).filter((id) => id.startsWith('lore_'))];
     if (!kinds.length) return '';
     const { remainingGold, remainingIron } = GameState.planMuster(state, state.playerNationId).totals;
     const price = (kind, need, have) => (need ? cost(kind, need, need > have ? ' is-short' : '') : '');

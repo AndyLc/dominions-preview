@@ -2,8 +2,10 @@
 import * as GameState from '../engine/gameState.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { MAGIC_PATHS, POI_TYPES, TERRAIN_TYPES } from '../data/constants.js';
+import { DISCOVERIES, hasLore, LORE } from '../data/discoveries.js';
 import { getUnitDef } from '../data/units.js';
 import { MOOD_LABEL } from '../data/independents.js';
+import { peopleTroops, siteTroops, unlockedBy } from '../engine/discovery.js';
 import { canEnterTile } from '../engine/grid.js';
 import { countLabel, tileReport, tileSight, REMEMBERED, UNSEEN } from '../engine/vision.js';
 import { getHomePortrait, getPoiPortrait } from '../render/poiPortraits.js';
@@ -130,7 +132,8 @@ export class TilePanel {
     const yields = [];
     if (!unseen) {
       const income = own ? GameState.getTileIncomes(state, tile.ownerId)[tile.id] : null;
-      const gold = Math.round(income?.gold ?? tile.goldIncome ?? terrain.goldBase ?? 0);
+      const pay = income?.gold ?? tile.goldIncome ?? terrain.goldBase ?? 0;
+      const gold = pay < 5 ? Math.round(pay * 10) / 10 : Math.round(pay);
       const iron = Math.round(income?.iron ?? tile.ironIncome ?? 0);
       if (gold) yields.push(`<span title="Gold each turn">${cost('gold', `+${gold}`)}</span>`);
       if (iron) yields.push(`<span title="Iron each turn">${cost('iron', `+${iron}`)}</span>`);
@@ -164,7 +167,7 @@ export class TilePanel {
     const order = state.orders[at];
     const text = order.kind === 'claim'
       ? 'Claiming the throne'
-      : `Building ${GameState.CONSTRUCTION_OPTIONS.find((c) => c.id === (order.structureKind || 'citadel'))?.name}`;
+      : `Building ${GameState.getConstructionOptions(state.nations[order.nationId]).find((c) => c.id === (order.structureKind || 'citadel'))?.name}`;
     return `
       <div class="march-cue active search-cue">
         <span role="status">${escapeHtml(text)} · End Turn</span>
@@ -279,12 +282,50 @@ export class TilePanel {
       : '';
     return `
       ${claim}
+      ${this._discoveryHtml(state, tile, own)}
       <footer class="land-note">
         ${crossing ? `<div class="crossing-note">${icon('warning', 13)}<span>${crossing}</span></div>` : ''}
         ${sites.map((s) => `<div class="site-line" style="--path:${MAGIC_PATHS[s.path]?.color}">${pathIcon(s.path, 13)}<strong>${escapeHtml(s.name)}</strong><span class="num">+${s.gemIncome || 1} each turn</span></div>`).join('')}
         ${tileDetails(tile)}
       </footer>
     `;
+  }
+
+  /** What this place teaches, what it gives while held, and who could be recruited here. */
+  _discoveryHtml(state, tile, own) {
+    const site = GameState.resolveStructureAnchor(state, tile) || tile;
+    const found = DISCOVERIES[site.poi];
+    const player = state.nations[state.playerNationId];
+    const chips = (ids) => {
+      const units = [...new Set(ids)].map(getUnitDef).filter(Boolean);
+      return units.length ? `<div class="recruit-bar">${units.map((u) =>
+        `<button class="recruit-chip" data-inspect="${escapeHtml(u.id)}" type="button" aria-label="${escapeHtml(u.name)}"><img src="${unitArt(u)}" alt="" /><span>${escapeHtml(u.name)}</span>${unitMark(u)}</button>`).join('')}</div>` : '';
+    };
+    const lore = LORE[found?.lore];
+    const parts = [];
+    if (lore) {
+      const known = hasLore(player, found.lore);
+      parts.push(`<p><strong>${known ? 'You know' : 'Teaches'} ${lore.name}.</strong> ${lore.effect}</p>`);
+      const unlocks = known ? [] : unlockedBy(this.faction, found.lore);
+      if (unlocks.length) parts.push(`<p>Your castles could then train:</p>${chips(unlocks)}`);
+    }
+    if (found?.spellbook) {
+      parts.push(site.bookRead ? '<p>Its books of magic have been taken.</p>'
+        : '<p><strong>Holds books of magic.</strong> Whoever takes it learns an element they do not know.</p>');
+    }
+    if (found?.held) parts.push(`<p>${found.held}</p>`);
+    const exit = site.link == null ? null : state.map.provinces[site.link];
+    if (exit) {
+      parts.push(tileSight(state, exit.id) === UNSEEN ? '<p>Nobody knows where it comes out.</p>'
+        : `<p>It comes out at <button class="text-link" data-action="inspect-target" data-prov-id="${exit.id}" type="button">${escapeHtml(exit.name)}</button>.</p>`);
+    }
+    if (site.fortHp > 0) parts.push(`<p>${site.ownerId ? 'Rival hosts must stop' : 'Whoever holds it makes rival hosts stop'} for the turn when they come next to its walls.</p>`);
+    if (!own && (site.poi || site.spire)) {
+      const people = site.people?.id || site.folk;
+      const raise = chips([...(siteTroops(site, player.factionId) || []), ...(people ? peopleTroops(people) : [])]);
+      if (raise) parts.push(`<p>If you hold it, you can recruit:</p>${raise}`);
+    }
+    return parts.length ? `<section class="tile-section discovery">${parts.join('')}</section>` : '';
   }
 
   _crossingNote(tile) {

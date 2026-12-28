@@ -190,6 +190,15 @@ class ThronesOfAshApp {
       onConstructStructure: (armyId, kind, provId) =>
         this._apply(GameState.constructStructure(this.state, armyId, kind, provId), { clank: true }),
       onUnequipArtifact: unequip,
+      onAcceptOffer: (id) => {
+        const r = GameState.acceptOffer(this.state, this.state.playerNationId, id);
+        this._apply(r, { say: r.ok ? `${r.army.name} joins you` : '', clank: true });
+        if (r.ok) this.selectArmy(r.army.id);
+      },
+      onDismissOffer: (id) => {
+        GameState.dismissOffer(this.state, this.state.playerNationId, id);
+        this._refreshUI();
+      },
       onOrderUnits: (provId, unitId, count) => this._apply(GameState.orderUnits(this.state, provId, unitId, count), { clank: true }),
       onTakeBackUnits: (provId, unitId, count, from, at) => this._apply(GameState.takeBackUnits(this.state, provId, unitId, count, from, at)),
       onSetRecruitLoop: (provId, on) => this._apply(GameState.setRecruitLoop(this.state, provId, on)),

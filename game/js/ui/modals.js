@@ -17,6 +17,7 @@ import {
   isOffhandLockedByTwoHand,
 } from '../data/spells.js';
 import { getUnitDef } from '../data/units.js';
+import { getHallOfFame, HEROICS } from '../engine/veterans.js';
 import { PEOPLES } from '../data/peoples.js';
 import { INDEPENDENTS, MOOD_LABEL } from '../data/independents.js';
 import { escapeHtml, unitArt } from './format.js';
@@ -24,6 +25,7 @@ import { icon, pathIcon } from './icons.js';
 import { getArmyMagePaths, getCommanderPaths } from './commandPanel.js';
 import { renderManage } from './managePanel.js';
 import { renderResearch } from './researchPanel.js';
+import { starsHtml } from './unitCard.js';
 import { sound } from '../audio.js';
 
 const pendingConfirmations = new WeakMap();
@@ -316,7 +318,7 @@ export class ModalManager {
     const rituals = GameState.getAvailableRitualsForNation(state, player.id);
     const freeGems = (p) => GameState.getAvailableGems(state, player.id, p);
     const caster = mageArmies.find((a) => a.id === this.selectedCasterArmyId)
-      || mageArmies.find(a => rituals.some(sp => freeGems(sp.path) >= sp.gemCost &&
+      || mageArmies.find(a => rituals.some(sp => freeGems(sp.path) >= GameState.getRitualCost(player, sp) &&
         ritualCasters(a, sp).some(cmd => !cmd.actedThisTurn))) || mageArmies[0];
     this.selectedCasterArmyId = caster.id;
 
@@ -354,7 +356,7 @@ export class ModalManager {
       .map((sp) => {
         const eligible = ritualCasters(caster, sp);
         const stock = freeGems(sp.path);
-        const cost = sp.gemCost || 1;
+        const cost = GameState.getRitualCost(player, sp);
         const meta = MAGIC_PATHS[sp.path] || { color: '#b89558', name: sp.path };
         const ours = targetProv.ownerId === player.id;
         let reason = '';
@@ -615,7 +617,7 @@ export class ModalManager {
     const state = this.state;
     const player = state?.nations?.[state.playerNationId];
     if (!player) return;
-    if (!['standings', 'chronicle'].includes(this.activeTab)) {
+    if (!['standings', 'chronicle', 'hall'].includes(this.activeTab)) {
       this.activeTab = 'standings';
     }
 
@@ -624,13 +626,36 @@ export class ModalManager {
       : `Turn ${state.turn} · Hold ${state.requiredThronePts} throne points for two turns to win.`, [
       { id: 'standings', label: 'Standings & Thrones' },
       { id: 'chronicle', label: 'Battle Chronicle' },
+      { id: 'hall', label: 'Hall of Fame' },
     ]);
 
     if (this.activeTab === 'standings') {
       this._renderStandingsTab(player);
+    } else if (this.activeTab === 'hall') {
+      this._renderHallTab(player);
     } else {
       this._renderChronicleTab(player);
     }
+  }
+
+  _renderHallTab(player) {
+    const rows = getHallOfFame(this.state).map((h) => `
+      <tr class="${h.nationId === player.id ? 'is-player' : ''}">
+        <td><strong>${escapeHtml(h.name)}</strong></td>
+        <td>${escapeHtml(getUnitDef(h.unitId)?.name || '')}</td>
+        <td>${escapeHtml(this.state.nations[h.nationId]?.name || 'Independents')}</td>
+        <td class="num">${Math.floor(h.xp)} ${starsHtml(h.xp)}</td>
+        <td>${HEROICS[h.heroic].name}<br><small class="dim">${HEROICS[h.heroic].desc}</small></td>
+        <td>${h.nationId === player.id ? `<button class="btn btn-xs btn-iron" data-action="locate-army" data-army-id="${h.armyId}" type="button">Locate</button>` : ''}</td>
+      </tr>`).join('');
+    this.elBody.innerHTML = `
+      <div class="section-block">
+        <p class="muted-note">The ten most seasoned commanders alive, once they reach 50 experience. Each gains one heroic ability for life.</p>
+        ${rows ? `<table class="iron-table">
+          <thead><tr><th>Name</th><th>Kind</th><th>Realm</th><th>Experience</th><th>Ability</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>` : '<p class="muted-note">Nobody has earned a place yet.</p>'}
+      </div>`;
   }
 
   _renderStandingsTab(player) {
@@ -946,7 +971,7 @@ export class ModalManager {
         <div class="ledger-card">
           <div class="ledger-card-title">3. Commander Orders</div>
           <div class="ledger-card-desc">
-            Commanders can <strong>Sneak</strong> (−1 MP stealth march), <strong>Hide</strong> (conceal from enemy pursuit + ambush bonus), <strong>Maintain Siege</strong> (+35% wall damage), <strong>Storm Castle</strong> (direct breach assault), and <strong>Build</strong> Watchtowers, Citadels, Temple Shrines, or a Library inside a castle. Priests also <strong>Preach</strong> &amp; <strong>Sanctify</strong>; Mages <strong>Search</strong> &amp; cast <strong>Rituals</strong>.
+            Commanders can <strong>Sneak</strong> (−1 MP stealth march), <strong>Hide</strong> (conceal from enemy pursuit + ambush bonus), <strong>Maintain Siege</strong> (+35% wall damage), <strong>Storm Castle</strong> (direct breach assault), and <strong>Build</strong> Watchtowers, Citadels, Temple Shrines, or a Library or workshop inside a castle. Priests also <strong>Preach</strong> &amp; <strong>Sanctify</strong>; Mages <strong>Search</strong> &amp; cast <strong>Rituals</strong>.
           </div>
         </div>
         <div class="ledger-card">
@@ -973,6 +998,19 @@ export class ModalManager {
           <div class="ledger-card-title">7. Independents</div>
           <div class="ledger-card-desc">
             Every den, camp, crypt and cove on the map has a population. It grows, sends out bands, and settles new ground when it is crowded. March onto the home to end it for good; each one pays gold and gems. Raiders pillage open land and capture villages and mines left unguarded, so garrison your borders. Each people keeps to its own country and every group goes by a name of its own, so the Amazons of a deep wood and the hill clans above it field quite different troops. Not everyone wants a fight: hoburgs, stags and the fae leave you alone until you strike first or crowd their woods. They all fight each other too, and what you clear out may have been keeping something worse away.
+          </div>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-title">8. Land &amp; Discoveries</div>
+          <div class="ledger-card-desc">
+            Open land pays almost nothing. Hamlets, mines and old ruins are what matter: take one and the unguarded land around it is yours too. What you can recruit there depends on <strong>who lived there</strong>. Some places teach a craft for good, such as Master Smithing or Beast Taming, and unlock soldiers your castles could not train before. Ruins and old libraries hold books of new magic. Enemies must stop beside your <strong>watchtowers and castles</strong>, so one in a pass holds the border.
+          </div>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-title">9. Veterans &amp; Wanderers</div>
+          <div class="ledger-card-desc">
+            Everyone gains experience each turn and more in battle. Stars add attack, defence, precision and morale, later strength and hit points. New recruits lower a unit's average. The best commanders enter the <strong>Hall of Fame</strong> and gain a heroic ability.
+            <br />Mages, captains and teachers come to your court every few turns. Some join freely, others ask for gold. They stay for good and may bring magic or a craft you lack.
           </div>
         </div>
         <details class="ledger-card bestiary">

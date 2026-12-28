@@ -550,7 +550,7 @@ export const FACTIONS = [
     },
     passive: {
       name: 'Plunder & Carnage',
-      desc: 'Seizing a landmark yields +120 bonus Gold plunder; Orc troops cost 20% less Gold and Trolls regenerate relentlessly.',
+      desc: 'Seizing a landmark yields +40 bonus Gold plunder; Orc troops cost 20% less Gold and Trolls regenerate relentlessly.',
     },
     startingGems: { N: 4, E: 3, F: 2 },
     startingPaths: ['N', 'E', 'F'],

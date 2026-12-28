@@ -29,6 +29,7 @@ import {
 import { generateMap, getProvinceIndieInfo } from './mapgen.js';
 import {
   gridPath,
+  fortGround,
   hostileStops,
   turnPath,
   packGrid,
@@ -40,7 +41,7 @@ import {
   getStructureTiles,
 } from './grid.js';
 import { dropEmpty, packColumn, packTable, unpackColumn, unpackTable } from './pack.js';
-import { canSeeArmy, plannerStops, tileSight, updateVision, UNSEEN } from './vision.js';
+import { canSeeArmy, plannerMap, plannerStops, tileSight, updateVision, UNSEEN } from './vision.js';
 import { TERRAIN_BASE_HEAT, TILES_W, simulateBattle } from './combat.js';
 import { GROUP_SHAPES, copyUnitPlan, getBattleGroups, groupUnitId, splitKeys } from './battleGroups.js';
 import { runAiTurn } from './ai.js';
@@ -69,6 +70,10 @@ import {
   setupWilds,
 } from './wilds.js';
 import { describePeople, getIndependent, whoIs } from '../data/independents.js';
+import { BORN_WITH, getLoreTroops, getUnitLore, getWorkshopLore, hasLore, isUnitLocked, LORE } from '../data/discoveries.js';
+import { claimHinterland, growSettlements, learnFromSite, learnLore, onLeyline, peopleTroops, raisedDead, siteTroops, unlockedBy } from './discovery.js';
+import { offerTitle, receiveWanderers } from './offers.js';
+import { ageArmies, battleXp, gainXp, HEROICS, pourSquad, veteran } from './veterans.js';
 import {
   awardFallenGems,
   claimFallenGems,
@@ -257,6 +262,7 @@ const POI_EXTRA_RECRUITS = {
   town: ['ind_spearman', 'ind_archer', 'ind_heavy_inf', 'ind_captain'],
   border_keep: ['ind_heavy_inf', 'ind_spearman', 'ind_archer', 'ind_captain'],
   village: ['ind_militia', 'ind_spearman', 'ind_archer'],
+  hamlet: ['ind_militia'],
   gold_mine: ['khaz_ironclad', 'ind_heavy_inf', 'ind_militia'],
   iron_mine: ['khaz_ironclad', 'ind_heavy_inf', 'ind_spearman'],
   deep_quarry: ['khaz_ironclad', 'ind_barbarian', 'ind_heavy_inf'],
@@ -290,46 +296,59 @@ export function getTileRecruitInfo(state, provinceId, nationId = null, { nextTur
   const prodBonus = 1 + (nation.scales?.prod || 0) * 0.15;
   const roster = faction.roster || [];
   const commanders = faction.commanders || [];
-  const coreTroops = roster.filter((id) => {
+  const locked = roster.filter((id) => isUnitLocked(nation, id)).map((unitId) => ({ unitId, lore: getUnitLore(unitId) }));
+  const open = roster.filter((id) => !isUnitLocked(nation, id));
+  const coreTroops = open.filter((id) => {
     const u = getUnitDef(id);
     return u && !u.isSacred && u.role !== 'siege' && u.role !== 'monster';
   });
-  const sacredTroops = roster.filter((id) => getUnitDef(id)?.isSacred);
+  const sacredTroops = open.filter((id) => getUnitDef(id)?.isSacred);
   const priestCmds = commanders.filter((id) => isPriestUnitDef(getUnitDef(id)));
-  const basicTroop = coreTroops[0] || roster[0];
+  const basicTroop = coreTroops[0] || open[0];
   const extra = armyPresent ? 1 : 0;
   const muster = (tier, maxBatches, ...ids) => ({
     canRecruit: true,
     tier,
     maxBatches,
-    units: [...new Set(ids.flat().filter((id) => id && getUnitDef(id)))],
+    units: [...new Set(ids.flat().filter((id) => id && getUnitDef(id) && !isUnitLocked(nation, id)))],
   });
+
+  // The people who live here serve in place of nameless levies. Hired leaders stay.
+  const folk = anchor.folk ? peopleTroops(anchor.folk) : [];
 
   if (isFortSpire(anchor.spire)) {
     const capBonus = anchor.spire === 'great_spire' ? 1 : 0;
-    return muster('citadel', Math.max(2, Math.min(7, Math.round(4 * prodBonus) + capBonus + extra)), roster, commanders);
+    return {
+      ...muster('citadel', Math.max(2, Math.min(7, Math.round(4 * prodBonus) + capBonus + extra)),
+        open, getLoreTroops(nation, roster), folk, commanders),
+      locked,
+    };
   }
 
   const poi = anchor.poi || anchor.spire;
+  const local = (ids) => (folk.length ? [...folk, ...ids.filter((id) => !id.startsWith('ind_') || getUnitDef(id)?.isCommander)] : ids);
   const small = Math.round(2 * prodBonus) + extra;
   const sacred = sacredTroops.length ? sacredTroops : coreTroops.slice(0, 2);
   if (poi === 'city') {
     return muster('city', Math.max(2, Math.round(3 * prodBonus) + extra),
-      coreTroops.length ? coreTroops : roster.slice(0, 3), commanders.slice(0, 2), POI_EXTRA_RECRUITS.city);
+      coreTroops.length ? coreTroops : open.slice(0, 3), commanders.slice(0, 2), local(POI_EXTRA_RECRUITS.city));
   }
   if (poi === 'town' || poi === 'border_keep') {
-    return muster('town', Math.max(2, small), coreTroops.slice(0, 3), POI_EXTRA_RECRUITS[poi]);
+    return muster('town', Math.max(2, small), coreTroops.slice(0, 3), local(POI_EXTRA_RECRUITS[poi]));
   }
   if (poi === 'temple_shrine') {
-    return muster('shrine', Math.max(2, small), sacred, priestCmds.length ? priestCmds : commanders.slice(0, 1), POI_EXTRA_RECRUITS.temple_shrine);
+    return muster('shrine', Math.max(2, small), sacred, priestCmds.length ? priestCmds : commanders.slice(0, 1), local(POI_EXTRA_RECRUITS.temple_shrine));
   }
+  const special = siteTroops(anchor, faction.id);
+  if (special) return muster('site', Math.max(1, small), special, folk);
   if (poi && POI_EXTRA_RECRUITS[poi]) {
     const isMine = poi.includes('mine') || poi === 'deep_quarry';
-    return muster(isMine ? 'mine' : 'site', Math.max(1, small), basicTroop, isMine ? coreTroops.slice(0, 2) : [], POI_EXTRA_RECRUITS[poi]);
+    return muster(isMine ? 'mine' : 'site', Math.max(1, small), basicTroop, isMine ? coreTroops.slice(0, 2) : [], local(POI_EXTRA_RECRUITS[poi]));
   }
   if (isThroneSpire(anchor.spire)) {
-    return muster('throne', Math.max(2, small), sacred, commanders.slice(0, 2), ['ind_heavy_inf', 'ind_shaman']);
+    return muster('throne', Math.max(2, small), sacred, commanders.slice(0, 2), local(['ind_heavy_inf', 'ind_shaman']));
   }
+  if (folk.length) return muster('site', Math.max(1, small), folk, armyPresent ? basicTroop : []);
 
   // Open owned tile: armies stationed in the region can raise regional terrain levies + basic core troops!
   if (armyPresent) {
@@ -675,7 +694,11 @@ export function recruitNow(state, provinceId, unitId, count = 1) {
     else log.order.push({ unitId, count: n, seq: nextOrderSeq(prov) });
   }
   prov.instantMuster = log;
+  const before = new Map(state.armies.filter((a) => a.alive && a.provinceId === prov.id)
+    .map((a) => [a.id, { ...a.squads.find((s) => s.unitId === unitId) }]));
   const army = placeRecruits(state, prov, nation.id, unitId, n);
+  const { count: had, xp } = before.get(army.id) || {};
+  if (xp && !log.veterans?.[unitId]) (log.veterans ??= {})[unitId] = { armyId: army.id, count: had, xp };
   return { ok: true, count: n, armyId: army.id, armyName: army.name };
 }
 
@@ -695,8 +718,13 @@ export function undoRecruitNow(state, provinceId, unitId, count = 1, at = null) 
   for (const army of hosts) {
     const squad = army.squads.find((s) => s.unitId === unitId);
     if (!squad || !left) continue;
-    const take = Math.min(squad.count, left);
-    squad.count -= take;
+    const take = Math.min(squad.count, left), rest = squad.count - take;
+    // The recruits thinned out what the veterans knew, so sending them back restores it.
+    const was = log.veterans?.[unitId];
+    if (was?.armyId === army.id && rest) {
+      squad.xp = rest === was.count ? was.xp : Math.min(was.xp, Math.round((squad.xp || 0) * squad.count / rest * 10) / 10);
+    }
+    squad.count = rest;
     left -= take;
     army.squads = army.squads.filter((s) => s.count > 0);
     dissolveIfEmpty(state, army, nation);
@@ -889,16 +917,26 @@ function computeProvinceClimateHeat(state, prov, season) {
   return Math.max(-4, Math.min(4, tHeat + sHeat + domHeat + gHeat));
 }
 
+/** A necromancer among the victors raises some of the enemy dead. */
+function raiseTheFallen(state, replay, winners) {
+  const host = (winners || []).find((a) => a?.alive && a.nationId && hasLore(state.nations[a.nationId], 'necromancy') &&
+    [a, ...(a.subCommanders || [])].some((c) => getPathsForCommander(c.commanderUnitId || c.unitId, c.items).D));
+  const count = host && raisedDead(replay?.[replay.winner === 'attacker' ? 'defender' : 'attacker']?.losses);
+  if (!count) return;
+  addTroops(state, host, 'shroud_skeleton', count);
+  addEvent(state, 'magic', `${host.name} raises ${count} of the dead after the battle.`,
+    { nationId: host.nationId, provinceId: host.provinceId, armyId: host.id });
+}
+
 function applyReanimatedUnits(state, replay, winningArmies) {
+  raiseTheFallen(state, replay, winningArmies);
   if (!replay?.reanimatedUnits || replay.reanimatedUnits.length === 0) return;
   const aliveWinners = (winningArmies || []).filter((a) => a && a.alive);
   if (aliveWinners.length === 0) return;
   const host = aliveWinners[0];
   for (const ru of replay.reanimatedUnits) {
     if (!ru || (ru.count || 0) <= 0) continue;
-    const ex = host.squads.find((s) => s.unitId === ru.unitId);
-    if (ex) ex.count += ru.count;
-    else host.squads.push({ unitId: ru.unitId, count: ru.count });
+    pourSquad(host.squads, ru);
   }
   syncArmyDerivedFields(state, host);
 }
@@ -980,7 +1018,7 @@ function getNationMaxPaths(state, nationId) {
 }
 
 function getNationGlobalBless(state, nationId) {
-  const combined = {};
+  const combined = hasLore(state.nations[nationId], 'metalworking') ? { prot: 1 } : {};
   for (const p of state.map.provinces) {
     if (isSecondaryStructureTile(p)) continue;
     if (p.ownerId === nationId && p.throneClaimedBy === nationId && isThroneSpire(p.spire)) {
@@ -1091,10 +1129,11 @@ function syncArmyDerivedFields(state, army) {
   if (army.interceptArmyId) {
     const quarry = state.armies?.find((e) => e.id === army.interceptArmyId && e.alive && !e.hidden && e.stance !== 'hide');
     if (quarry && quarry.nationId !== army.nationId) {
-      const p = gridPath(state.map, army.provinceId, quarry.provinceId, {
+      const map = plannerMap(state, army.nationId);
+      const p = gridPath(map, army.provinceId, quarry.provinceId, {
         stops: plannerStops(state, army.nationId),
         caps: army.capabilities,
-      }) || gridPath(state.map, army.provinceId, quarry.provinceId, { caps: army.capabilities });
+      }) || gridPath(map, army.provinceId, quarry.provinceId, { caps: army.capabilities });
       army.movePath = p || [];
       army.targetProvinceId = quarry.provinceId;
     } else {
@@ -1161,7 +1200,7 @@ export function getProvinceDefensePower(state, provinceId, attackerNationId = nu
 // ---------------------------------------------------------------------------
 // Movement uses the slowest member of the host, including attached commanders.
 export function findProvincePath(state, startId, goalId, nationId = null, friendlyOnly = false, caps = null) {
-  return gridPath(state.map, startId, goalId, {
+  return gridPath(plannerMap(state, nationId), startId, goalId, {
     friendly: friendlyOnly ? nationId : null,
     stops: nationId && !friendlyOnly ? plannerStops(state, nationId) : null,
     caps,
@@ -1303,6 +1342,7 @@ const SETTLEMENT_POIS = new Set([
   'great_spire', 'citadel', 'city', 'town', 'village', 'hamlet', 'border_keep', 'watchtower',
 ]);
 const MINE_POIS = new Set(['iron_mine', 'gold_mine', 'deep_quarry']);
+const FARM_POIS = new Set(['hamlet', 'village', 'town', 'city']);
 
 export function isGarrisonArmy(army) {
   if (!army) return false;
@@ -1376,10 +1416,8 @@ function ensureGarrison(state, prov, nationId) {
   });
 }
 
-function addTroops(state, army, unitId, count) {
-  const squad = army.squads.find((s) => s.unitId === unitId);
-  if (squad) squad.count += count;
-  else army.squads.push({ unitId, count });
+function addTroops(state, army, unitId, count, xp = 0) {
+  pourSquad(army.squads, { unitId, count, xp });
   syncArmyDerivedFields(state, army);
 }
 
@@ -1402,7 +1440,7 @@ function settleLeaderless(state) {
       army.name = `${tile.name} Garrison`;
       continue;
     }
-    for (const sq of army.squads) addTroops(state, garrison, sq.unitId, sq.count);
+    for (const sq of army.squads) addTroops(state, garrison, sq.unitId, sq.count, sq.xp);
     pourGems(army.gems, (garrison.gems ??= {}));
     army.squads = [];
     army.alive = false;
@@ -1453,6 +1491,10 @@ function computeNationEconomy(state, nationId) {
   if (nation.factionId === 'khaz') ironModTags.push('Khaz +30%');
   if (nation.factionId === 'brass') ironModTags.push('Brass +20%');
   if (activeGlobals.has('forge_of_the_ancients')) ironModTags.push('Forge +35%');
+  if (hasLore(nation, 'irrigation')) goldModTags.push('Irrigation +25% in settlements');
+  if (hasLore(nation, 'trade')) goldModTags.push('Long Trade +6 per settlement');
+  if (hasLore(nation, 'woodlore')) goldModTags.push('Woodlore +2 per forest');
+  if (hasLore(nation, 'deep_roads')) ironModTags.push('Deep Mining +50% in mines');
 
   let gold = 0;
   let iron = 0;
@@ -1504,6 +1546,15 @@ function computeNationEconomy(state, nationId) {
     if (activeGlobals.has('mother_oak')) provGold *= 1.15;
     if (gripOfWinterEnemy) provGold *= 0.9;
     if (activeGlobals.has('forge_of_the_ancients')) provIron *= 1.35;
+    if (FARM_POIS.has(p.poi)) {
+      if (hasLore(nation, 'irrigation')) provGold *= 1.25;
+      if (hasLore(nation, 'trade')) provGold += 6;
+    }
+    if (MINE_POIS.has(p.poi) && hasLore(nation, 'deep_roads')) {
+      provGold *= 1.5;
+      provIron *= 1.5;
+    }
+    if (p.terrain === 'forest' && hasLore(nation, 'woodlore')) provGold += 2;
 
     if (p.poi && SETTLEMENT_POIS.has(p.poi)) {
       goldBaseSettlements += baseG;
@@ -1537,6 +1588,11 @@ function computeNationEconomy(state, nationId) {
     const tileYield = (perTile[p.id] = { gold: provGold, iron: provIron });
 
     if (!isSecondaryStructureTile(p)) {
+      // Shrines pay through their magic site. Other places have none and pay directly.
+      const { gemYield, path: sitePath } = (!p.spire && POI_TYPES[p.poi]) || {};
+      if (gemYield && !sitePath && !p.sites?.some((s) => s.landmark)) {
+        for (const [path, amount] of Object.entries(gemYield)) addGems(path, amount, p.name, p.id);
+      }
       if (p.spire) {
         const spDef = SPIRE_TYPES[p.spire];
         if (isFortSpire(p.spire)) {
@@ -1812,6 +1868,7 @@ function createArmy(
     actedThisTurn = false,
     isGarrison = false,
     isDetachment = false,
+    experience = null,
   }
 ) {
   const nation = state.nations[nationId];
@@ -1856,22 +1913,75 @@ function createArmy(
           actedThisTurn: Boolean(s.actedThisTurn),
         }))
       : [],
-    squads: squads.map((s) => ({ unitId: s.unitId, count: s.count })).filter((s) => s.count > 0),
+    squads: [],
+    ...veteran(experience),
     actedThisTurn: Boolean(actedThisTurn),
     autoExpandBlockedNotified: false,
     alive: true,
     totalCount: 0,
     power: 0,
   };
+  for (const s of squads) if (s.count > 0) pourSquad(army.squads, s);
 
   syncArmyDerivedFields(state, army);
   state.armies.push(army);
   return army;
 }
 
+/** Wanderers gather at the capital, or at another castle if it is lost. */
+function getWandererHall(state, nationId) {
+  const nation = state.nations[nationId];
+  const capital = state.map.provinces[nation.capitalProvinceId];
+  if (capital?.ownerId === nationId) return capital;
+  return state.map.provinces.find((p) => p.ownerId === nationId && isFortSpire(p.spire) && !isSecondaryStructureTile(p)) || null;
+}
+
+function welcomeWanderer(state, nation, offer) {
+  const hall = getWandererHall(state, nation.id);
+  if (!hall) return false;
+  const army = createArmy(state, {
+    nationId: nation.id, provinceId: hall.id, commanderUnitId: offer.unitId, squads: offer.squads, name: offer.name,
+    experience: { xp: offer.xp, heroic: offer.heroic },
+  });
+  grantStartingGems(army);
+  addEvent(state, 'recruit', `${offer.name}, ${offerTitle(offer)}, joins ${nation.name} at ${hall.name}${offer.gold ? '' : ' and asks for no pay'}.`,
+    { nationId: nation.id, provinceId: hall.id });
+  if (offer.lore) learnLore(state, nation, offer.lore, offer.name, hall.id, addEvent);
+  learnFromTeachers(state, nation.id);
+  return army;
+}
+
+/** Pays a wanderer. They join at once and stay for good. */
+export function acceptOffer(state, nationId, offerId) {
+  const nation = state.nations[nationId];
+  const offer = nation?.offers?.find((o) => o.id === offerId);
+  if (!offer) return { ok: false, reason: 'They have moved on.' };
+  const spare = Math.max(0, Math.floor(nation.gold - reservedByOrders(state, nationId, 'gold')));
+  if (spare < offer.gold) return { ok: false, reason: `They ask for ${offer.gold} gold. You have ${spare} to spare.` };
+  const army = welcomeWanderer(state, nation, offer);
+  if (!army) return { ok: false, reason: 'You hold no castle to receive them.' };
+  nation.gold -= offer.gold;
+  nation.offers = nation.offers.filter((o) => o !== offer);
+  return { ok: true, army };
+}
+
+export function dismissOffer(state, nationId, offerId) {
+  const nation = state.nations[nationId];
+  if (nation?.offers) nation.offers = nation.offers.filter((o) => o.id !== offerId);
+}
+
 // ---------------------------------------------------------------------------
 // Campaign Creation
 // ---------------------------------------------------------------------------
+
+const START_POWER = 640;
+
+/** A realm begins with a dozen or so of its commonest soldiers, or fewer if they are large. */
+export function getStartingSquads(faction) {
+  const listed = faction.startingArmy?.squads || [];
+  const total = listed.reduce((n, s) => n + s.count * getUnitPower(s.unitId), 0) || 1;
+  return listed.map((s) => ({ unitId: s.unitId, count: Math.max(1, Math.round((s.count * START_POWER) / total)) }));
+}
 
 function newBattleStats() {
   return { battlesFought: 0, battlesWon: 0, battlesLost: 0, unitsSlain: 0 };
@@ -1986,8 +2096,9 @@ export function createCampaign(config = {}) {
       color: f.color,
       secondaryColor: f.secondaryColor,
       capitalProvinceId: capProv.id,
-      gold: 520,
-      iron: 180,
+      gold: 200,
+      iron: 80,
+      lore: [...(BORN_WITH[f.id] || [])],
       gems: startGems,
       scales,
       blessIds,
@@ -2080,11 +2191,9 @@ export function createCampaign(config = {}) {
     const cmdDefs = (f.commanders || []).map((id) => getUnitDef(id)).filter(Boolean);
 
     const startCmdId = f.startingArmy?.commanderId || cmdDefs[0]?.id || 'ind_captain';
-    const startSquads = Array.isArray(f.startingArmy?.squads) && f.startingArmy.squads.length > 0
-      ? f.startingArmy.squads.map((s) => ({ unitId: s.unitId, count: Math.max(2, Math.round(s.count * 1.85)) }))
-      : troopDefs.slice(0, 2).map((u, idx) => ({ unitId: u.id, count: idx === 0 ? 22 : 12 }));
+    const startSquads = getStartingSquads(f);
 
-    // 1. Primary Expeditionary Army (epic starting war host ready to conquer neighbors on Turn 1!)
+    // 1. The one host the realm begins with
     createArmy(state, {
       nationId: f.id,
       provinceId: nation.capitalProvinceId,
@@ -2115,7 +2224,7 @@ export function createCampaign(config = {}) {
       (f.sacredUnitIds || []).map((id) => getUnitDef(id)).find((u) => u && !u.isCommander) ||
       troopDefs[0];
     if (nation.pretender.awake) {
-      const pretSquads = sacredUnit ? [{ unitId: sacredUnit.id, count: (sacredUnit.costGold || 25) >= 45 ? 5 : 8 }] : [];
+      const pretSquads = sacredUnit ? [{ unitId: sacredUnit.id, count: (sacredUnit.costGold || 25) >= 45 ? 1 : 2 }] : [];
       const pretArmy = createArmy(state, {
         nationId: f.id,
         provinceId: nation.capitalProvinceId,
@@ -2303,8 +2412,9 @@ export function setArmyIntercept(state, armyId, targetArmyId) {
   if (army.nationId === state.playerNationId && !canSeeArmy(state, target)) return { ok: false, reason: 'Your scouts cannot see this host' };
   const caps = army.capabilities || getArmyCapabilities(army);
   const stops = plannerStops(state, army.nationId);
-  const path = gridPath(state.map, army.provinceId, target.provinceId, { stops, caps }) ||
-    gridPath(state.map, army.provinceId, target.provinceId, { caps });
+  const map = plannerMap(state, army.nationId);
+  const path = gridPath(map, army.provinceId, target.provinceId, { stops, caps }) ||
+    gridPath(map, army.provinceId, target.provinceId, { caps });
   if (!path || path.length === 0) {
     return { ok: false, reason: 'No passable pursuit route to this enemy host.' };
   }
@@ -2346,8 +2456,9 @@ export function setArmyMove(state, armyId, targetProvinceId) {
   const stops = plannerStops(state, army.nationId);
   // A reachable highlighted destination takes priority over a cheaper route
   // that ends this turn in an intervening battle.
-  const path = gridPath(state.map, army.provinceId, targetProvinceId, { stops, budget: army.movePoints, caps }) ??
-    gridPath(state.map, army.provinceId, targetProvinceId, { stops, caps });
+  const map = plannerMap(state, army.nationId);
+  const path = gridPath(map, army.provinceId, targetProvinceId, { stops, budget: army.movePoints, caps }) ??
+    gridPath(map, army.provinceId, targetProvinceId, { stops, caps });
   if (!path || path.length === 0) return { ok: false, reason: 'No passable route — blocked by rivers, peaks, or impassable terrain.' };
   cancelAutomatedMarch(state, army);
   dropStationaryOrders(state, army);
@@ -2568,18 +2679,13 @@ export function mergeArmiesInProvince(state, provinceId, nationId, options = {})
   }
   if (!Array.isArray(host.subCommanders)) host.subCommanders = [];
 
-  const squadMap = new Map();
-  for (const sq of host.squads || []) {
-    squadMap.set(sq.unitId, (squadMap.get(sq.unitId) || 0) + sq.count);
-  }
-
   for (let i = 1; i < locals.length; i++) {
     const other = locals[i];
     if (other.isPretender) continue; // Never absorb a Pretender into another host
 
     for (const sq of other.squads || []) {
-      if (!squadMap.has(sq.unitId)) copyUnitPlan(other, host, sq.unitId);
-      squadMap.set(sq.unitId, (squadMap.get(sq.unitId) || 0) + sq.count);
+      if (!host.squads.some((s) => s.unitId === sq.unitId)) copyUnitPlan(other, host, sq.unitId);
+      pourSquad(host.squads, sq);
     }
 
     // Absorb any attached sub-commanders from the secondary host
@@ -2609,6 +2715,7 @@ export function mergeArmiesInProvince(state, provinceId, nationId, options = {})
         gemBudget: typeof other.gemBudget === 'number' ? other.gemBudget : 3,
         actedThisTurn: Boolean(other.actedThisTurn),
         ...(other.place && { place: { ...other.place } }),
+        ...veteran(other),
       });
     } else {
       pourGems(other.gems, (host.gems ??= {}));
@@ -2620,10 +2727,6 @@ export function mergeArmiesInProvince(state, provinceId, nationId, options = {})
     other.alive = false;
   }
 
-  host.squads = [];
-  for (const [unitId, count] of squadMap.entries()) {
-    if (count > 0) host.squads.push({ unitId, count });
-  }
   state.armies = state.armies.filter((a) => a.alive);
   syncArmyDerivedFields(state, host);
   return { ok: true, hostArmyId: host.id };
@@ -2640,7 +2743,7 @@ function detachSubCommander(state, source, transfers, subCommanderIndex) {
     const amt = Math.min(sq.count, count === 'all' ? Infinity : Math.max(0, Math.round(Number(count) || 0)));
     if (amt <= 0) continue;
     sq.count -= amt;
-    squads.push({ unitId, count: amt });
+    squads.push({ unitId, count: amt, ...veteran(sq) });
   }
   source.squads = source.squads.filter((s) => s.count > 0);
 
@@ -2659,6 +2762,7 @@ function detachSubCommander(state, source, transfers, subCommanderIndex) {
     gems: sub.gems,
     keepStocked: sub.keepStocked,
     actedThisTurn: Boolean(sub.actedThisTurn),
+    experience: sub,
   });
   if (typeof sub.hp === 'number' && sub.hp > 0) {
     newArmy.commanderHp = Math.min(getCommanderMaxHp(newArmy.commanderUnitId, newArmy.items), Math.round(sub.hp));
@@ -2710,9 +2814,7 @@ export function transferTroopsBetweenArmies(state, fromArmyId, toArmyId, unitId,
   if (unitId === 'ALL') {
     for (const sq of from.squads || []) {
       if (!sq || sq.count <= 0) continue;
-      const existing = to.squads.find((s) => s.unitId === sq.unitId);
-      if (existing) existing.count += sq.count;
-      else to.squads.push({ unitId: sq.unitId, count: sq.count });
+      pourSquad(to.squads, sq);
       movedTotal += sq.count;
     }
     from.squads = [];
@@ -2725,9 +2827,7 @@ export function transferTroopsBetweenArmies(state, fromArmyId, toArmyId, unitId,
     if (amt <= 0) return { ok: false, reason: 'No troops to transfer.' };
     sq.count -= amt;
     if (sq.count <= 0) from.squads.splice(sqIdx, 1);
-    const existing = to.squads.find((s) => s.unitId === unitId);
-    if (existing) existing.count += amt;
-    else to.squads.push({ unitId, count: amt });
+    pourSquad(to.squads, { unitId, count: amt, xp: sq.xp });
     movedTotal = amt;
   }
 
@@ -2949,7 +3049,7 @@ export function consecrateShrine(state, provinceId, armyId) {
   return { ok: true };
 }
 
-export const CONSTRUCTION_OPTIONS = [
+const CONSTRUCTION_OPTIONS = [
   {
     id: 'watchtower',
     name: 'Watchtower',
@@ -2981,9 +3081,24 @@ export const CONSTRUCTION_OPTIONS = [
   },
 ];
 
+const workshopOption = (id, faction) => ({
+  id: `lore_${id}`,
+  name: LORE[id].workshop,
+  gold: 260,
+  iron: 60,
+  castle: true,
+  desc: `Trains ${unlockedBy(faction, id).map((u) => getUnitDef(u).name).join(', ')}. ${LORE[id].effect} The right place on the map teaches this for free.`,
+});
+
+/** Everything a realm can build, with the workshops that teach the lore its own soldiers need. */
+export function getConstructionOptions(nation) {
+  const faction = FACTIONS_BY_ID[nation?.factionId];
+  return [...CONSTRUCTION_OPTIONS, ...getWorkshopLore(nation, faction?.roster || []).map((id) => workshopOption(id, faction))];
+}
+
 /** A building's name, description and what it costs this commander. */
 export function getConstructionQuote(state, army, kind) {
-  const option = CONSTRUCTION_OPTIONS.find((c) => c.id === kind);
+  const option = getConstructionOptions(state.nations[army.nationId]).find((c) => c.id === kind);
   if (!option) return null;
   if (kind === 'citadel') return { ...option, ...getCitadelCost(state, army.nationId) };
   if (kind === 'temple_shrine') return { ...option, gold: getCommanderProfile(army).hasPriestInHost ? 120 : 150 };
@@ -3007,10 +3122,10 @@ export function constructStructure(state, armyId, structureKind = 'citadel', pro
   const opt = getConstructionQuote(state, army, structureKind);
   if (!opt) return { ok: false, reason: 'Unknown structure type.' };
 
-  const castle = structureKind === 'library' ? resolveStructureAnchor(state, prov) : null;
+  const castle = opt.castle ? resolveStructureAnchor(state, prov) : null;
   if (castle) {
-    if (!isFortSpire(castle.spire)) return { ok: false, reason: 'A Library needs a castle around it.' };
-    if (castle.library) return { ok: false, reason: 'This castle already has a Library.' };
+    if (!isFortSpire(castle.spire)) return { ok: false, reason: `A ${opt.name} needs a castle around it.` };
+    if (structureKind === 'library' && castle.library) return { ok: false, reason: 'This castle already has a Library.' };
   } else if (structureKind === 'citadel') {
     if (isFortSpire(prov.spire) || isThroneSpire(prov.spire)) {
       return { ok: false, reason: 'A fortress or Throne already stands on this tile.' };
@@ -3031,13 +3146,17 @@ export function constructStructure(state, armyId, structureKind = 'citadel', pro
       tile: prov.id,
       gold,
       iron,
-      label: castle ? `Library, ${castle.name}` : `Construct ${structureKind === 'citadel' ? 'Citadel' : opt.name} · ${prov.name}`,
+      label: castle ? `${opt.name}, ${castle.name}` : `Construct ${structureKind === 'citadel' ? 'Citadel' : opt.name} · ${prov.name}`,
     });
   }
   nation.gold -= gold;
   nation.iron -= iron;
   const meta = { provinceId: prov.id, nationId: nation.id, armyId: army.id };
 
+  if (castle && structureKind !== 'library') {
+    learnLore(state, nation, structureKind.slice(5), `the ${opt.name} at ${castle.name}`, castle.id, addEvent);
+    return { ok: true };
+  }
   if (castle) {
     castle.library = true;
     addEvent(state, 'economy', `${army.name} opens a Library at ${castle.name}. Mages study faster there.`,
@@ -3209,6 +3328,12 @@ export function castStrategicRitual(...args) {
   return drain(castRitual(...args));
 }
 
+/** Gems a ritual takes from this realm's store. */
+export function getRitualCost(nation, spell) {
+  const cost = spell.gemCost || 1;
+  return spell.effect === 'ritual_summon' && hasLore(nation, 'demonology') ? Math.max(1, Math.round(cost * 0.75)) : cost;
+}
+
 function* castRitual(state, nationId, spellId, targetProvinceId, casterArmyId = null, siegedThisTurn) {
   const nation = state.nations[nationId];
   const spell = SPELLS_BY_ID[spellId];
@@ -3230,7 +3355,7 @@ function* castRitual(state, nationId, spellId, targetProvinceId, casterArmyId = 
   const casterArmy = casterCheck.caster;
   const casterSlot = casterCheck.slot;
 
-  const cost = spell.gemCost || 1;
+  const cost = getRitualCost(nation, spell);
   if ((nation.gems[spell.path] || 0) < cost) {
     return { ok: false, reason: `Need ${cost} ${spell.path} gems` };
   }
@@ -3605,6 +3730,7 @@ function buildBattleSideSpec(state, nationId, armies, unitsOverride = null, prov
     guardStance: armies.some((a) => a.stance === 'guard'),
     sanctifiedHost: armies.some((a) => (a.sanctifiedTurns || 0) > 0),
     drilledHost: armies.some((a) => (a.drilledTurns || 0) > 0 || a.hidden || a.stance === 'hide'),
+    ...(province && onLeyline(state, province, nationId) && { leyline: true }),
   };
 }
 
@@ -3686,6 +3812,7 @@ function cloneReplaySpec(spec) {
     guardStance: Boolean(spec.guardStance),
     sanctifiedHost: Boolean(spec.sanctifiedHost),
     drilledHost: Boolean(spec.drilledHost),
+    ...(spec.leyline && { leyline: true }),
     unitsOverride: Array.isArray(spec.unitsOverride)
       ? spec.unitsOverride.map((u) => ({ unitId: u.unitId, count: u.count }))
       : null,
@@ -3712,10 +3839,12 @@ function cloneReplaySpec(spec) {
         customScript: Array.isArray(s.customScript) ? s.customScript.slice(0, 5) : [],
         gemBudget: typeof s.gemBudget === 'number' ? s.gemBudget : 3,
         ...(s.place && { place: { ...s.place } }),
+        ...veteran(s),
       })),
       ...(a.place && { place: { ...a.place } }),
       squadPlaces: { ...(a.squadPlaces || {}) },
-      squads: (a.squads || []).map((sq) => ({ unitId: sq.unitId, count: sq.count })),
+      squads: (a.squads || []).map((sq) => ({ unitId: sq.unitId, count: sq.count, ...veteran(sq) })),
+      ...veteran(a),
       squadOrders: { ...(a.squadOrders || {}) },
       squadShapes: { ...(a.squadShapes || {}) },
       splits: { ...(a.splits || {}) },
@@ -3731,7 +3860,8 @@ function deepCloneSurvivorSummary(summary) {
       commanderAlive: Boolean(entry.commanderAlive),
       commanderHp: entry.commanderHp || 0,
       subCommanders: (entry.subCommanders || []).map((sc) => ({ ...sc })),
-      squads: (entry.squads || []).map((sq) => ({ unitId: sq.unitId, count: sq.count })),
+      squads: (entry.squads || []).map((sq) => ({ ...sq })),
+      ...(entry.commanderKills && { commanderKills: entry.commanderKills }),
     }));
   return {
     attacker: cloneSide(summary.attacker),
@@ -3795,13 +3925,14 @@ function findSafeRetreatProvince(state, nationId, battleProvId, preferredProvId,
   return ownsOrigin ? origin.id : null;
 }
 
-function scheduleVampireRespawnIfEligible(state, nation, unitId, name, items) {
+function scheduleVampireRespawnIfEligible(state, nation, unitId, { name, items, ...who }) {
   if (!nation || nation.factionId !== 'chalice' || !VAMPIRE_UNIT_IDS.has(unitId)) return;
   if (!Array.isArray(nation.pendingVampireRespawns)) nation.pendingVampireRespawns = [];
   nation.pendingVampireRespawns.push({
     unitId,
     name: name || getUnitDef(unitId)?.name || 'Vampire Lord',
     items: normalizeEquipmentItems(items),
+    ...veteran(who),
     respawnTurn: state.turn + 2,
   });
   addEvent(
@@ -3832,9 +3963,14 @@ function applyBattleSurvivors(
     const army = state.armies.find((a) => a.id === sum.armyId);
     if (!army) continue;
 
-    army.squads = (sum.squads || [])
-      .filter((s) => s.count > 0)
-      .map((s) => ({ unitId: s.unitId, count: s.count }));
+    // The living learn from the fight, and healers save some of the fallen after a victory.
+    const heals = battleWon && hasLore(nation, 'healing');
+    army.squads = army.squads.map((was) => {
+      const { count = 0, kills = 0 } = sum.squads?.find((s) => s.unitId === was.unitId) || {};
+      const squad = { unitId: was.unitId, count: count + (heals ? Math.floor(Math.max(0, was.count - count) * 0.25) : 0), ...veteran(was) };
+      gainXp(squad, was.unitId, battleXp(battleWon, kills, squad.count));
+      return squad;
+    }).filter((s) => s.count > 0);
     const hasTroops = army.squads.length > 0;
 
     // Reconcile surviving vs fallen attached sub-commanders
@@ -3851,13 +3987,11 @@ function applyBattleSurvivors(
       const surv = survivingSubByIdx.get(idx);
       if (surv) {
         const subMax = getCommanderMaxHp(prev.unitId, prev.items);
-        nextSubs.push({
-          ...prev,
-          maxHp: subMax,
-          hp: Math.max(1, Math.min(subMax, Math.round(surv.hp))),
-        });
+        const sub = { ...prev, maxHp: subMax, hp: Math.max(1, Math.min(subMax, Math.round(surv.hp))) };
+        gainXp(sub, sub.unitId, battleXp(battleWon, surv.kills));
+        nextSubs.push(sub);
       } else {
-        scheduleVampireRespawnIfEligible(state, nation, prev.unitId, prev.name, prev.items);
+        scheduleVampireRespawnIfEligible(state, nation, prev.unitId, prev);
       }
     }
     army.subCommanders = nextSubs;
@@ -3866,6 +4000,7 @@ function applyBattleSurvivors(
     if (sum.commanderAlive) {
       const cmdMax = getCommanderMaxHp(army.commanderUnitId, army.items);
       army.commanderHp = Math.max(1, Math.min(cmdMax, Math.round(sum.commanderHp)));
+      if (!isLeaderless(army)) gainXp(army, army.commanderUnitId, battleXp(battleWon, sum.commanderKills));
     } else if (isLeaderless(army)) {
       army.alive = hasTroops || nextSubs.length > 0;
     } else {
@@ -3873,7 +4008,7 @@ function applyBattleSurvivors(
       if (army.isPretender && nation) {
         pretenderFalls('has fallen in battle');
       } else {
-        scheduleVampireRespawnIfEligible(state, nation, army.commanderUnitId, army.name, army.items);
+        scheduleVampireRespawnIfEligible(state, nation, army.commanderUnitId, army);
       }
 
       if (army.subCommanders.length > 0) {
@@ -3897,6 +4032,8 @@ function applyBattleSurvivors(
         army.gemBudget = typeof promoted.gemBudget === 'number' ? promoted.gemBudget : (army.gemBudget ?? 3);
         army.actedThisTurn = Boolean(promoted.actedThisTurn);
         army.place = promoted.place;
+        army.xp = promoted.xp;
+        army.heroic = promoted.heroic;
         hasLivingCommander = true;
       } else if (hasTroops) {
         // The troops outlive their commander, but can only hold or fall back until another takes them.
@@ -3910,6 +4047,8 @@ function applyBattleSurvivors(
         army.name = 'Leaderless Troops';
         army.actedThisTurn = false;
         delete army.place;
+        delete army.xp;
+        delete army.heroic;
         haltTroops(army);
       } else {
         army.alive = false;
@@ -3963,10 +4102,10 @@ function applyBattleSurvivors(
             if (army.isPretender && nation) {
               pretenderFalls('was cut off and banished');
             } else {
-              scheduleVampireRespawnIfEligible(state, nation, army.commanderUnitId, army.name, army.items);
+              scheduleVampireRespawnIfEligible(state, nation, army.commanderUnitId, army);
             }
             for (const sub of army.subCommanders) {
-              scheduleVampireRespawnIfEligible(state, nation, sub.unitId, sub.name, sub.items);
+              scheduleVampireRespawnIfEligible(state, nation, sub.unitId, sub);
             }
             army.alive = false;
             army.squads = [];
@@ -3996,7 +4135,7 @@ function awardFactionVictoryRewards(nation, corpsesCreated) {
   }
 }
 
-function computeArmySiegePower(armies) {
+function computeArmySiegePower(armies, nation = null) {
   let siege = 0;
   for (const a of armies) {
     if (!a.alive) continue;
@@ -4012,12 +4151,14 @@ function computeArmySiegePower(armies) {
     if (a.stance === 'siege') hostSiege = Math.round(hostSiege * 1.35);
     siege += hostSiege;
   }
-  return Math.max(60, siege);
+  return Math.max(60, Math.round(siege * (hasLore(nation, 'siegecraft') ? 1.25 : 1)));
 }
 
 function occupyTile(state, tile, nation) {
   const anchor = resolveStructureAnchor(state, tile) || tile;
   const structTiles = resolveStructureTiles(state, anchor);
+  const loserId = anchor.ownerId;
+  if (anchor.people && (anchor.poi || anchor.spire)) anchor.folk = anchor.people.id;
   for (const st of structTiles) {
     st.ownerId = nation.id;
     st.people = null;
@@ -4031,11 +4172,14 @@ function occupyTile(state, tile, nation) {
   }
   const lair = clearLair(state, anchor.id, nation.id);
   if (lair) {
+    anchor.folk ??= lair.lair.people || lair.lair.kind;
     nation.gold += lair.gold;
     nation.gems[lair.path] = (nation.gems[lair.path] || 0) + lair.gems;
     addEvent(state, 'conquest', `${nation.name} cleared the ${whoIs(lair.lair).home.toLowerCase()} at ${anchor.name}: +${lair.gold} gold, +${lair.gems} ${MAGIC_PATHS[lair.path].gemName}. No more ${whoIs(lair.lair).noun} will come from it.`,
       { nationId: nation.id, provinceId: anchor.id });
   }
+  learnFromSite(state, anchor, nation, addEvent);
+  claimHinterland(state, anchor, nation, loserId).forEach(disbandMuster);
   const loot = POI_TYPES[anchor.poi]?.loot;
   if (!loot || anchor.looted) return;
   anchor.looted = true;
@@ -4112,7 +4256,7 @@ function* resolveProvinceAssault(state, provId, atkNationId, atkEntries, baseSee
   // Unless stormed, standing walls must be battered down before anyone can enter.
   const wallsHold = (armies) => {
     if (!(prov.fortHp > 0) || !defNationId || armies.some((a) => a.stance === 'storm')) return false;
-    syncProvinceFortFields(prov, Math.max(0, prov.fortHp - computeArmySiegePower(armies)));
+    syncProvinceFortFields(prov, Math.max(0, prov.fortHp - computeArmySiegePower(armies, atkNation)));
     siegedThisTurn.add(provId);
     if (prov.fortHp <= 0) return false;
     prov.siegeTurns = (prov.siegeTurns || 0) + 1;
@@ -4145,8 +4289,8 @@ function* resolveProvinceAssault(state, provId, atkNationId, atkEntries, baseSee
       }
     }
     if (atkNation.factionId !== 'krag' || !prov.poi) return '';
-    atkNation.gold += 120;
-    return ' (+120 Gold plunder!)';
+    atkNation.gold += 40;
+    return ' (+40 Gold plunder!)';
   };
 
   // Unopposed capture / siege (no defending armies and no independent garrison)
@@ -4421,9 +4565,7 @@ function wildsHelpers(state, turnBattles, siegedThisTurn) {
       const nationId = tile.ownerId;
       tile.ownerId = null;
       tile.throneClaimedBy = null;
-      tile.recruitQueue = [];
-      tile.instantMuster = null;
-      tile.musterInto = null;
+      disbandMuster(tile);
       tile.siegeTurns = 0;
       if (tile.spire && isFortSpire(tile.spire)) {
         const max = getSpireMaxFortHp(tile.spire, null);
@@ -4806,6 +4948,7 @@ function processPretenderAwakeningAndRespawn(state) {
             commanderUnitId: vp.unitId,
             squads: [],
             name: vp.name,
+            experience: vp,
           });
           if (vp.items) {
             vampArmy.items = { ...vp.items };
@@ -5037,6 +5180,10 @@ export function* resolveTurnSteps(state) {
 
   // PHASE 1 — Standard Movement: all non-intercepting armies resolve their planned routes first.
   const remaining = new Map(state.armies.map(a => [a.id, a.movePoints]));
+  const held = Object.fromEntries(Object.keys(state.nations).map((id) => [id, fortGround(state.map, id)]));
+  const haltByForts = (moves, points) => {
+    for (const { army, destProvId } of moves) if (held[army.nationId]?.has(destProvId)) points.set(army.id, 0);
+  };
   for (let step = 0; remaining.size; step++) {
     const plannedMoves = [];
     for (const army of state.armies) {
@@ -5058,6 +5205,7 @@ export function* resolveTurnSteps(state) {
       plannedMoves.push({ army, originProvId, entryProvId: originProvId, destProvId: next.id });
     }
     if (!plannedMoves.length) break;
+    haltByForts(plannedMoves, remaining);
     yield* resolveMarchStep(state, plannedMoves, remaining, turnSeed, turnBattles, siegedThisTurn);
   }
 
@@ -5107,6 +5255,7 @@ export function* resolveTurnSteps(state) {
         plannedPursuits.push({ army, originProvId, entryProvId: originProvId, destProvId: next.id });
       }
       if (!plannedPursuits.length) break;
+      haltByForts(plannedPursuits, pursueMp);
       yield* resolveMarchStep(state, plannedPursuits, pursueMp, (turnSeed ^ 0x9E3779B9) >>> 0, turnBattles, siegedThisTurn);
     }
 
@@ -5192,6 +5341,14 @@ export function* resolveTurnSteps(state) {
   if (state.battleHistory.length > MAX_BATTLE_HISTORY) {
     state.battleHistory = state.battleHistory.slice(-MAX_BATTLE_HISTORY);
   }
+
+  growSettlements(state, addEvent);
+  ageArmies(state, ({ army, who, name }) => {
+    if (army.nationId !== state.playerNationId) return;
+    const { name: gift, desc } = HEROICS[who.heroic];
+    addEvent(state, 'conquest', `${name} enters the Hall of Fame with ${gift}. ${desc}`,
+      { nationId: army.nationId, armyId: army.id, provinceId: army.provinceId });
+  });
 
   // --- STEP 5: Economy, Unique Resources, Research Overflow, Gems, Globals & Healing ---
   for (const nation of Object.values(state.nations)) {
@@ -5337,6 +5494,8 @@ export function* resolveTurnSteps(state) {
   state.turn += 1;
   processPretenderAwakeningAndRespawn(state);
   processAutoClaimThrones(state);
+  receiveWanderers(state, (nation, offer) => welcomeWanderer(state, nation, offer),
+    (nation, text) => addEvent(state, 'recruit', text, { nationId: nation.id, provinceId: nation.capitalProvinceId, offer: true }));
   // Whoever has just joined can teach their element from the start.
   for (const nation of Object.values(state.nations)) {
     if (nation.alive) learnFromTeachers(state, nation.id);

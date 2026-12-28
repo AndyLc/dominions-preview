@@ -5,6 +5,7 @@ import { connectGrid, gridPath, tileAt, getStructureTiles } from './grid.js';
 import { getUnitDef } from '../data/units.js';
 import { getSingleUnitPower, getUnitPower } from './gameState.js';
 import { settlePeoples } from '../data/peoples.js';
+import { BORN_WITH, DISCOVERIES, getUnitLore, LINKED_SITES } from '../data/discoveries.js';
 import { describePeople } from '../data/independents.js';
 
 // ---------------------------------------------------------------------------
@@ -377,6 +378,11 @@ const GUARDS = {
   star_obelisk: ['ind_archer', 'vael_arcane_golem'], bone_barrow: ['shroud_skeleton', 'shroud_wraith'],
   sacred_grove: ['thorn_dire_wolf', 'thorn_dryad'], blood_altar: ['moloch_cultist', 'moloch_horned_fiend'],
   monster_lair: ['krag_troll_breaker', 'nifl_frost_giant'], ancient_ruins: ['shroud_grave_guard', 'shroud_bone_giant'],
+  ancient_forge: ['khaz_ironclad', 'ind_ogre'], old_battlefield: ['shroud_skeleton', 'shroud_grave_guard'],
+  trade_post: ['ind_spearman', 'ind_archer'], mercenary_camp: ['ind_heavy_inf', 'ind_crossbowman'],
+  aqueduct: ['ind_spearman', 'ind_militia'], observatory: ['ind_archer', 'ind_heavy_inf'], deep_gate: ['khaz_ironclad', 'khaz_hammerer'],
+  siege_workshop: ['ind_heavy_inf', 'ind_archer'], monastery: ['ind_spearman', 'ind_militia'],
+  leyline: ['summon_air_elem', 'ind_barbarian'], ancient_portal: ['moloch_cultist', 'summon_air_elem'],
   forest: ['ind_archer', 'ind_wolf'], swamp: ['ind_lizard', 'ind_wolf'],
   highlands: ['ind_barbarian', 'ind_bandit'], tundra: ['ind_barbarian', 'ind_wolf'],
   wastes: ['ind_bandit', 'moloch_imp'], desert: ['ind_bandit', 'ind_archer'],
@@ -386,8 +392,9 @@ const GUARDS = {
 
 function regionalGuard(terrain, distance, poi, rng) {
   const [first, second] = GUARDS[poi || terrain];
-  const elite = ['city', 'border_keep', 'monster_lair', 'ancient_ruins'].includes(poi);
-  const strength = rng.int(5, 8) + Math.min(7, Math.max(0, distance - 2) * 2) + (poi ? 3 : 0) + (elite ? 6 : 0);
+  const elite = ['city', 'border_keep', 'monster_lair', 'ancient_ruins', 'leyline', 'ancient_portal'].includes(poi);
+  // Neighbours are uneven: at the same distance one can be half as strong as the next.
+  const strength = (rng.int(5, 8) + Math.min(7, Math.max(0, distance - 2) * 2) + (poi ? 3 : 0) + (elite ? 5 : 0)) * (.85 + 1.15 * rng.next() ** 1.4);
   const defenders = [first, second].map((unitId, i) => ({
     unitId, count: Math.max(1, Math.ceil(strength * (i ? .48 : 1) * Math.min(1, 22 / getUnitDef(unitId).hp))),
   }));
@@ -740,7 +747,7 @@ function footprint(map, p, type) {
   const tiles = [];
   for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) {
     const tile = tileAt(map, p.col + dx, p.row + dy);
-    if (!tile?.passable || tile.isBridge || tile.poi || tile.ownerId) return null;
+    if (!tile?.passable || tile.isBridge || tile.poi || tile.ownerId || tile.homeOf) return null;
     tiles.push(tile);
   }
   return tiles;
@@ -756,8 +763,11 @@ function place(map, anchor, type) {
   });
 }
 
+// The three places next to every capital, and what holding each one takes.
+const HOME_SITES = { easy: [575, 715], fair: [940, 1090], hard: [1060, 1230] };
+
 function settle(map, land, ids, factions, rng) {
-  const capitals = [], candidates = rng.shuffle(land);
+  const capitals = [], homeSites = [], candidates = rng.shuffle(land);
 
   const opening = p => {
     for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
@@ -767,14 +777,14 @@ function settle(map, land, ids, factions, rng) {
       const end = tileAt(map, p.col + 3 * dx, p.row + 3 * dy);
       if (base && via && step2 && end &&
           base.neighbors.includes(via.id) && via.neighbors.includes(step2.id) && step2.neighbors.includes(end.id) &&
-          !via.isBridge && !via.ownerId && !via.poi &&
-          !step2.isBridge && !step2.ownerId && !step2.poi &&
-          !end.isBridge && !end.ownerId && !end.poi) return { via, step2, end };
+          !via.isBridge && !via.ownerId && !via.homeOf && !via.poi &&
+          !step2.isBridge && !step2.ownerId && !step2.homeOf && !step2.poi &&
+          !end.isBridge && !end.ownerId && !end.homeOf && !end.poi) return { via, step2, end };
     }
     return null;
   };
 
-  // Connected 2-hop starting realm around the 1x1 capital (~10-18 land tiles)
+  // The land within two steps of the capital. A realm starts with the inner ring and wins the rest.
   const ring = p => {
     const seen = new Set([p.id]);
     const free = [];
@@ -786,7 +796,7 @@ function settle(map, land, ids, factions, rng) {
         if (seen.has(nId)) continue;
         seen.add(nId);
         const q = map.provinces[nId];
-        if (!q?.passable || q.isBridge || q.ownerId || q.poi) continue;
+        if (!q?.passable || q.isBridge || q.ownerId || q.homeOf || q.poi) continue;
         if (distance(p, q) > 2.35) continue;
         free.push(q);
         frontier.push({ tile: q, hop: hop + 1 });
@@ -831,40 +841,61 @@ function settle(map, land, ids, factions, rng) {
     place(map, capital, 'great_spire');
     const op = opening(capital);
     if (op) {
-      place(map, op.end, rng.pick(['hamlet', 'village', 'hamlet']));
+      place(map, op.end, 'village');
+      homeSites.push([op.end, 'fair']);
+      op.end.homeOf = owner;
       op.via.road = op.step2.road = op.end.road = true;
     }
     const nearby = rng.shuffle(ring(capital));
     const mine = findMineAnchor(capital, nearby);
-    if (mine) place(map, mine, 'iron_mine');
+    if (mine) {
+      place(map, mine, 'iron_mine');
+      homeSites.push([mine, 'hard']);
+    }
     const village = highest(nearby, q => {
       if (q.poi) return -Infinity;
       const dCap = distance(q, capital);
       const dMine = mine ? distance(q, mine) : 4;
       return (dCap >= 1.8 ? 4 : -2) + Math.min(dMine, 4) * 1.4;
     });
-    if (village) place(map, village, 'village');
-    const mineTiles = mine ? getStructureTiles(map, mine) : [];
-    for (const q of [...getStructureTiles(map, capital), ...mineTiles, ...nearby]) {
-      q.ownerId = owner;
+    if (village) {
+      place(map, village, 'hamlet');
+      homeSites.push([village, 'easy']);
+    }
+    for (const q of [capital, ...nearby]) {
+      const inner = Math.max(Math.abs(q.col - capital.col), Math.abs(q.row - capital.row)) <= 1;
+      if (q === capital || (inner && !q.poi)) q.ownerId = owner;
+      else q.homeOf = owner;
       if (q.poi) q.road = true;
       if (rng.chance(.28)) q.terrain = home;
       if (q.poi === 'great_spire') q.terrain = home;
     }
   }
-  return capitals;
+  return { capitals, homeSites };
 }
 
 const preferences = {
   iron_mine: 'highlands', gold_mine: 'highlands', deep_quarry: 'highlands', earth_cavern: 'highlands',
   tidal_shrine: 'coast', sacred_grove: 'forest', fire_forge: 'wastes', storm_cairn: 'tundra',
   bone_barrow: 'swamp', monster_lair: 'highlands', town: 'plains', city: 'plains',
+  ancient_forge: 'highlands', old_battlefield: 'plains', trade_post: 'plains', aqueduct: 'plains', observatory: 'highlands',
+  deep_gate: 'highlands', siege_workshop: 'plains', monastery: 'highlands', leyline: 'tundra', ancient_portal: 'wastes', mercenary_camp: 'plains',
 };
+const RARITY_CARDS = { common: 3, uncommon: 1, rare: 0 };
 
-function placeLandmarks(map, land, capitals, preset, rng) {
+/** The place teaching the craft of a sacred troop, for a realm that can raise none of its own yet. */
+function neededSite(faction, rng) {
+  const known = BORN_WITH[faction?.id] || [];
+  const crafts = (faction?.roster || []).filter(id => getUnitDef(id)?.traits?.includes('sacred')).map(getUnitLore);
+  if (!crafts.length || crafts.some(id => !id || known.includes(id))) return null;
+  const craft = rng.pick(crafts);
+  return Object.keys(DISCOVERIES).find(k => DISCOVERIES[k].lore === craft && !LINKED_SITES.includes(k)) || null;
+}
+
+function placeLandmarks(map, land, { capitals, homeSites }, factions, preset, rng) {
   const tiles = map.provinces;
   const hops = distances(land, capitals, tiles);
-  const pool = rng.shuffle(land.filter(p => !p.ownerId && !p.isBridge));
+  const pool = rng.shuffle(land.filter(p => !p.ownerId && !p.homeOf && !p.isBridge));
   const thrones = [], keys = rng.shuffle(THRONE_KEYS);
   for (let i = 0; i < preset.throneCount; i++) {
     const type = keys[i % keys.length];
@@ -874,11 +905,33 @@ function placeLandmarks(map, land, capitals, preset, rng) {
     place(map,throne,type);
     thrones.push(throne);
   }
-  const types = Object.keys(GUARDS).filter(k => !TERRAIN_TYPES[k]).concat('citadel', 'ancient_tower');
-  const deck = [...rng.shuffle(types), ...rng.shuffle([...types, 'hamlet', 'village', 'town', 'iron_mine', 'citadel'])];
-  const count = Math.max(types.length, Math.round(pool.length * .055));
+  // A rare place is on some maps and missing from others.
+  const absent = Object.keys(DISCOVERIES).filter(k => DISCOVERIES[k].rarity === 'rare' && rng.chance(.4));
+  const types = Object.keys(GUARDS).filter(k => !TERRAIN_TYPES[k] && !absent.includes(k)).concat('citadel', 'ancient_tower');
+  // Every realm has two discoveries within reach, a common and an uncommon one, so no two openings are alike.
+  const ofRarity = rarity => rng.shuffle(Object.keys(DISCOVERIES).filter(k => DISCOVERIES[k].rarity === rarity && !LINKED_SITES.includes(k)));
+  const near = ofRarity('common'), odd = ofRarity('uncommon');
+  capitals.forEach((capital, i) => {
+    const common = near[i % near.length], needed = neededSite(factions[capital.ownerId], rng);
+    for (const [type, ideal] of [[common, 5], [needed && needed !== common ? needed : odd[i % odd.length], 6]]) {
+      const p = highest(pool, t => {
+        const d = distance(capital, t);
+        if (d < 3.5 || d > 7.5 || !footprint(map, t, type) || t.neighbors.some(n => tiles[n].poi)) return -Infinity;
+        return -Math.abs(d - ideal) * .6 + (preferences[type] === t.terrain ? 1 : 0) - (hops[t.id] < d - 1.5 ? 4 : 0) + rng.next();
+      });
+      if (p) place(map, p, type);
+    }
+  });
+  // Linked sites come in exactly one pair each, placed while there is still room for both.
+  const single = types.filter(k => !LINKED_SITES.includes(k));
+  const pairs = LINKED_SITES.filter(k => !absent.includes(k));
+  const cards = rng.shuffle([...single.flatMap(k => Array(RARITY_CARDS[DISCOVERIES[k]?.rarity] ?? 1).fill(k)),
+    'hamlet', 'hamlet', 'village', 'village', 'town', 'iron_mine', 'citadel']);
+  const deck = [...pairs, ...pairs, ...rng.shuffle(single)];
+  const count = Math.max(single.length + pairs.length * 2, Math.round(pool.length * .07) - capitals.length);
+  const linked = {};
   for (let i = 0; i < count; i++) {
-    const type = deck[i % deck.length];
+    const type = deck[i] || cards[(i - deck.length) % cards.length];
     const isMajor = ['citadel', 'city', 'town', 'border_keep', 'gold_mine', 'iron_mine', 'deep_quarry'].includes(type);
     const p = highest(pool, t => {
       if (!footprint(map,t,type)) return -Infinity;
@@ -895,9 +948,14 @@ function placeLandmarks(map, land, capitals, preset, rng) {
       const pass = type === 'border_keep' || type === 'watchtower';
       return -nearbyMajor * 3.2 + (preferences[type] === t.terrain ? 3 : 0) +
         (pass ? (8 - t.neighbors.length) * .7 + (t.road ? 4 : 0) : 0) +
-        (POI_TYPES[type]?.loot ? Math.min(hops[t.id], 5) : 0) + rng.next();
+        (POI_TYPES[type]?.loot ? Math.min(hops[t.id], 5) : 0) + (linked[type] ? Math.min(30, distance(linked[type], t)) * .5 : 0) + rng.next();
     });
-    if (p) place(map,p,type);
+    if (!p) continue;
+    place(map,p,type);
+    if (!LINKED_SITES.includes(type)) continue;
+    const other = linked[type];
+    if (other) { p.link = other.id; other.link = p.id; delete linked[type]; }
+    else linked[type] = p;
   }
   for (const p of land) p.moveCost = p.road ? 1 : TERRAIN_TYPES[p.terrain].moveCost;
   for (const c of capitals) {
@@ -911,6 +969,12 @@ function placeLandmarks(map, land, capitals, preset, rng) {
   for (const p of [...pool.filter(p => p.isStructureAnchor), ...wild.slice(0, Math.round(wild.length * .18))]) {
     p.garrison = buildIndependentGarrison(p.terrain, hops[p.id], p.poi, rng);
   }
+  for (const [p, guard] of homeSites) {
+    p.garrison = [{ unitId: 'ind_militia', count: Math.round(rng.int(...HOME_SITES[guard]) / getUnitPower('ind_militia')) }];
+    if (guard === 'hard') p.garrison.push({ unitId: 'ind_captain', count: 1 });
+  }
+  for (const p of land) delete p.homeOf;
+  connectGrid(map);
 }
 
 const REGION_SUFFIX = {
@@ -1001,8 +1065,9 @@ function buildGrid(preset, nationIds, factions, seed, rng) {
   };
   sculpt(map, rng);
   const land = map.provinces.filter(p => p.passable);
-  const capitals = settle(map, land, nationIds, factions, rng);
-  placeLandmarks(map, land, capitals, preset, rng);
+  const homes = settle(map, land, nationIds, factions, rng);
+  const { capitals } = homes;
+  placeLandmarks(map, land, homes, factions, preset, rng);
   partitionZones(map,rng);
   const names = rng.shuffle(PROVINCE_NAMES);
   const prefixes = ['', 'Old ', 'New ', 'High ', 'Low ', 'Far ', 'Outer '];
@@ -1034,7 +1099,7 @@ function buildGrid(preset, nationIds, factions, seed, rng) {
     }
     p.name = p.poi ? prefixes[Math.floor(index / names.length)] + names[index++ % names.length] : p.zoneName;
     p.population = (def?.population || (p.spire ? 3600 : 0)) + rng.int(90, 450);
-    p.goldIncome = biome.goldBase + (def?.goldBonus || 0);
+    p.goldIncome = biome.goldBase * (p.poi ? 1 : .5) + (def?.goldBonus || 0);
     p.ironIncome = biome.ironBase + (def?.ironBonus || 0);
     if (capital) {
       const paths = factions[p.ownerId]?.startingPaths || biome.gemBias;

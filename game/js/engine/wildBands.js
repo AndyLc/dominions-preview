@@ -4,7 +4,7 @@
 // battles and hands in the helpers (`H`) that touch nations.
 import { getUnitDef } from '../data/units.js';
 import { getIndependent, homelands, whoIs } from '../data/independents.js';
-import { floodGrid, tileMoveCost } from './grid.js';
+import { floodGrid, fortGround, tileMoveCost } from './grid.js';
 import { getSeasonForTurn, getUnitPower } from './gameState.js';
 import { inSight, tileSight, VISIBLE } from './vision.js';
 
@@ -16,9 +16,9 @@ export const DEFAULT_WILDS = 'wild';
 export const WILDS_LEVELS = {
   calm: { first: 9, gap: [8, 11], quiet: 15, bands: .5, spare: 0, lairs: 1.2, size: .7, growth: .03,
     odds: 1.35, waste: 2, forts: Infinity, capitals: Infinity, guards: 0, breed: .7, dens: .8 },
-  wild: { first: 4, gap: [4, 6], quiet: 9, bands: 1.4, spare: 2, lairs: 2.6, size: 1.2, growth: .05,
+  wild: { first: 2, gap: [4, 6], quiet: 3, bands: 1.4, spare: 2, lairs: 2.6, size: 1.2, growth: .05,
     odds: 1.1, waste: 3, forts: 20, capitals: 30, guards: .35, breed: 1, dens: 1 },
-  savage: { first: 3, gap: [3, 5], quiet: 8, bands: 2, spare: 3, lairs: 3.2, size: 1.55, growth: .065,
+  savage: { first: 2, gap: [3, 5], quiet: 2, bands: 2, spare: 3, lairs: 3.2, size: 1.55, growth: .065,
     odds: 1, waste: 4, forts: 14, capitals: 22, guards: .7, breed: 1.3, dens: 1.3 },
 };
 
@@ -125,6 +125,7 @@ export function survey(state, H) {
     state, H, capitals,
     bandAt: new Map(state.warbands.filter(b => b.alive).map(b => [b.provinceId, b])),
     walls: new Set(provinces.filter(p => p.ownerId && p.fortHp > 0).map(p => p.id)),
+    fortGround: fortGround(state.map),
     owned: new Set(provinces.filter(p => p.ownerId).map(p => p.id)),
     // Early on, bands keep clear of the land around every capital.
     shunned: new Set(state.turn < levelOf(state).quiet
@@ -621,6 +622,7 @@ export function* marchBand(W, band, rng) {
     trail.push(id);
     mp -= cost;
     if (!fair && seen(id)) break;
+    if (W.fortGround.has(id)) break;
   }
   const eager = type === 'hunt' || K.mood === 'hostile' || band.angry;
   if (foe && (!eager || (W.power.get(foe.id) || 0) * L.odds >= power)) foe = null;

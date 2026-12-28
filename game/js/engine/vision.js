@@ -6,15 +6,18 @@
 // foreign numbers replaced by scouts' estimates. Own hosts and own visible tiles
 // are the same objects as in the real state, so orders show up immediately.
 import { hostileStops } from './grid.js';
+import { hasLore, OBSERVATORY_RANGE } from '../data/discoveries.js';
 import { getUnitDef } from '../data/units.js';
+import { tilesWithin } from './discovery.js';
 
 export const UNSEEN = 0, REMEMBERED = 1, VISIBLE = 2;
 
+const ASTRONOMY_SIGHT = 3;
 const SIGHT = { land: 2, landmark: 3, fort: 5, capital: 6, host: 4, flyers: 6 };
 // Facts that change as rivals plunder, build or settle, so they are kept as last seen.
 const LAND_FACTS = ['goldIncome', 'ironIncome', 'population'];
 // Rare enough that only the tiles that have them say so. Saves stay small.
-const LAND_MARKS = { looted: false, library: false };
+const LAND_MARKS = { looted: false, library: false, bookRead: false };
 const cache = new WeakMap();
 
 function hash(...parts) {
@@ -57,7 +60,7 @@ function signature(state) {
   }
   let hosts = '';
   for (const a of state.armies) if (a.alive !== false && a.nationId === me) hosts += `${a.id}@${a.provinceId},`;
-  return `${state.turn}|${me}|${owned}|${guards}|${hosts}`;
+  return `${state.turn}|${me}|${state.nations[me]?.lore?.length || 0}|${owned}|${guards}|${hosts}`;
 }
 
 function memoryOf(state) {
@@ -81,14 +84,18 @@ export function updateVision(state) {
   const visible = new Uint8Array(map.provinces.length);
   const capital = state.nations[me]?.capitalProvinceId;
   const hosts = [];
+  const farther = hasLore(state.nations[me], 'astronomy') ? ASTRONOMY_SIGHT : 0;
   for (const p of map.provinces) if (p.ownerId === me) {
+    if (p.poi === 'observatory') {
+      for (const t of tilesWithin(map, p, OBSERVATORY_RANGE)) if (t.poi || t.spire) visible[t.id] = 1;
+    }
     look(map, visible, p, p.id === capital ? SIGHT.capital : p.fortHp > 0 ? SIGHT.fort : p.poi ? SIGHT.landmark : SIGHT.land);
   }
   for (const a of state.armies) if (a.alive !== false && a.nationId === me) {
     const tile = map.provinces[a.provinceId];
     if (!tile) continue;
     hosts.push(tile);
-    look(map, visible, tile, a.capabilities?.flying ? SIGHT.flyers : SIGHT.host);
+    look(map, visible, tile, (a.capabilities?.flying ? SIGHT.flyers : SIGHT.host) + farther);
   }
   const memory = memoryOf(state);
   v = { sig, visible, hosts, memory, provinces: null, estimates: new Map() };
@@ -223,6 +230,8 @@ function knownTile(state, v, p) {
     ...LAND_MARKS,
     ...memory.land[p.id],
     ...(changed && { poi, spire: poi === null ? null : p.spire }),
+    // Nobody knows of a gate, or where it leads, before they have seen it.
+    ...(p.link != null && !memory.lastSeen[p.id] && { link: null, neighbors: p.neighbors.filter((id) => id !== p.link) }),
     ownerId, garrison: report.garrison || [], people: report.people || null, fortHp: report.fortHp || 0,
     dominantNationId: ownerId, estimated: true, recruitQueue: [], recruitLoop: false, training: [],
   });
@@ -271,4 +280,9 @@ export function knownState(state) {
 // Enemies a march would run into. The player's routes only avoid enemies they know of.
 export function plannerStops(state, nationId) {
   return hostileStops(nationId === state.playerNationId ? knownState(state) : state, nationId);
+}
+
+/** The map a realm plans its marches on. The player's leaves out gates nobody has found. */
+export function plannerMap(state, nationId) {
+  return nationId === state.playerNationId ? knownState(state).map : state.map;
 }

@@ -2,11 +2,12 @@
 // It opens over the map from a tile, from a commander, or with R.
 import * as GameState from '../engine/gameState.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
+import { LORE } from '../data/discoveries.js';
 import { getUnitDef } from '../data/units.js';
 import { BattlePlan } from './battlePlan.js';
 import { armyOrderStatus, cost, escapeHtml, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
 import { icon } from './icons.js';
-import { cardFor, itemsAttr, UnitCardSlot } from './unitCard.js';
+import { cardFor, itemsAttr, starsHtml, UnitCardSlot, veteranAttr } from './unitCard.js';
 
 /** Identical troops drawn one by one before the rest of a run is given as a number. */
 const RUN_SHOWN = 12;
@@ -564,10 +565,10 @@ export class MusterScreen {
       : `<button class="join-btn" data-action="join-here" data-army-id="${id}" type="button">Send recruits here</button>`;
     return `
       <article class="host-lane${lane === this.focusArmyId ? ' selected' : ''}" data-host="${id}" style="--fig:${size}px">
-        <div class="lane-head"${inspect ? ` data-inspect="${escapeHtml(inspect)}"${itemsAttr(army.items)}` : ''}>
+        <div class="lane-head"${inspect ? ` data-inspect="${escapeHtml(inspect)}"${itemsAttr(army.items)}${veteranAttr(army)}` : ''}>
           ${portrait}
           <div class="lane-text">
-            <strong>${escapeHtml(name)}</strong>
+            <strong>${escapeHtml(name)}${inspect ? starsHtml(army.xp) : ''}</strong>
             ${status}
             ${join}
           </div>
@@ -585,22 +586,22 @@ export class MusterScreen {
 
   _troopsHtml(army) {
     if (!army) return '';
-    const group = (kind, unit, label, count, leader) => `
+    const group = (kind, unit, label, count, who, leader = null) => `
       <div class="squad">
-        <div class="squad-figs" data-unit="${escapeHtml(kind)}" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(leader?.items)}
+        <div class="squad-figs" data-unit="${escapeHtml(kind)}" data-inspect="${escapeHtml(unit.id)}"${itemsAttr(leader?.items)}${veteranAttr(who)}
           style="--art:url('${unitArt(unit, this.faction, leader ? 'mage' : 'infantry')}')">
           ${Array.from({ length: count }, (_, i) => `<i class="fig${leader ? ' leader' : ''}" data-key="${escapeHtml(kind)}|${i}"></i>`).join('')}
         </div>
         <button class="squad-name num" data-action="pick-kind" data-unit-id="${escapeHtml(kind)}" type="button"
-          title="Choose all ${escapeHtml(label)}"><span class="picked-count"></span>${leader ? icon('crown', 9) : count} ${escapeHtml(label)}</button>
+          title="Choose all ${escapeHtml(label)}"><span class="picked-count"></span>${leader ? icon('crown', 9) : count} ${escapeHtml(label)}${starsHtml(who.xp)}</button>
       </div>`;
     const leaders = (army.subCommanders || []).map((sub, i) => {
       const unit = getUnitDef(sub.unitId);
-      return unit ? group(`sub:${i}`, unit, sub.name || unit.name, 1, sub) : '';
+      return unit ? group(`sub:${i}`, unit, sub.name || unit.name, 1, sub, sub) : '';
     });
     const squads = troopsIn(army).map((sq) => {
       const unit = getUnitDef(sq.unitId);
-      return unit ? group(sq.unitId, unit, unit.name, sq.count, null) : '';
+      return unit ? group(sq.unitId, unit, unit.name, sq.count, sq) : '';
     });
     return [...leaders, ...squads].join('');
   }
@@ -631,8 +632,23 @@ export class MusterScreen {
       ${kinds.map(([kind, label, list]) => `
         <section data-kind="${kind}"><h3>${label}</h3>
           <div class="unit-grid${kind === 'commanders' ? ' is-wide' : ''}">${list.map((u) => this._unitHtml(state, u, totals, ordered(u.id))).join('')}</div>
+          ${kind === 'troops' ? this._lockedHtml(info.locked) : ''}
         </section>`).join('')}
     `;
+  }
+
+  /** Soldiers of our own that nobody here knows how to train yet. */
+  _lockedHtml(locked) {
+    if (!locked?.length) return '';
+    return `<h3 class="locked-head">Not yet known</h3>
+      <div class="unit-grid">${locked.map(({ unitId, lore }) => {
+        const unit = getUnitDef(unitId);
+        return `<button class="unit-tile is-locked" data-inspect="${escapeHtml(unitId)}" type="button" aria-label="${escapeHtml(unit.name)}, needs ${LORE[lore].name}">
+          <span class="unit-art"><img src="${unitArt(unit, this.faction)}" alt="" draggable="false" />${unitMark(unit)}</span>
+          <span class="unit-name">${escapeHtml(unit.name)}</span>
+          <span class="unit-price">${LORE[lore].name}</span>
+        </button>`;
+      }).join('')}</div>`;
   }
 
   _unitHtml(state, unit, totals, ordered) {

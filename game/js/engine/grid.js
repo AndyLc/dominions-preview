@@ -83,6 +83,8 @@ function neighbors(map, tileId, caps, details) {
       caps?.flying && dx && dy && (!tileAt(map, q.col, p.row)?.passable || !tileAt(map, p.col, q.row)?.passable) ? 'flying' : null;
     result.push({ id: q.id, dx, dy, passable, reason, special });
   }
+  // Portals and tunnels join two far tiles as if they were neighbours.
+  if (!details && p.link != null && canEnterTile(map.provinces[p.link], caps)) result.push(p.link);
   return result;
 }
 
@@ -163,6 +165,20 @@ export function hostileStops(state, nationId) {
     for (const id of state.map.provinces[a.provinceId]?.structureTiles || [a.provinceId]) ids.add(id);
   }
   for (const band of state.warbands || []) if (band.alive) ids.add(band.provinceId);
+  for (const id of fortGround(state.map, nationId)) ids.add(id);
+  return ids;
+}
+
+/** A fort holds the ground around it: nobody marches past a rival's walls in one turn. */
+export function fortGround(map, nationId = null) {
+  const ids = new Set();
+  for (const p of map.provinces) {
+    if (!p.ownerId || p.ownerId === nationId || !p.fortHp) continue;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const q = tileAt(map, p.col + dx, p.row + dy);
+      if (q?.passable) ids.add(q.id);
+    }
+  }
   return ids;
 }
 
