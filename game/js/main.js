@@ -17,6 +17,7 @@ import { commandersOn } from './ui/commandPanel.js';
 import { escapeHtml } from './ui/format.js';
 import { Deployment } from './ui/battlePlan.js';
 import { ModalManager, confirmAction } from './ui/modals.js';
+import { TurnReport } from './ui/turnReport.js';
 import { bindTips, fighterHtml } from './ui/unitCard.js';
 import { icon, realmName } from './ui/icons.js';
 import { TERRAIN_TYPES } from './data/constants.js';
@@ -73,6 +74,7 @@ class ThronesOfAshApp {
       volume: typeof p?.volume === 'number' ? p.volume : 0.6,
       replaySpeed: [1, 2, 4].includes(Number(p?.replaySpeed)) ? Number(p.replaySpeed) : 1,
       battlePause: ['always', 'large', 'never'].includes(p?.battlePause) ? p.battlePause : 'always',
+      turnReport: p?.turnReport !== false,
     };
   }
 
@@ -167,10 +169,28 @@ class ThronesOfAshApp {
     const unequip = (armyId, slot) =>
       this._apply(GameState.unequipArtifact(this.state, this.state.playerNationId, armyId, slot), { tone: 'info' });
 
+    const locate = (provId) => {
+      this.selectProvince(provId);
+      this._centerMap(provId);
+    };
+
+    this.report = new TurnReport({
+      onGo: locate,
+      onWatch: (battleId) => this._watchBattleById(battleId),
+      onBattles: () => this.openModal('pantheon', { tab: 'chronicle' }),
+      onToggle: (on) => {
+        this.prefs.turnReport = on;
+        this._savePrefs();
+      },
+    });
+    document.getElementById('report-shade').addEventListener('click', () => this.report.close());
+
     this.hud = new CampaignHUD({
       onOpenModal: (type, ctx) => this.openModal(type, ctx),
       onClearSelection: () => this._clearSelection(),
       onSelectProvince: (provId) => this.selectProvince(provId),
+      onLocateProvince: locate,
+      onOpenReport: () => this._openReport(),
       onSelectArmy: (armyId, provId, opts) => this.selectArmy(armyId, provId, opts),
       onCancelArmyMove: (armyId) => this._cancelArmyMove(armyId),
       onCancelOrder: index => this._cancelOrder(index),
@@ -199,6 +219,17 @@ class ThronesOfAshApp {
         GameState.dismissOffer(this.state, this.state.playerNationId, id);
         this._refreshUI();
       },
+      onAcceptTalk: (id) => {
+        const r = GameState.acceptTalk(this.state, this.state.playerNationId, id);
+        this._apply(r, { say: r.army ? `${r.army.name} join you` : 'The bargain is struck', clank: true });
+        if (r.army) this.selectArmy(r.army.id);
+      },
+      onDismissTalk: (id) => {
+        GameState.dismissTalk(this.state, this.state.playerNationId, id);
+        this._refreshUI();
+      },
+      onBuildWork: (provId, work) => this._apply(GameState.buildWork(this.state, provId, work), { clank: true }),
+      onRaiseCapital: () => this._apply(GameState.raiseCapital(this.state), { clank: true }),
       onOrderUnits: (provId, unitId, count) => this._apply(GameState.orderUnits(this.state, provId, unitId, count), { clank: true }),
       onTakeBackUnits: (provId, unitId, count, from, at) => this._apply(GameState.takeBackUnits(this.state, provId, unitId, count, from, at)),
       onSetRecruitLoop: (provId, on) => this._apply(GameState.setRecruitLoop(this.state, provId, on)),
@@ -219,10 +250,7 @@ class ThronesOfAshApp {
       onEquipArtifact: (armyId, artifactId) =>
         this._apply(GameState.equipArtifact(this.state, this.state.playerNationId, armyId, artifactId), { tone: 'info' }),
       onUnequipArtifact: unequip,
-      onLocateProvince: (provId) => {
-        this.selectProvince(provId);
-        this._centerMap(provId);
-      },
+      onLocateProvince: locate,
       onLocateArmy: (armyId) => {
         this.selectArmy(armyId);
         this._centerMap(this.selectedProvinceId);
@@ -230,6 +258,10 @@ class ThronesOfAshApp {
       onWatchBattleById: (battleId) => this._watchBattleById(battleId),
       onAudioChanged: () => this._savePrefs(),
       getPrefs: () => this.prefs,
+      onSetTurnReport: (on) => {
+        this.prefs.turnReport = on;
+        this._savePrefs();
+      },
       onSetBattlePause: (value) => {
         this.prefs.battlePause = value;
         this._savePrefs();
@@ -505,6 +537,11 @@ class ThronesOfAshApp {
       return;
     }
 
+    if ((space || e.key === 'Escape') && !this.modals.isOpen() && this.report.close()) {
+      e.preventDefault();
+      return;
+    }
+
     if (e.key === 'Escape') {
       if (this.modals.isOpen()) {
         if (this.modals.currentType !== 'victory') this.modals.close();
@@ -596,6 +633,7 @@ class ThronesOfAshApp {
 
   _setScreen(next) {
     this.screen = next;
+    this.report.close();
     this.elToastContainer.replaceChildren();
     this.elScreenSetup.classList.toggle('hidden', next !== 'setup');
     this.elScreenSetup.classList.toggle('active', next === 'setup');
@@ -621,6 +659,7 @@ class ThronesOfAshApp {
     if (hasSave && this.screen === 'setup' &&
         !confirmAction(this.setupView.elBtnStart, 'Replace Autosave?')) return;
     this._startCampaign(cfg);
+    this._beginTurn();
   }
 
   _startCampaign(cfg) {
@@ -992,8 +1031,22 @@ class ThronesOfAshApp {
     else this.selectProvince(this.selectedProvinceId);
   }
 
+  /** The news of the turn just played, or word that there is none. */
+  _openReport() {
+    if (this.report.close()) return;
+    sound.playClick();
+    if (!this.report.open(this.state, this.prefs.turnReport)) this.openModal('pantheon', { tab: 'chronicle' });
+  }
+
+  /** The turn is over: the map again, and what came of it. */
+  _beginTurn() {
+    this._checkPostTurnVictory();
+    if (this.prefs.turnReport && !this.modals.isOpen()) this.report.open(this.state, true);
+  }
+
   endTurn() {
     if (!this.state || this.screen !== 'campaign' || this.modals.currentType === 'victory') return;
+    this.report.close();
     this.hud.muster.close();
     sound.playWarHorn();
     // A turn half resolved can't be saved, so keep the orders in case the page closes during a battle.
@@ -1004,7 +1057,7 @@ class ThronesOfAshApp {
     if (this.turn.next) this._nextBattle();
     else {
       this.turn = null;
-      this._checkPostTurnVictory();
+      this._beginTurn();
     }
   }
 
@@ -1210,6 +1263,7 @@ class ThronesOfAshApp {
       this._nextBattle();
       return;
     }
+    const turnEnded = Boolean(this.turn);
     this.turn = null;
 
     this.currentBattle = null;
@@ -1225,7 +1279,8 @@ class ThronesOfAshApp {
     }
     this._setScreen('campaign');
     this._refreshUI();
-    this._checkPostTurnVictory();
+    if (turnEnded) this._beginTurn();
+    else this._checkPostTurnVictory();
   }
 
   _toggleBattlePlay() {

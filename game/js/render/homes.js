@@ -1,4 +1,6 @@
 // Wild settlements share the landmark material, sun pass and local coordinates.
+import { MAGIC_PATHS } from '../data/constants.js';
+import { getWork } from '../data/buildings.js';
 import { Mason } from './landmarks.js';
 
 const { sin, cos, PI } = Math;
@@ -415,6 +417,106 @@ class Home extends Mason {
     this.light(0,14,6,28,'#fff2aa');
   }
 
+  hut(x,z,w,d,h,turn,thatch = '#8a6b45') {
+    this.block(x,z,-2,w,d,h+2,'#8f7a5d',turn,-1);
+    this.block(x,z,h,w*1.28,d*1.28,h*.95,thatch,turn,-3,.2);
+    this.block(x+sin(turn)*d*.5,z+cos(turn)*d*.5,0,w*.26,1.2,h*.72,voidBlack,turn);
+  }
+
+  farm() {
+    for (let row=0; row<2; row++) for (let i=0; i<6; i++) {
+      const x = -25+i*6.4+row*8, z = 3+row*13-2*sin(i);
+      this.block(x,z,-1,4.8,11.5,2.6,(i+row)%3 ? '#a98f45' : '#6f7b3b',.08,-3,.86);
+      if ((i+row)%3) for (const k of [-1,0,1]) this.round(x,z+k*3.7,1.2,1.9,.5,3.2,'#c6a751',5,-3);
+    }
+    this.hut(-13,-13,15,11,9,.16);
+    this.hut(9,-14,10,9,6.5,-.3,'#6f5a3c');
+    this.round(23,-8,-1,4,0,10,'#c0a057',7,-3);
+    for (let i=0; i<7; i++) this.beam([-29+i*10,-1,24],[-29+i*10,5,24],1.3,drift,-3);
+    this.beam([-29,3.6,24],[31,3.6,24],.9,wood,-3);
+  }
+
+  pit() {
+    this.crag(-10,-13,-4,17,24,shale,3,.5);
+    this.crag(13,-12,-4,14,17,flint,-3,.5);
+    this.block(-1,1,-1,24,16,1.6,'#2b2522');
+    for (const k of [-1,1]) this.beam([-1+k*9,0,7],[-1+k*2,29,-1],2.1,wood,-3);
+    this.beam([-1,29,-9],[-1,29,9],2.2,bark,-3);
+    this.beam([-1,28,3],[-1,4,3],.7,ash);
+    this.round(-1,3,3,3.2,3.6,5,wood,7,-3);
+    this.cart(19,11,true);
+    for (let i=0; i<5; i++) this.crag(-22+i*3.6,14+3*sin(i*3),-1,3.6,4+i%2*2,i%2 ? '#9a7048' : flint);
+  }
+
+  lodge() {
+    this.tree(-22,-10,31);
+    this.tree(21,-12,26);
+    this.hut(-3,-6,23,14,10,.05,'#5d4a35');
+    for (const [x,hide] of [[-15,'#a97f55'],[4,'#7b5a3d'],[15,'#b99b72']]) {
+      for (const k of [-1,1]) this.beam([x+k*5,-1,14],[x+k*4,13,13],1.3,bark,-3);
+      this.beam([x-5,12.5,13],[x+5,12.5,13],1.2,drift,-3);
+      this.panel([[x-3.4,2,14],[x+3,3,14],[x+3.4,11.4,13.6],[x-3.4,11.4,13.6]],hide);
+    }
+    for (const k of [-1,1]) this.beam([-3,18,5],[-3+k*6,24,6],1.1,ivory);
+  }
+
+  market() {
+    this.block(0,3,-2,52,34,2.8,'#79685a',.05);
+    for (const [x,z,awning] of [[-16,-7,'#8c3a2f'],[5,-9,'#b08b45'],[-7,11,'#3f6263'],[16,9,'#8c3a2f']]) {
+      this.block(x,z+3,1,12,4,4.5,wood,0,-3);
+      for (const k of [-1,1]) {
+        this.beam([x+k*6,0,z+5],[x+k*6,11,z+5],1.1,bark,-3);
+        this.beam([x+k*6,0,z-4],[x+k*6,16,z-4],1.1,bark,-3);
+      }
+      this.loft([[x-7.5,10.5,z+7],[x+7.5,10.5,z+7],[x+7.5,16,z-5],[x-7.5,16,z-5]],
+        [[x-7.5,11.4,z+7],[x+7.5,11.4,z+7],[x+7.5,17,z-5],[x-7.5,17,z-5]],awning);
+      for (let i=0; i<3; i++) this.round(x-4+i*4,z+3,5.5,1.5,1,1.7,['#c69a46','#87423a','#7d8a4c'][i],6);
+    }
+    this.cart(26,-3,false);
+  }
+
+  palisade() {
+    for (let i=0; i<34; i++) {
+      const a = .3+(tau-.6)*i/33, x = 29*sin(a), z = 23*cos(a);
+      this.round(x,z,-3,2.3,2,17+1.5*cos(i*4),i%3 ? wood : bark,5,-3);
+      this.round(x,z,14+1.5*cos(i*4),2,0,4,drift,5);
+    }
+    for (const k of [-1,1]) {
+      const x = k*12;
+      for (const s of [-3.5,3.5]) for (const t of [-3.5,3.5]) this.beam([x+s,-2,21+t],[x+s,25,21+t],1.6,bark,-3);
+      this.block(x,21,16,10,10,1.6,drift,0,-3);
+      this.block(x,21,25,12,12,6,'#5a4a37',0,-3,.15);
+      this.light(x,20,21,9,ember);
+    }
+    this.hut(-7,-6,13,10,8,.2,'#5d4a35');
+    this.hut(12,-5,9,8,6,-.3,'#5d4a35');
+  }
+
+  yard() {
+    this.block(0,5,-2,50,31,2.6,'#8b7454');
+    this.hut(-13,-15,22,10,9,0,'#6d3b2f');
+    for (const x of [-15,-3,9]) {
+      this.beam([x,0,9],[x,12,9],1.8,bark,-3);
+      this.beam([x-5,8.5,9],[x+5,8.5,9],1.5,drift,-3);
+      this.round(x,9,11,2.2,1.9,3.4,'#b6a071',7);
+    }
+    this.block(20,-6,2,2,15,9,wood,0,-3);
+    for (let i=0; i<5; i++) this.beam([21,1,-12+i*3],[19,18,-12+i*3],.8,i%2 ? chalk : drift);
+    this.beam([23,-1,15],[23,31,15],1.6,bark,-3);
+    this.panel([[23,19,15],[35,21,15],[34,29,15],[23,30,15]],'#8c3a2f');
+  }
+
+  rite() {
+    for (let i=0; i<3; i++) this.round(0,0,i*2-1,22-i*4,21-i*4,2,i%2 ? chalk : flint,10,-1);
+    for (let i=0; i<7; i++) {
+      const a = i*tau/7+.2, x = 23*sin(a), z = 18*cos(a);
+      this.beam([x,-2,z],[x*.93,13+4*sin(i*3),z*.93],4.6,i%2 ? flint : shale);
+    }
+    this.block(0,0,5,9,7,6,chalk,.2,-1,.9);
+    this.crystal(0,0,11,4,14,this.magic);
+    this.light(0,16,3,34,this.magic);
+  }
+
   ashes(look) {
     if (['camp','warcamp','hideout','cove','shire','eyrie','grove','mire','reef'].includes(look)) {
       for (let i=0; i<10; i++) {
@@ -440,20 +542,31 @@ const builders = {
   cove: h => h.wreck(false), reef: h => h.wreck(true), mire: h => h.mire(),
   shire: h => h.shire(), grove: h => h.grove(), temple: h => h.temple(),
 };
+const works = {
+  farm: h => h.farm(), pit: h => h.pit(), lodge: h => h.lodge(), market: h => h.market(),
+  palisade: h => h.palisade(), yard: h => h.yard(), rite: h => h.rite(),
+};
 
 export const HOME_LOOKS = Object.keys(builders);
 
 export function mapHomes(state) {
   const tiles = (state.map || state).provinces;
-  return (state.wilds?.lairs || []).filter(({id,look}) =>
-    tiles[id] && !tiles[id].poi && Object.hasOwn(builders,look));
+  const homes = (state.wilds?.lairs || []).filter(({id,look}) =>
+    tiles[id] && !tiles[id].poi && !tiles[id].building && Object.hasOwn(builders,look));
+  for (const t of tiles) {
+    if (!t.building || t.poi || !Object.hasOwn(works,t.building)) continue;
+    const color = t.building === 'rite' && MAGIC_PATHS[getWork('rite',state.nations?.[t.ownerId]?.factionId)?.path]?.color;
+    homes.push({id:t.id, look:t.building, work:true, color});
+  }
+  return homes;
 }
 
 export function buildHomes(map, lairs = [], elevation) {
   const mesh = {vertices:[], indices:[], particles:[], sites:new Map()};
-  for (const {id,look,cleared} of lairs) {
+  for (const {id,look,cleared,work,color} of lairs) {
     const tile = map.provinces[id];
-    if (!tile || tile.poi || !Object.hasOwn(builders,look)) continue;
+    const build = (work ? works : builders)[look];
+    if (!tile || tile.poi || !build) continue;
     const x = tile.x, y = tile.y - map.tileSize*.075;
     const scale = map.tileSize / 119 * (cleared ? .65 : 1);
     let ground = elevation(x,y);
@@ -466,10 +579,11 @@ export function buildHomes(map, lairs = [], elevation) {
     const h = new Home(mesh,{id,x,y},null,ground,scale);
     h.angle = .17*sin(id*13+8);
     h.ruined = cleared;
+    if (color) h.magic = color;
     const start = mesh.indices.length;
     if (look !== 'reef') h.groundPatch(look,elevation);
     if (cleared) h.ashes(look);
-    else builders[look](h);
+    else build(h);
     mesh.sites.set(id,{tile,x,y,start,count:mesh.indices.length-start,height:h.height,radius:h.radius});
   }
   return mesh;

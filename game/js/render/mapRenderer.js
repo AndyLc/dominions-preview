@@ -20,6 +20,11 @@ import { getUnitDef } from '../data/units.js';
 import { whoIs } from '../data/independents.js';
 import { getArmyCapabilities, getLeadUnitId, isLeaderless, getProvinceIndieInfo, getArmyTotalCount, getProvinceDefensePower } from '../engine/gameState.js';
 import { getTileThreats } from '../engine/wilds.js';
+import { livingClan, shortName } from '../engine/warlords.js';
+import { getWork, heatName } from '../data/buildings.js';
+import { lootOf } from '../data/treasures.js';
+import { climateOf } from '../engine/land.js';
+import { ARTIFACTS_BY_ID } from '../data/spells.js';
 import { canSeeArmy, countLabel, knownState, sightLevels, tileReport, tileSight, REMEMBERED, UNSEEN, VISIBLE } from '../engine/vision.js';
 import { getUnitSprite, getSpireSprite, SPRITE_BASELINE } from './sprites.js';
 import { NON_HUMANOID_ARCHETYPES } from './unitBodies.js';
@@ -32,6 +37,12 @@ import { mapHomes } from './homes.js';
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+/** A colour lifted towards bone, to read as text on dark ground. */
+function light(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgb(${[n >> 16, n >> 8 & 255, n & 255].map((c, i) => Math.round(c + ([240, 230, 210][i] - c) * .62)).join(',')})`;
 }
 
 class BlockedGrid {
@@ -219,17 +230,14 @@ const THREAT_STYLE = {
   elite:    { accent: '#e0705f', text: '#eeb0a6', ticks: 4 },
 };
 
-// Beasts and spirits carry no standards.
-const BANNERLESS = new Set(['game', 'beast', 'bug', 'reptile', 'deep', 'spirit', 'fae']);
-
-function summarizeIndies(prov) {
+function summarizeIndies(prov, clan = null) {
   const info = getProvinceIndieInfo(prov);
   if (!info.hasIndies) return null;
   const entries = info.units.map((entry) => ({
     ...entry, size: getUnitDef(entry.unitId)?.size || 2,
   }));
   return {
-    name: info.name, people: info.people, color: info.color,
+    name: info.name, people: info.people, color: clan?.color || info.color, clan,
     totalCount: info.totalCount,
     style: THREAT_STYLE[info.threatLevel],
     lead: entries.find(e => e.isCommander) || entries.find(e => e.unitId === info.leadUnitId),
@@ -471,8 +479,9 @@ export class MapRenderer {
     const roster = JSON.stringify([
       armies.map(a => [a.id,a.nationId,a.provinceId,this._homes.has(a.provinceId),a.commanderUnitId,a.isPretender,
         a.subCommanders?.map(q => q.unitId),a.squads.map(q => [q.unitId,q.count])]),
-      guards.map(p => [p.id,this._homes.has(p.id),p.garrison]),
-      (state.warbands || []).map(b => [b.id,b.provinceId,this._homes.has(b.provinceId),b.commanderUnitId,b.squads]),
+      guards.map(p => [p.id,this._homes.has(p.id),p.garrison,p.clan]),
+      (state.warbands || []).map(b => [b.id,b.provinceId,this._homes.has(b.provinceId),b.commanderUnitId,b.squads,b.clan]),
+      state.wilds?.clans?.map(c => c.alive),
       map.provinces.filter(p => p.poi).map(p => [p.id,p.poi,p.structureAnchorId]),
       Object.values(state.nations || {}).map(n => [n.color,n.secondaryColor]),
       this._sight.join(''),
@@ -483,7 +492,7 @@ export class MapRenderer {
       this._indies.clear();
       this._formations = new Map();
       this._cohorts = new Map();
-      for (const p of guards) this._indies.set(p.id, summarizeIndies(p));
+      for (const p of guards) this._indies.set(p.id, summarizeIndies(p, livingClan(state, p.clan)));
       this._placeFormations(map);
       this._rebuildActiveTiles(map);
     }
@@ -1503,7 +1512,7 @@ export class MapRenderer {
       ctx.closePath();
       ctx.fillStyle = '#291f19';
       ctx.fill();
-      ctx.strokeStyle = home.cleared ? '#706960' : '#ceae76';
+      ctx.strokeStyle = home.cleared ? '#706960' : home.work ? '#a9c08a' : '#ceae76';
       ctx.lineWidth = 1.4;
       ctx.stroke();
     }
@@ -1815,8 +1824,9 @@ export class MapRenderer {
         const band = bands?.includes(armies[i]) ? armies[i] : null;
         const army = band ? null : armies[i], nation = army && this._getNation(army.nationId);
         const people = band && whoIs(band);
-        const pCol = band ? people.color : nation?.color || (!army && indie?.color) || '#706451';
-        const sCol = band ? '#cdb58a' : nation?.secondaryColor || indie?.style.accent || '#dfb868';
+        const clan = band ? livingClan(this.state, band.clan) : army ? null : indie.clan;
+        const pCol = clan ? clan.color : band ? people.color : nation?.color || (!army && indie?.color) || '#706451';
+        const sCol = clan ? '#e6dcc4' : band ? '#cdb58a' : nation?.secondaryColor || indie?.style.accent || '#dfb868';
         const width = plan.width*pack, x = left + width/2;
         left += width + gap*pack;
         const flip = p.x > map.width/2;
@@ -1826,7 +1836,8 @@ export class MapRenderer {
           return {x:x+dx*pack, z:z+dz*pack, sprite, flip, baseline:SPRITE_BASELINE,
             height:size*pack*(unit.size>=4 ? 1.19 : 1)};
         });
-        if (army || (band && !BANNERLESS.has(people.side)) || (!band && plan.tier >= 2)) {
+        // Only realms and warlords fly a banner. Everyone else answers to nobody.
+        if (army || clan) {
           const key = `${pCol}:${sCol}`;
           if (!banners.has(key)) {
             const sprite = document.createElement('canvas');
@@ -1840,7 +1851,7 @@ export class MapRenderer {
           standard(-1, 31+plan.tier*3.5);
           if (plan.tier === 3) standard(1, 34);
         }
-        const group = {x,z,width,depth:plan.depth*pack,army,band,pCol,troops:plan.count,tokens};
+        const group = {x,z,width,depth:plan.depth*pack,army,band,clan,pCol,troops:plan.count,tokens};
         if (p.isBridge && p.bridgeAxis === 'y') {
           for (const t of tokens) [t.x,t.z] = [p.x + t.z-p.y,p.y + t.x-p.x];
           group.x = p.x;
@@ -1908,7 +1919,7 @@ export class MapRenderer {
       }
 
       for (const group of groups) {
-        const {army,band,x,z,tokens,pCol,troops} = group;
+        const {army,band,clan,x,z,tokens,pCol,troops} = group;
         const proj = this._project(x,z);
         if (!proj.visible) continue;
         const s = proj.scale;
@@ -1938,7 +1949,7 @@ export class MapRenderer {
           if (!army) this.provinceHitboxes.push({prov:p,x:at.x-h*.37,y:at.y-h*.81,w:h*.74,h:h*.85});
         }
         feet = Math.max(feet, floor + (army || band ? 21 : 3));
-        if (army || band) armyBadges.push({army:army || band,band,proj:{...proj,x:(left+right)/2,y:floor},s,troops,
+        if (army || band) armyBadges.push({army:army || band,band,clan,proj:{...proj,x:(left+right)/2,y:floor},s,troops,
           isSelected,isHovered:isHoveredArmy,pCol,poleTopY,width:right-left,site:hasSpire ? center : null});
       }
 
@@ -1946,6 +1957,7 @@ export class MapRenderer {
       if (lblProj.visible && (hasArmies || hasSpire || indieInfo || p.id === this.hoveredProvinceId || p.id === this.selectedProvinceId)) {
         labelItems.push({
           priority: p.id === this.hoveredProvinceId || p.id === this.selectedProvinceId ? 4 :
+            indieInfo?.clan?.homeId === p.id ? 3 :
             hasArmies || SPIRE_TYPES[p.spire]?.isThrone || p.spire === 'great_spire' ? 3 :
             hasSpire ? 2 : 1,
           proj: lblProj,
@@ -2339,7 +2351,7 @@ export class MapRenderer {
     ctx.stroke();
   }
 
-  _drawArmyShield(ctx, { army, band, proj, s, troops, isSelected, isHovered, pCol, poleTopY, width, site }) {
+  _drawArmyShield(ctx, { army, band, clan, proj, s, troops, isSelected, isHovered, pCol, poleTopY, width, site }) {
     const countStr = countLabel(troops, army.estimated);
     const fSize = Math.round(clamp(10.5 * s, 11, 13));
     ctx.save();
@@ -2368,7 +2380,7 @@ export class MapRenderer {
     roundedRectPath(ctx, bx, by, pw, ph, 2);
     ctx.fillStyle = isSelected ? 'rgba(30, 32, 34, 0.97)' : isHovered ? 'rgba(36, 33, 26, 0.96)' : 'rgba(13, 16, 18, 0.90)';
     ctx.fill();
-    ctx.strokeStyle = isSelected ? '#e8d098' : isHovered ? '#f7e4a8' : band ? 'rgba(190, 84, 62, 0.85)' : 'rgba(178, 154, 110, 0.42)';
+    ctx.strokeStyle = isSelected ? '#e8d098' : isHovered ? '#f7e4a8' : clan ? clan.color : band ? 'rgba(150, 142, 128, 0.7)' : 'rgba(178, 154, 110, 0.42)';
     ctx.lineWidth = isSelected || isHovered ? 1.6 : 1;
     ctx.stroke();
 
@@ -2415,8 +2427,9 @@ export class MapRenderer {
     const isSelected = prov.id === this.selectedProvinceId;
     const isThrone = Boolean(prov.spire && SPIRE_TYPES[prov.spire]?.isThrone);
     const nameFontSize = Math.round(clamp(11.4 * s, 11, 15));
-    const nameAlpha = !prov.poi ? 0 : priority >= 3 ? 1 : this.cam.zoom < .72 ? 0 : .94;
-    const name = prov.poi && !isThrone && prov.spire !== 'great_spire' && prov.ownerId !== this.state.playerNationId ? POI_TYPES[prov.poi].name : prov.name;
+    const clan = indieInfo?.clan, hold = clan?.homeId === prov.id;
+    const nameAlpha = !prov.poi && !hold ? 0 : priority >= 3 ? 1 : this.cam.zoom < (hold ? .5 : .72) ? 0 : .94;
+    const name = hold ? shortName(clan) + (/s$/.test(shortName(clan)) ? '’' : '’s') + (clan.kind === 'dragon' ? ' lair' : ' hold') : prov.poi && !isThrone && prov.spire !== 'great_spire' && prov.ownerId !== this.state.playerNationId ? POI_TYPES[prov.poi].name : prov.name;
     const nameFont = `600 ${nameFontSize}px "Cinzel", Georgia, serif`;
     const bFont = Math.round(clamp(10.5 * s, 10, 12));
     const badgeFont = `700 ${bFont}px "Alegreya Sans", system-ui, sans-serif`;
@@ -2526,7 +2539,7 @@ export class MapRenderer {
       ctx.strokeStyle = 'rgba(7, 9, 11, 0.92)';
       ctx.lineJoin = 'round';
       ctx.strokeText(name, textX, yCursor, plate.w - 4 - crownW);
-      ctx.fillStyle = isHovered ? '#fff3cc' : isThrone || isSelected ? '#e2cd9f' : '#ebe4d5';
+      ctx.fillStyle = isHovered ? '#fff3cc' : hold ? light(clan.color) : isThrone || isSelected ? '#e2cd9f' : '#ebe4d5';
       ctx.fillText(name, textX, yCursor, plate.w - 4 - crownW);
       if (isThrone) {
         const tw = Math.min(this._labelWidth(ctx, name), plate.w - 4 - crownW);
@@ -2561,6 +2574,11 @@ export class MapRenderer {
       roundedRectPath(ctx, rx-3, yCursor, rowW+6, bh, 3);
       ctx.fillStyle = 'rgba(18,17,16,.74)';
       ctx.fill();
+      if (clan) {
+        ctx.strokeStyle = clan.color;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
 
       // Tiny bone skull icon
       ctx.fillStyle = 'rgba(7, 9, 11, 0.9)';
@@ -2648,6 +2666,11 @@ export class MapRenderer {
     if (known && prov.library) yields.push('Library');
     if (known && prov.goldIncome) yields.push(`+${prov.goldIncome} Gold`);
     if (known && prov.ironIncome) yields.push(`+${prov.ironIncome} Iron`);
+    if (known && prov.passable !== false && !prov.isSea) {
+      lines.push({ text: `${heatName(climateOf(this.state.map, prov))}  ·  ${(prov.population || 0).toLocaleString()} people`, color: '#b9b2a4', size: 11 });
+    }
+    const work = known && prov.building && getWork(prov.building, owner?.factionId);
+    if (work) lines.push({ text: work.name, color: '#a9c08a', size: 12, bold: true });
     if (yields.length > 0) {
       lines.push({ text: yields.join('  ·  '), color: '#d9c496', size: 11, bold: false });
     }
@@ -2665,6 +2688,14 @@ export class MapRenderer {
       }
     }
 
+    const clans = new Map([indieInfo?.clan, ...(threats?.bands || []).map(b => b.clan && livingClan(this.state, b.clan.id))].filter(Boolean).map(c => [c.id, c]));
+    for (const c of clans.values()) {
+      lines.push({ text: c.homeId === prov.id ? `${c.lord}, ${c.kind === 'dragon' ? 'lair' : 'hold'}` : `Men of ${c.lord}`, color: light(c.color), size: 12.5, bold: true, gapTop: 5 });
+    }
+    if (!clans.size && (indieInfo || threats?.bands.length)) lines.push({ text: 'Scattered. They answer to nobody', color: '#a9a396', size: 11, gapTop: 5 });
+    if (known) for (const id of lootOf(prov)) lines.push({ text: `They keep ${ARTIFACTS_BY_ID[id]?.name}`, color: '#e2cd9f', size: 11, bold: true });
+    const locals = known && prov.ownerId ? (prov.militia || []).reduce((n, g) => n + g.count, 0) : 0;
+    if (locals) lines.push({ text: `Local guard (${countLabel(locals, prov.estimated)})`, color: '#b8b0a0', size: 11, gapTop: 5 });
     if (indieInfo && indieInfo.entries.length > 0) {
       lines.push({
         text: `${indieInfo.name || 'Independents'} (${countLabel(indieInfo.totalCount, prov.estimated)})`,

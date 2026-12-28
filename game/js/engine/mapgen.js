@@ -6,6 +6,7 @@ import { getUnitDef } from '../data/units.js';
 import { getSingleUnitPower, getUnitPower } from './gameState.js';
 import { settlePeoples } from '../data/peoples.js';
 import { BORN_WITH, DISCOVERIES, getUnitLore, LINKED_SITES } from '../data/discoveries.js';
+import { feeds, soilOf } from './land.js';
 import { describePeople } from '../data/independents.js';
 
 // ---------------------------------------------------------------------------
@@ -1099,6 +1100,7 @@ function buildGrid(preset, nationIds, factions, seed, rng) {
     }
     p.name = p.poi ? prefixes[Math.floor(index / names.length)] + names[index++ % names.length] : p.zoneName;
     p.population = (def?.population || (p.spire ? 3600 : 0)) + rng.int(90, 450);
+    p.population = Math.round(def?.population ? p.population * (.7 + .15 * soilOf(map, p)) : p.spire ? p.population : p.population * feeds(map, p));
     p.goldIncome = biome.goldBase * (p.poi ? 1 : .5) + (def?.goldBonus || 0);
     p.ironIncome = biome.ironBase + (def?.ironBonus || 0);
     if (capital) {

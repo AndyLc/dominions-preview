@@ -42,8 +42,8 @@ export function learnLore(state, nation, id, source, provinceId, addEvent) {
   if (!nation.lore || !LORE[id] || hasLore(nation, id)) return false;
   nation.lore.push(id);
   const units = unlockedBy(FACTIONS.find((f) => f.id === nation.factionId), id).map((u) => getUnitDef(u).name);
-  addEvent(state, 'research', `${nation.name} learns ${LORE[id].name} from ${source}. ${LORE[id].effect}${units.length ? ` Its castles can now raise ${units.join(' and ')}.` : ''}`,
-    { nationId: nation.id, provinceId });
+  addEvent(state, 'research', `${nation.name} learns ${LORE[id].name} from ${source}. ${LORE[id].effect}${units.length ? ` Castles can now raise ${units.join(' and ')}.` : ''}`,
+    { nationId: nation.id, provinceId, found: true });
   return true;
 }
 
@@ -57,7 +57,7 @@ function readSpellbook(state, tile, nation, addEvent) {
   progress[path] = (progress[path] || 0) + SPELLBOOK_POINTS;
   addEvent(state, 'research', unknown.length
     ? `A spellbook found at ${tile.name} opens ${MAGIC_PATHS[path].name} magic to ${nation.name}.`
-    : `Books found at ${tile.name} advance ${MAGIC_PATHS[path].name} magic.`, { nationId: nation.id, provinceId: tile.id });
+    : `Books found at ${tile.name} advance ${MAGIC_PATHS[path].name} magic.`, { nationId: nation.id, provinceId: tile.id, found: true });
 }
 
 /** Called each time a nation takes a site. */
@@ -87,7 +87,7 @@ export function claimHinterland(state, tile, nation, loserId = null) {
   const homes = new Set((state.wilds?.lairs || []).filter((l) => !l.cleared).map((l) => l.id));
   const taken = [];
   for (const t of tilesWithin(map, tile, radius)) {
-    if (!t.passable || t.structureAnchorId != null || isSite(t) || t.garrison?.length || held.has(t.id) || homes.has(t.id)) continue;
+    if (!t.passable || t.structureAnchorId != null || isSite(t) || t.garrison?.length || t.militia?.length || held.has(t.id) || homes.has(t.id)) continue;
     if (t.ownerId === nation.id || (t.ownerId && t.ownerId !== loserId)) continue;
     // A loser keeps the fields beside another of its places.
     if (t.ownerId && tilesWithin(map, t, 1).some((n) => n !== tile && n.ownerId === loserId && isSite(n))) continue;

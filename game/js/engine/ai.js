@@ -7,7 +7,7 @@ import { getUnitDef } from '../data/units.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
 import { DISCOVERIES, getLoreTroops, isUnitLocked, LORE } from '../data/discoveries.js';
 import {
-  acceptOffer, buildCitadel, castStrategicRitual, claimThrone, clearArmyMove, constructStructure,
+  acceptOffer, acceptTalk, buildCitadel, buildWork, raiseCapital, castStrategicRitual, claimThrone, clearArmyMove, constructStructure,
   equipArtifact, forgeArtifact, getArmyPower, getArmyTotalCount, getArtifactForgeCost,
   getAvailableArtifactsForNation, getAvailableRitualsForNation, getCitadelCost, getConstructionOptions,
   getProvinceDefensePower,
@@ -15,6 +15,7 @@ import {
   mergeArmiesInProvince, queueRecruit, removeRecruitItem, setArmyFormation, setArmyMove, setArmyStance,
   setCommanderDoctrine,
 } from './gameState.js';
+import { bestWorks, canHoldWork, nextCapital, workRoom } from './land.js';
 import { autoloadCommanderGems, isUnsearchedLand } from './gems.js';
 import { canEnterTile, floodGrid } from './grid.js';
 import { plannerStops } from './vision.js';
@@ -352,6 +353,24 @@ const LOCALS_FUND = 130;
 const WORKSHOP_FUND = 340;
 const LIBRARY_FUND = 310; // a Library, with enough left to go on mustering
 
+/** Raise the capital and put buildings where the land pays best. Early on, troops come first. */
+function manageLand(state, nation) {
+  if (state.turn < 3) return;
+  const seat = state.map.provinces[nation.capitalProvinceId], spare = 70 + Math.min(130, state.turn * 8);
+  const next = seat?.ownerId === nation.id && nextCapital(seat);
+  if (next && nation.gold >= next.gold + spare && nation.iron >= next.iron) raiseCapital(state, nation.id);
+  // Places that raiders have been through, or that pay well, get a wall of stakes.
+  if (state.turn >= 7 && nation.gold >= 60 + spare * 1.5 && nation.iron >= 10) {
+    const rich = state.map.provinces.filter((p) => p.ownerId === nation.id && p.poi && p.id !== seat?.id && canHoldWork(state, p) && !['hamlet', 'village', 'town'].includes(p.poi))
+      .sort((a, b) => (b.sackedAt || 0) - (a.sackedAt || 0) || (b.goldIncome + b.ironIncome) - (a.goldIncome + a.ironIncome) || a.id - b.id)[0];
+    if (rich) buildWork(state, rich.id, 'palisade', nation.id);
+  }
+  const { room, used } = workRoom(state, nation.id);
+  if (used >= room) return;
+  const best = bestWorks(state, nation.id, 1)[0];
+  if (best && nation.gold >= best.work.gold + spare * .6 && nation.iron >= best.work.iron) buildWork(state, best.tile.id, best.work.id, nation.id);
+}
+
 export function runAiTurn(state, nationId, rng) {
   const nation = state.nations[nationId];
   if (!nation || !nation.alive || nation.isPlayer) return;
@@ -361,6 +380,8 @@ export function runAiTurn(state, nationId, rng) {
   const ownedProvs = state.map.provinces.filter((p) => p.ownerId === nationId);
   const offer = pickOffer(nation, faction?.roster || []);
   if (offer) acceptOffer(state, nationId, offer.id);
+  const talk = nation.talks?.find((t) => t.kind === 'join' && nation.gold >= t.gold + 40);
+  if (talk) acceptTalk(state, nationId, talk.id);
   const myInitialArmies = state.armies.filter((a) => a.alive && a.nationId === nationId);
 
   // 0. Landless AI nations with surviving armies MUST aggressively retake a province instead of going dormant!
@@ -445,6 +466,7 @@ export function runAiTurn(state, nationId, rng) {
   // 3. Artifacts, Strategic Rituals, Recruitment & Citadels
   manageArtifacts(state, nation, myArmies);
   manageStrategicRituals(state, nation, ownedProvs, myArmies, rng);
+  manageLand(state, nation);
   buildWorkshop(state, nation, ownedProvs.filter((p) => isFortSpire(p.spire)), myArmies);
   manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmies, stranded, rng);
   recruitLocals(state, nation, myArmies, rng);

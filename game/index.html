@@ -276,7 +276,7 @@
             <span>Full visibility</span><i class="switch-track" aria-hidden="true"></i>
           </button>
 
-          <button id="btn-chronicle-strip" class="chronicle-strip" type="button" title="Open Battle Chronicle [B]">
+          <button id="btn-chronicle-strip" class="chronicle-strip" type="button" title="What happened last turn">
             <svg class="ui-icon chronicle-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M6 4.5h10.5a2.5 2.5 0 0 1 0 5H15v10a2.5 2.5 0 0 1-2.5 2.5H6a2.5 2.5 0 0 1 0-5h1.5V7a2.5 2.5 0 0 0-3-2.45"/>
               <path d="M9.5 10.5h3.5"/><path d="M9.5 14h3.5"/>
@@ -286,6 +286,9 @@
           </button>
           <div id="wanderers" class="wanderers hidden" role="group" aria-label="Wanderers at your court"></div>
         </div>
+
+        <section id="turn-report" class="turn-report hidden" aria-label="News of the turn"></section>
+        <div id="report-shade" class="report-shade"></div>
 
         <!-- Bottom-Left: commanders on the selected tile, and orders for the one picked -->
         <div id="host-dock" class="host-dock hidden"></div>

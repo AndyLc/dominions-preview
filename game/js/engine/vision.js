@@ -17,7 +17,7 @@ const SIGHT = { land: 2, landmark: 3, fort: 5, capital: 6, host: 4, flyers: 6 };
 // Facts that change as rivals plunder, build or settle, so they are kept as last seen.
 const LAND_FACTS = ['goldIncome', 'ironIncome', 'population'];
 // Rare enough that only the tiles that have them say so. Saves stay small.
-const LAND_MARKS = { looted: false, library: false, bookRead: false };
+const LAND_MARKS = { looted: false, library: false, bookRead: false, building: undefined, capLevel: undefined };
 const cache = new WeakMap();
 
 function hash(...parts) {
@@ -108,25 +108,37 @@ export function updateVision(state) {
     v.estimates.set(a.id, estimate);
     foreign.get(a.provinceId).push(estimate);
   }
-  for (const p of map.provinces) if (visible[p.id]) {
-    memory.lastSeen[p.id] = state.turn;
-    memory.owner[p.id] = p.ownerId ?? null;
-    memory.site[p.id] = p.poi ?? null;
-    memory.land[p.id] = Object.fromEntries([...LAND_FACTS, ...Object.keys(LAND_MARKS).filter((key) => p[key])].map((key) => [key, p[key]]));
-    const report = {};
-    if (p.ownerId !== me) {
-      if (p.garrison?.length) {
-        report.garrison = estimateUnits(state, v, `g${p.id}`, p, p.garrison);
-        report.people = p.people;
-      }
-      if (p.fortHp > 0) report.fortHp = p.fortHp;
-      const seen = foreign.get(p.id);
-      if (seen) report.hosts = seen.map(a => ({ nationId: a.nationId, count: countUnits(a.squads) + 1 }));
-    }
-    if (Object.keys(report).length) memory.reports[p.id] = report;
-    else delete memory.reports[p.id];
-  }
+  for (const p of map.provinces) if (visible[p.id]) writeReport(state, v, p, foreign.get(p.id));
   return v;
+}
+
+/** Writes down what the player now knows of a tile. */
+function writeReport(state, v, p, hosts) {
+  const { memory } = v, me = state.playerNationId;
+  memory.lastSeen[p.id] = state.turn;
+  memory.owner[p.id] = p.ownerId ?? null;
+  memory.site[p.id] = p.poi ?? null;
+  memory.land[p.id] = Object.fromEntries([...LAND_FACTS, ...Object.keys(LAND_MARKS).filter((key) => p[key])].map((key) => [key, p[key]]));
+  const report = {};
+  if (p.ownerId !== me) {
+    if (p.garrison?.length) {
+      report.garrison = estimateUnits(state, v, `g${p.id}`, p, p.garrison);
+      report.people = p.people;
+      if (p.clan) report.clan = p.clan;
+    }
+    if (p.militia?.length) report.militia = p.militia;
+    if (p.fortHp > 0) report.fortHp = p.fortHp;
+    if (hosts) report.hosts = hosts.map(a => ({ nationId: a.nationId, count: countUnits(a.squads) + 1 }));
+  }
+  if (Object.keys(report).length) memory.reports[p.id] = report;
+  else delete memory.reports[p.id];
+}
+
+/** Word reaches the player of a place and the ground around it, as if a scout had been there. */
+export function hearOf(state, tileId) {
+  const v = updateVision(state), { col, row } = state.map.provinces[tileId];
+  v.provinces = null;
+  for (const p of state.map.provinces) if (Math.abs(p.col - col) <= 1 && Math.abs(p.row - row) <= 1 && !v.visible[p.id]) writeReport(state, v, p);
 }
 
 /** Keep the present sight until the returned function is called, however much moves meanwhile. */
@@ -191,7 +203,8 @@ function estimateUnits(state, v, key, tile, units) {
   for (const u of units) {
     if (!(u.count > 0)) continue;
     const leader = getUnitDef(u.unitId)?.isCommander;
-    if (units.length > 1 && u.count / total < (leader ? .5 : .15) && near > 1 && roll(`miss${u.unitId}`) < .45) continue;
+    // Everyone knows when a warlord is at home.
+    if (!(leader && tile.clan) && units.length > 1 && u.count / total < (leader ? .5 : .15) && near > 1 && roll(`miss${u.unitId}`) < .45) continue;
     const count = leader ? u.count : roundCount(u.count * overall * Math.exp((roll(u.unitId) - .5) * spread));
     seen.push({ ...u, count });
   }
@@ -232,7 +245,7 @@ function knownTile(state, v, p) {
     ...(changed && { poi, spire: poi === null ? null : p.spire }),
     // Nobody knows of a gate, or where it leads, before they have seen it.
     ...(p.link != null && !memory.lastSeen[p.id] && { link: null, neighbors: p.neighbors.filter((id) => id !== p.link) }),
-    ownerId, garrison: report.garrison || [], people: report.people || null, fortHp: report.fortHp || 0,
+    ownerId, garrison: report.garrison || [], people: report.people || null, clan: report.clan, treasure: null, militia: report.militia || [], fortHp: report.fortHp || 0,
     dominantNationId: ownerId, estimated: true, recruitQueue: [], recruitLoop: false, training: [],
   });
 }
@@ -270,7 +283,7 @@ export function knownState(state) {
     armies: state.armies.map(a => a.nationId === me ? a : a.alive !== false && v.estimates.get(a.id)).filter(Boolean),
     warbands: (state.warbands || []).filter(b => b.alive && v.visible[b.provinceId] && (!b.hidden || nearestHost(v, state.map.provinces[b.provinceId]) <= 1)).map(b => knownBand(state, v, b)),
     ...(state.wilds?.lairs && { wilds: { ...state.wilds, lairs: knownHomes(state, v), nextEvent: null } }),
-    events: state.events?.filter(e => !e.nationId || e.nationId === me || PUBLIC_EVENTS.has(e.category) ||
+    events: state.events?.filter(e => !(e.nationId || e.foeId || e.battleId) || e.nationId === me || e.foeId === me || PUBLIC_EVENTS.has(e.category) ||
       (e.provinceId != null && v.memory.lastSeen[e.provinceId] >= e.turn)),
   };
   cache.set(known, { ...v, known });

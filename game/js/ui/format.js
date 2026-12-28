@@ -6,7 +6,7 @@ import { tileSight, UNSEEN } from '../engine/vision.js';
 import { UNITS } from '../data/units.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { PEOPLES } from '../data/peoples.js';
-import { POI_TYPES, TERRAIN_TYPES } from '../data/constants.js';
+import { MAGIC_PATHS, POI_TYPES, TERRAIN_TYPES } from '../data/constants.js';
 
 export const troopsIn = (army) => (army?.squads || []).filter((s) => s.count > 0);
 
@@ -57,6 +57,81 @@ export function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+/** What an item adds, in a line. */
+export function bonusText(bonuses = {}) {
+  const labels = {
+    att: 'attack',
+    def: 'defence',
+    str: 'strength',
+    prot: 'armor',
+    prec: 'precision',
+    hp: 'HP',
+    mr: 'magic resistance',
+    morale: 'morale',
+    regen: 'regeneration',
+    ap: 'speed',
+    fireRes: 'fire resistance',
+    coldRes: 'cold resistance',
+    shockRes: 'shock resistance',
+    poisonRes: 'poison resistance',
+    fear: 'Fear',
+    awe: 'Awe',
+    research: 'research',
+    flying: 'flies',
+    siege: 'damage to walls',
+  };
+  return Object.entries(bonuses)
+    .filter(([, v]) => v)
+    .flatMap(([k, v]) => k === 'pathBoost'
+      ? Object.entries(v).map(([path, boost]) => `+${boost} ${MAGIC_PATHS[path].name} magic`)
+      : v === true ? labels[k] || k : `${v > 0 ? '+' : ''}${v} ${labels[k] || k}`)
+    .join(' · ');
+}
+
+/** What an item does in a fight, and what it adds. */
+export function gearText(art) {
+  const parts = [];
+  if (art.weaponStats) {
+    const ws = art.weaponStats;
+    const typeStr = Array.isArray(ws.types)
+      ? ws.types.map((t) => t.charAt(0).toUpperCase() + t.slice(1)).join('/')
+      : (ws.type || 'slash').replace(/^\w/, (c) => c.toUpperCase());
+    let wStr = `Dmg ${ws.dmg} ${typeStr}`;
+    if (ws.range) wStr += ` · Rng ${ws.range}`;
+    else wStr += ` · Len ${ws.length ?? 2}`;
+    if (ws.an) wStr += ' · AN';
+    else if (ws.ap) wStr += ' · AP';
+    if (ws.aoe) wStr += ` · AoE ${ws.aoe}`;
+    parts.push(wStr);
+  }
+  if (art.shieldStats) {
+    const sh = art.shieldStats;
+    parts.push(`Parry ${sh.parry} · Shield Prot ${sh.prot}${sh.enc ? ` · Enc +${sh.enc}` : ''}`);
+  }
+  if (art.armorStats) {
+    const ar = art.armorStats;
+    const aParts = [];
+    if (ar.bodyProt) aParts.push(`Body Prot ${ar.bodyProt}`);
+    if (ar.headProt) aParts.push(`Head Prot ${ar.headProt}`);
+    if (ar.enc) aParts.push(`Enc ${ar.enc > 0 ? '+' : ''}${ar.enc}`);
+    if (ar.defPenalty) aParts.push(`Def -${ar.defPenalty}`);
+    if (aParts.length) parts.push(aParts.join(' · '));
+  }
+  const bonusStr = bonusText(art.bonuses);
+  if (bonusStr) parts.push(bonusStr);
+  return parts.join(' | ') || art.desc || '';
+}
+
+/** News about the player's own realm, told as he would tell it. */
+export function ourWords(text, name) {
+  return text
+    .replaceAll(`${name}'s`, 'our')
+    .replace(new RegExp(`^our`), 'Our')
+    .replace(new RegExp(`(^|[.!] )${name} (\\w+)`, 'g'), (_, start, verb) =>
+      `${start}We ${{ has: 'have', was: 'were' }[verb] || verb.replace(/^(forge|cast|claim|raise|learn|reach|discover|open|enter|batter)(?:e?s)$/, '$1')}`)
+    .replaceAll(name, 'us');
+}
+
 export function tileDetails(tile) {
   const def = POI_TYPES[tile.poi];
   const terrain = TERRAIN_TYPES[tile.terrain] || {};
@@ -79,7 +154,6 @@ export function tileDetails(tile) {
   }
   if (tile.library) details.push('Library');
   if (def?.researchBonus) details.push(`+${def.researchBonus} research`);
-  if (def?.population) details.push(`${tile.population.toLocaleString()} people`);
   return `<div class="muted-note">${details.map(escapeHtml).join(' · ')}${def ? `<br>${escapeHtml(tile.looted ? 'Treasury plundered.' : def.desc)}` : ''}</div>`;
 }
 

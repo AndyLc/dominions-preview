@@ -2,6 +2,7 @@
 import { frontierMask, tileAt, tileCorners, getStructureAnchor, structureCenter } from '../engine/grid.js';
 import { buildLandmarks } from './landmarks.js';
 import { buildHomes, mapHomes } from './homes.js';
+import { livingClan } from '../engine/warlords.js';
 
 export const STRATEGIC_PITCH = 48;
 export const TILTED_PITCH = 34;
@@ -962,7 +963,7 @@ export class Map3D {
       return `${p.id}:${p.poi}:${owner?.color}:${owner?.secondaryColor}`;
     }).join('|');
     const homes = mapHomes(state).sort((a,b) => a.id-b.id);
-    const homeSig = homes.map(h => `${h.id}:${h.look}:${Boolean(h.cleared)}`).join('|');
+    const homeSig = homes.map(h => `${h.id}:${h.look}:${Boolean(h.cleared)}:${h.color || ''}`).join('|');
     if (siteSig !== this.lastSites || homeSig !== this.lastHomes) {
       if (siteSig !== this.lastSites) {
         this.poiBatch = buildLandmarks(map, state.nations, (x,z) => this.getElevation(x,z));
@@ -983,7 +984,7 @@ export class Map3D {
       this.lastCohorts = cohorts;
       this.lastInk = null;
     }
-    const inkSig = state.playerNationId + provinces.map(p => p.ownerId).join('|');
+    const inkSig = state.playerNationId + provinces.map(p => p.ownerId || p.clan).join('|') + state.wilds?.clans?.map(c => c.alive);
     if (inkSig !== this.lastInk) {
       this._bakeInk(map, state);
       this.lastInk = inkSig;
@@ -1462,6 +1463,25 @@ export class Map3D {
         ctx.beginPath();
         ctx.ellipse(x - SUN[0]*r, z - SUN[2]*r, r*1.18, r*.51, SHADOW_AZIMUTH, 0, 2*Math.PI);
         ctx.fill();
+      }
+    }
+    // Land held by a warlord's men: a wash of his colour inside a dashed line.
+    for (const p of map.provinces) {
+      const clan = !p.ownerId && livingClan(state,p.clan);
+      if (!clan) continue;
+      const corners = this.borders.get(p.id);
+      trace(ctx,corners);
+      ctx.globalAlpha = .2;
+      ctx.fillStyle = clan.color;
+      ctx.fill();
+      for (let i=0; i<4; i++) {
+        const q = tileAt(map,p.col+[0,1,0,-1][i],p.row+[-1,0,1,0][i]);
+        if (q && !q.ownerId && q.clan === p.clan) continue;
+        trace(ctx,[corners[i],corners[(i+1)%4]],false);
+        stroke('#17110d',6.6,.6);
+        ctx.setLineDash([12,11]);
+        stroke(clan.color,4.2,1);
+        ctx.setLineDash([]);
       }
     }
     const realms = new Uint16Array(map.cols * map.rows * 4);

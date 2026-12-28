@@ -11,20 +11,23 @@ import { countLabel, tileReport, tileSight, REMEMBERED, UNSEEN } from '../engine
 import { getHomePortrait, getPoiPortrait } from '../render/poiPortraits.js';
 import { commandersOn } from './commandPanel.js';
 import { bannerOf, cost, escapeHtml, tileDetails, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
+import { lootOf } from '../data/treasures.js';
 import { icon, pathIcon } from './icons.js';
-import { inspectInto, unitKind } from './unitCard.js';
+import { capitalHtml, clanHtml, lordGear, landFactsHtml, militiaHtml, treasureHtml, worksHtml } from './landPanel.js';
+import { inspectInto, itemsAttr, unitKind, veteranAttr } from './unitCard.js';
 
-const TILE_ORDERS = ['claim', 'build', 'construct'];
+const TILE_ORDERS = ['claim', 'build', 'construct', 'work', 'capital'];
 
 /** One named group on a tile that is not ours, with a row to inspect for each kind of unit in it. */
-function groupHtml({ name, kind = '', doing = '', desc = '', units, count, estimated = false, banner = '', threat = false }) {
+function groupHtml({ name, kind = '', doing = '', desc = '', units, count, estimated = false, banner = '', threat = false, clan = null }) {
   const row = (u) => {
     const unit = getUnitDef(u.unitId);
     if (!unit) return '';
+    const lord = clan?.unitId === u.unitId ? clan : null;
     return `
-      <li><button class="foe-unit" data-inspect="${escapeHtml(u.unitId)}" data-banner="${escapeHtml(banner)}" type="button">
+      <li><button class="foe-unit" data-inspect="${escapeHtml(u.unitId)}" data-banner="${escapeHtml(banner)}"${lord ? itemsAttr(lordGear(lord)) + veteranAttr(lord) : ''} type="button">
         <img src="${unitArt(unit, bannerOf(banner))}" alt="" />
-        <span class="foe-name">${escapeHtml(u.name || unit.name)}</span>
+        <span class="foe-name">${escapeHtml(u.name || lord?.lord || unit.name)}</span>
         <span class="foe-role">${escapeHtml(unitKind(unit))}</span>
         <span class="num">${countLabel(u.count, estimated && u.count > 1)}</span>
       </button></li>`;
@@ -84,7 +87,7 @@ export class TilePanel {
     const scroll = moved ? 0 : this.body.scrollTop;
     this.body.innerHTML = [
       this._tileOrdersHtml(state, tile),
-      this._threatsHtml(),
+      this._threatsHtml(state, tile),
       own
         ? this._holdingHtml(state, tile, here.find((a) => a.nationId === playerId && GameState.isGarrisonArmy(a)))
         : this._foreignHtml(state, tile, here.filter((a) => a.nationId !== playerId)),
@@ -127,7 +130,7 @@ export class TilePanel {
       ? ''
       : owner
         ? `<span class="badge badge-crimson">${escapeHtml(owner.name)}</span>`
-        : unseen ? '' : '<span class="badge">Independent</span>';
+        : unseen ? '' : this._folkBadge(tile);
 
     const yields = [];
     if (!unseen) {
@@ -144,6 +147,14 @@ export class TilePanel {
       <span class="tile-kind">${escapeHtml(unseen ? '' : kind)}</span>${holder}
       <span class="tile-yields num">${yields.join('')}</span>
     `;
+  }
+
+  /** Whether those who live here answer to a warlord, or to nobody. */
+  _folkBadge(tile) {
+    const { clan, lair, bands } = this.threats;
+    if (clan) return `<span class="badge badge-clan" style="--people:${clan.color}">${icon('flag', 10)}${escapeHtml(clan.short)}</span>`;
+    return GameState.getProvinceIndieInfo(tile).hasIndies || lair?.active || bands.length
+      ? '<span class="badge" title="They answer to no warlord">Scattered</span>' : '<span class="badge">Unclaimed</span>';
   }
 
   _gemChips(state, tile, own, poi) {
@@ -167,6 +178,7 @@ export class TilePanel {
     const order = state.orders[at];
     const text = order.kind === 'claim'
       ? 'Claiming the throne'
+      : order.kind === 'work' || order.kind === 'capital' ? `Building ${order.label.split(',')[0]}`
       : `Building ${GameState.getConstructionOptions(state.nations[order.nationId]).find((c) => c.id === (order.structureKind || 'citadel'))?.name}`;
     return `
       <div class="march-cue active search-cue">
@@ -184,9 +196,11 @@ export class TilePanel {
     const guards = troopTotal(garrison);
     const inTraining = [...queue, ...(tile.training || [])].reduce((n, it) => n + (it.count || 1), 0);
     const units = info.canRecruit ? info.units.map(getUnitDef).filter(Boolean) : [];
-    if (!units.length && !guards) return '';
+    const local = militiaHtml(tile), capital = capitalHtml(state, tile);
+    if (!units.length && !guards) return `${local ? `<section class="tile-section">${local}</section>` : ''}${capital}`;
     return `
       <section class="tile-section">
+        ${local}
         <div class="holding-line num">
           <span>${guards ? `Garrison of ${guards}` : 'No garrison'}</span>
           ${inTraining ? `<span>${inTraining} in training</span>` : ''}
@@ -197,21 +211,31 @@ export class TilePanel {
         <button class="btn ${units.length ? 'btn-bronze' : 'btn-line'}" data-action="open-muster" type="button"
           title="Recruit, move troops and plan battles [R]">${icon('helmet', 14)} <span>${units.length ? 'Recruit' : 'Manage troops'}</span></button>
       </section>
+      ${capital}
     `;
   }
 
   // ---- dangers nearby ------------------------------------------------------
 
-  _threatsHtml() {
-    const { lair, bands, pillagedTurns } = this.threats;
+  _threatsHtml(state, tile) {
+    const { clan, lair, bands, pillagedTurns } = this.threats;
+    const lords = new Map([clan, ...bands.map((b) => b.clan)].filter(Boolean).map((c) => [c.id, c]));
     return [
+      ...[...lords.values()].map((c) => clanHtml(state, { clan: c, here: this._lordIsHere(c, tile) }, tile)),
       lair ? this._lairHtml(lair) : '',
       ...bands.map((band) => groupHtml({
         name: band.name, kind: band.people, desc: band.desc, count: band.count, estimated: band.estimated, threat: band.threat, banner: band.color,
-        doing: `${band.intent}${band.home ? `, from ${band.home}` : ''}`, units: band.units,
+        doing: `${band.intent}${band.home ? `, from ${band.home}` : ''}`, units: band.units, clan: band.lord ? band.clan : null,
       })),
       pillagedTurns > 0 ? `<div class="tile-note pillaged">${icon('flame', 13)} Pillaged. No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.</div>` : '',
     ].join('');
+  }
+
+  /** Whether the warlord himself is on this tile, or null when that cannot be told from here. */
+  _lordIsHere(clan, tile) {
+    const { bands, lordHome } = this.threats, his = bands.filter((b) => b.clan?.id === clan.id);
+    if (his.some((b) => b.lord)) return true;
+    return clan.homeId === tile.id || lordHome ? lordHome : his.length ? false : null;
   }
 
   _lairHtml(lair) {
@@ -220,7 +244,7 @@ export class TilePanel {
       : lair.nextRaidIn <= 1 ? 'The next band is about to set out.' : `The next band sets out in about ${lair.nextRaidIn} turns.`;
     return `
       <section class="lair${lair.threat ? ' is-threat' : ''}">
-        <header><h3>${escapeHtml(lair.people)}</h3><span class="lair-mood">${lair.threat ? MOOD_LABEL.hostile : MOOD_LABEL[lair.mood]}</span>
+        <header><h3>${escapeHtml(lair.people)}</h3><span class="lair-mood">${this.threats.clan?.truce ? 'At peace with you' : lair.threat ? MOOD_LABEL.hostile : MOOD_LABEL[lair.mood]}</span>
           ${lair.numbers ? `<span class="lair-numbers" title="How many live here. A crowded home sends out more, and settles new ground.">${lair.numbers}</span>` : ''}</header>
         <p>${escapeHtml(lair.desc)}</p>
         <ul>${lair.habits.map((h) => `<li>${escapeHtml(h)}</li>`).join('')}</ul>
@@ -252,10 +276,11 @@ export class TilePanel {
       const nation = state.nations[host.nationId];
       groups.push(groupHtml({ name: `${nation?.name || 'Unknown'} host`, doing: 'May have moved on', units: [], count: host.count, estimated: true }));
     }
+    const { clan } = this.threats;
     if (indie.hasIndies) {
       groups.push(groupHtml({
-        name: indie.name || 'Independents', kind: indie.people, desc: this.threats.lair?.active ? '' : indie.peopleDesc, banner: indie.color || '',
-        units: indie.units, count: indie.totalCount, estimated,
+        name: indie.name || 'Independents', kind: indie.people, desc: this.threats.lair?.active || clan ? '' : indie.peopleDesc, banner: clan?.color || indie.color || '',
+        units: indie.units, count: indie.totalCount, estimated, clan,
       }));
     }
     const note = report
@@ -268,6 +293,7 @@ export class TilePanel {
       <section class="tile-section">
         ${note}
         ${groups.join('') || '<div class="stack-none">No garrison seen</div>'}
+        ${lootOf(tile).map((id) => treasureHtml(id)).join('')}
       </section>
     `;
   }
@@ -282,10 +308,12 @@ export class TilePanel {
       : '';
     return `
       ${claim}
+      ${worksHtml(state, tile, own)}
       ${this._discoveryHtml(state, tile, own)}
       <footer class="land-note">
         ${crossing ? `<div class="crossing-note">${icon('warning', 13)}<span>${crossing}</span></div>` : ''}
         ${sites.map((s) => `<div class="site-line" style="--path:${MAGIC_PATHS[s.path]?.color}">${pathIcon(s.path, 13)}<strong>${escapeHtml(s.name)}</strong><span class="num">+${s.gemIncome || 1} each turn</span></div>`).join('')}
+        ${landFactsHtml(state, tile)}
         ${tileDetails(tile)}
       </footer>
     `;

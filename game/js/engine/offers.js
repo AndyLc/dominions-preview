@@ -65,6 +65,15 @@ function pickWeighted(rng, rows) {
 
 const squadCost = (squads) => squads.reduce((n, s) => n + (getUnitDef(s.unitId)?.costGold || 0) * s.count, 0);
 
+/** A name for someone. The unit's own description says which names fit. */
+export function nameFor(rng, unitId) {
+  const desc = getUnitDef(unitId)?.desc || '';
+  const she = /\b(she|her|queen|woman)\b/i.test(desc) || (!/\b(he|his|him)\b/i.test(desc) && rng.chance(.5));
+  return `${rng.pick(she ? GIVEN.she : GIVEN.he)} ${rng.pick(she ? BYNAME.filter((b) => b !== 'Saltbeard') : BYNAME)}`;
+}
+
+export const isShe = (name) => GIVEN.she.includes(name.split(' ')[0]);
+
 function rollOffer(state, nation, rng) {
   const missing = Object.keys(TEACHERS).filter((id) => nation.lore && !nation.lore.includes(id));
   let kind = pickWeighted(rng, WEIGHTS);
@@ -95,10 +104,7 @@ function rollOffer(state, nation, rng) {
     offer.squads = [{ unitId, count: Math.max(2, Math.round(worth / getUnitDef(unitId).costGold)), xp: 16 }];
     price = getUnitDef(offer.unitId).costGold * .6 + squadCost(offer.squads) * .85;
   }
-  // The unit's own description says which names fit.
-  const desc = getUnitDef(offer.unitId).desc || '';
-  const she = /\b(she|her|queen|woman)\b/i.test(desc) || (!/\b(he|his|him)\b/i.test(desc) && rng.chance(.5));
-  offer.name = `${rng.pick(she ? GIVEN.she : GIVEN.he)} ${rng.pick(she ? BYNAME.filter((b) => b !== 'Saltbeard') : BYNAME)}`;
+  offer.name = nameFor(rng, offer.unitId);
   offer.gold = rng.chance(JOINS_FREE[kind]) ? 0 : Math.round(price / 5) * 5;
   return offer;
 }

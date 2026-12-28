@@ -6,7 +6,9 @@ import { getUnitDef } from '../data/units.js';
 import { getIndependent, homelands, whoIs } from '../data/independents.js';
 import { floodGrid, fortGround, tileMoveCost } from './grid.js';
 import { getSeasonForTurn, getUnitPower } from './gameState.js';
+import { militiaPower } from './militia.js';
 import { inSight, tileSight, VISIBLE } from './vision.js';
+import { hasTruce, livingClan, returnLord, settleClan } from './warlords.js';
 
 export const DEFAULT_WILDS = 'wild';
 
@@ -54,6 +56,7 @@ export function bandsOn(state, tileId) {
 
 /** Whether this band attacks the nation's land and hosts on sight. */
 export function isThreat(state, band, nationId) {
+  if (hasTruce(state, band.clan, nationId)) return false;
   return getIndependent(band.kind).mood === 'hostile' || Boolean(band.angry) ||
     (state.wilds?.grudges?.[band.kind]?.[nationId] || 0) > state.turn;
 }
@@ -126,6 +129,7 @@ export function survey(state, H) {
     bandAt: new Map(state.warbands.filter(b => b.alive).map(b => [b.provinceId, b])),
     walls: new Set(provinces.filter(p => p.ownerId && p.fortHp > 0).map(p => p.id)),
     fortGround: fortGround(state.map),
+    guards: new Map(provinces.filter(p => p.ownerId && p.militia).map(p => [p.id, militiaPower(p)])),
     owned: new Set(provinces.filter(p => p.ownerId).map(p => p.id)),
     // Early on, bands keep clear of the land around every capital.
     shunned: new Set(state.turn < levelOf(state).quiet
@@ -135,11 +139,14 @@ export function survey(state, H) {
   };
 }
 
+/** Everything that would have to be beaten to stand on a tile: hosts and the local guard. */
+const defence = (W, id) => (W.power.get(id) || 0) + (W.guards.get(id) || 0);
+
 /** Ground a band may stop on. Hosts must be able to reach it, except out at sea. */
 export function canRest(W, id, K = null, trespass = true) {
   const p = W.state.map.provinces[id];
   if (isWater(p) ? !K?.caps?.sea : !p.passable) return false;
-  return !W.hosts.has(id) && !W.bandAt.has(id) && !W.walls.has(id) && !W.shunned.has(id) &&
+  return !W.hosts.has(id) && !W.guards.has(id) && !W.bandAt.has(id) && !W.walls.has(id) && !W.shunned.has(id) &&
     (p.ownerId ? trespass : !p.garrison?.length) && W.sea[id] <= (K?.inland ?? 9);
 }
 
@@ -166,12 +173,15 @@ export function retire(W, band, cameHome = false) {
   const { state } = W, home = getHome(state, band.lairId), slain = !band.alive;
   Object.assign(band, { alive: false, gone: true });
   if (W.bandAt.get(band.provinceId) === band) W.bandAt.delete(band.provinceId);
+  const lost = band.lord && returnLord(state, band);
+  if (lost) W.H.lordFell(lost, state.map.provinces[band.provinceId]);
   if (!isActive(state, home)) return;
   // The dead at home are missed: a people that keeps losing its bands dies out.
-  if (slain) cull(state, home, .12);
+  if (slain && home.clan) home.pop = Math.max(.1, home.pop - .12);
+  else if (slain) cull(state, home, .12);
   if (!cameHome) return;
   const back = Math.min(1, getBandPower(band) / Math.max(1, band.startPower || 1));
-  home.pop = Math.min(1, home.pop + BAND_COST * back + (band.captives || 0) * .2);
+  home.pop = Math.min(1, home.pop + (home.clan ? .2 : BAND_COST) * back + (band.captives || 0) * .2);
   if (band.captives) home.captives = (home.captives || 0) + band.captives;
   const tile = state.map.provinces[home.id];
   if (band.commanderUnitId && getIndependent(band.kind).solitary && !tile.garrison.some(g => g.unitId === band.commanderUnitId)) {
@@ -220,7 +230,9 @@ export function cull(state, home, part) {
 /** The band moves in: it becomes the garrison, and the place sends out bands of its own. */
 export function settleSite(W, band, tile) {
   const { state } = W, K = whoIs(band);
-  const line = [...(band.commanderUnitId ? [{ unitId: band.commanderUnitId, count: 1 }] : []), ...band.squads];
+  // A lord who still has his hold goes back there and leaves his men in charge.
+  const lordStays = band.lord && !isActive(state, getHome(state, livingClan(state, band.clan)?.homeId));
+  const line = [...(band.commanderUnitId && (!band.lord || lordStays) ? [{ unitId: band.commanderUnitId, count: 1 }] : []), ...band.squads];
   tile.garrison = isWater(tile) ? [] : line.filter(s => s.count > 0).map(s => ({ unitId: s.unitId, count: s.count }));
   tile.people = isWater(tile) ? null : { id: band.people || band.kind, name: band.name };
   state.wilds.lairs = state.wilds.lairs.filter(l => l.id !== tile.id);
@@ -231,6 +243,8 @@ export function settleSite(W, band, tile) {
   };
   if (band.element) home.element = band.element;
   state.wilds.lairs.push(home);
+  delete tile.clan;
+  if (band.clan) settleClan(state, band, home, tile);
   // Homeless kin gather round the new fire.
   for (const b of state.warbands) {
     if (b.alive && b !== band && b.kind === band.kind && !isActive(state, getHome(state, b.lairId))) b.lairId = tile.id;
@@ -259,6 +273,7 @@ export function* fightHosts(W, band, tile, bandAttacks) {
     if (!byNation.has(a.nationId)) byNation.set(a.nationId, []);
     byNation.get(a.nationId).push(a);
   }
+  if (W.guards.has(tile.id) && tile.ownerId && !byNation.has(tile.ownerId)) byNation.set(tile.ownerId, []);
   let won = true;
   band.hidden = false;
   for (const [nationId, armies] of byNation) {
@@ -266,6 +281,8 @@ export function* fightHosts(W, band, tile, bandAttacks) {
     if (!won) break;
   }
   Object.assign(W, surveyHosts(state, H));
+  if (tile.militia) W.guards.set(tile.id, militiaPower(tile));
+  else W.guards.delete(tile.id);
   return won && band.alive;
 }
 
@@ -352,6 +369,51 @@ function layWaste(W, band, tile) {
   else W.wasted.set(key, { band, nationId: tile.ownerId, tiles: [tile] });
 }
 
+const RUINED = 8; // turns in which a second sack finishes a place
+
+/** A band stands in an undefended place. It takes the gold at once; those who hold land take the place next turn. */
+function sack(W, band, tile) {
+  const { state, H } = W, K = getIndependent(band.kind), keeps = K.holds && state.turn >= levelOf(state).quiet;
+  const meta = { nationId: tile.ownerId, provinceId: tile.id, raid: 'sacked' };
+  if (isCapital(state, tile) || W.walls.has(tile.id)) return;
+  if (!keeps && tile.sackedAt && state.turn - tile.sackedAt <= RUINED && tile.sackedAt !== state.turn) {
+    if (K.captors) band.captives = Math.min(3, (band.captives || 0) + 1);
+    W.wasted.delete(`${band.id}|${tile.ownerId}`);
+    H.loseSite(tile, band, true);
+    W.owned.delete(tile.id);
+    delete tile.sackedAt;
+    band.order = { type: 'prowl', targetId: null };
+    return;
+  }
+  const gold = H.rob(tile, band), until = state.turn + levelOf(state).waste;
+  layWaste(W, band, tile);
+  W.wasted.delete(`${band.id}|${tile.ownerId}`);
+  tile.pillagedUntil = Math.max(tile.pillagedUntil || 0, until);
+  tile.sackedAt = state.turn;
+  state.wilds.stats.sacked = (state.wilds.stats.sacked || 0) + 1;
+  const took = gold ? ` and carried off ${gold} gold` : '';
+  H.addEvent('conquest', keeps
+    ? `${band.name} overran ${tile.name}${took}. Drive them out this turn or they will keep it.`
+    : `${band.name} sacked ${tile.name}${took}. It is still ours but pays nothing for ${levelOf(state).waste} turns. A second sack will empty it.`, meta);
+  band.order = { type: 'sack', targetId: tile.id };
+}
+
+const CAMPED = 3; // turns a warlord stays outside a capital
+/** A warlord too weak to storm a capital sits outside it and lives off its people until he is driven away. */
+function harry(W, band, seat) {
+  const { state, H } = W, days = (band.order.days || 0) + 1, nation = state.nations[seat.ownerId];
+  const gold = H.rob(seat, band, Math.min(90, Math.round(20 + Math.max(0, nation?.gold || 0) * .12)));
+  layWaste(W, band, state.map.provinces[band.provinceId]);
+  W.wasted.delete(`${band.id}|${seat.ownerId}`);
+  state.wilds.stats.harried = (state.wilds.stats.harried || 0) + 1;
+  const took = gold ? ` and took ${days > 1 ? 'another ' : ''}${gold} gold from its people` : '';
+  H.addEvent('conquest', days >= CAMPED ? `${band.name} broke camp outside ${seat.name}${took}. They are going home with the spoils.`
+    : `${band.name} ${days > 1 ? 'are still' : 'have made camp'} outside ${seat.name}${took}. They will stay until someone drives them off.`,
+  { nationId: seat.ownerId, provinceId: band.provinceId, raid: 'sacked' });
+  if (days >= CAMPED) fallBack(W, band);
+  else band.order = { type: 'harry', targetId: seat.id, camped: true, days };
+}
+
 /** A fallen fort that nobody means to keep: strip it, take people, go home. */
 function plunder(W, band, K, fort) {
   if (K.captors) band.captives = Math.min(3, (band.captives || 0) + 1);
@@ -374,6 +436,7 @@ function batter(W, band, fort) {
 // Choosing what to do
 // ---------------------------------------------------------------------------
 
+const OTHERS_REACH = 10; // how far a warlord's men go for a realm that is not his chosen victim
 const DEFAULT_WANTS = { land: 1, rich: .5, site: 3, hosts: 4, corpses: 0 };
 
 /** Land, settlements and hosts of the kingdoms. */
@@ -382,31 +445,39 @@ function* nationTargets(W, band, K, power, flood) {
   const { state } = W, L = levelOf(state), home = state.map.provinces[band.lairId];
   const quarrels = new Set(grudgesOf(state, band.kind)), angry = K.mood === 'hostile' || Boolean(band.angry);
   const raidReach = angry ? Math.max(K.range, K.mood === 'hostile' ? 0 : 12) : quarrels.size ? Math.max(8, K.range) : 0;
+  const clan = livingClan(state, band.clan), sworn = id => clan && hasTruce(state, clan.id, id);
   const guardReach = K.sea ? K.range : Math.min(K.range, 3), wants = K.wants || DEFAULT_WANTS;
   for (const tile of state.map.provinces) {
     const cost = flood.cost[tile.id];
     if (!Number.isFinite(cost) || W.shunned.has(tile.id) || W.sea[tile.id] > (K.inland ?? 9)) continue;
-    const defence = W.power.get(tile.id) || 0;
-    if (!tile.ownerId && !defence) continue;
+    const hosts = W.power.get(tile.id) || 0, held = defence(W, tile.id);
+    if (!tile.ownerId && !hosts) continue;
+    if (clan && (sworn(tile.ownerId) || W.hosts.get(tile.id)?.some(a => sworn(a.nationId)))) continue;
     const foe = angry || quarrels.has(tile.ownerId) || Boolean(W.hosts.get(tile.id)?.some(a => quarrels.has(a.nationId)));
     // Those who only guard their home strike at hosts nearby, and leave owned land alone. The sea knows no borders.
-    if (chebyshev(tile, home) > (foe ? raidReach : guardReach) || (!foe && (!defence || (tile.ownerId && !K.sea)))) continue;
-    if (!defence && !tile.poi && (tile.pillagedUntil || 0) > state.turn) continue;
+    if (chebyshev(tile, home) > (foe ? (!clan ? raidReach : clan.near && clan.near !== tile.ownerId ? Math.min(OTHERS_REACH, raidReach) : Math.max(14, raidReach)) : guardReach) || (!foe && (!hosts || (tile.ownerId && !K.sea)))) continue;
+    if (!hosts && !tile.poi && (tile.pillagedUntil || 0) > state.turn) continue;
     const walled = W.walls.has(tile.id);
-    if (defence * (walled ? 1.4 : 1) * L.odds >= power) continue;
+    if (band.lord && clan?.near === tile.ownerId && isCapital(state, tile) && !canBesiege(state, tile, power)) {
+      if ((W.danger.get(tile.id) || 0) < power * 2.5) yield { tile, cost, worth: 9, type: 'harry' };
+      continue;
+    }
+    if (held * (walled ? 1.4 : 1) * L.odds >= power) continue;
     if (walled && tile.id === band.provinceId) continue;
     if (walled && !(foe && canBesiege(state, tile, power))) continue;
-    if (band.hidden && (!defence || cost > 4)) continue;
+    if (band.hidden && (!hosts || cost > 4)) continue;
     const rich = (tile.goldIncome || 0) * .5 + (tile.ironIncome || 0) * .4;
-    let worth = (tile.ownerId ? wants.land + rich * wants.rich + (tile.poi ? wants.site : 0) : 0) + (defence ? wants.hosts : 0) +
+    let worth = (tile.ownerId ? wants.land + rich * wants.rich + (tile.poi ? wants.site : 0) : 0) + (hosts ? wants.hosts : 0) +
       Math.min(4, (tile.corpses || 0) * wants.corpses) + (tile.id === band.lairId ? 5 : 0) + (foe ? 0 : 4);
-    if ((W.danger.get(tile.id) || 0) - defence > power * 1.3) worth *= .3;
-    yield { tile, cost, worth, type: walled ? 'siege' : defence ? 'hunt' : 'raid' };
+    // A warlord has one victim in mind, and troubles others only when they are on his way.
+    if (clan?.near && state.nations[clan.near]?.alive !== false) worth = clan.near === tile.ownerId ? worth + 4 : worth * .4;
+    if ((W.danger.get(tile.id) || 0) - hosts > power * 1.3) worth *= .3;
+    yield { tile, cost, worth, type: walled ? 'siege' : hosts ? 'hunt' : 'raid' };
   }
 }
 
 function canStorm(W, tile, power) {
-  return W.state.turn >= STORMS_FROM && W.storms < STORMS_PER_TURN && !tile.spire && Boolean(tile.garrison?.length) &&
+  return !livingClan(W.state, tile.clan) && W.state.turn >= STORMS_FROM && W.storms < STORMS_PER_TURN && !tile.spire && Boolean(tile.garrison?.length) &&
     nearestCapital(tile, W.capitals) >= 6 && guardsPower(tile) * 1.25 < power;
 }
 
@@ -440,8 +511,11 @@ function* wildTargets(W, band, K, power, flood) {
 
 function chooseTarget(W, band, K, power, flood, rng) {
   let best = null, bestScore = 0;
+  const victim = livingClan(W.state, band.clan)?.near, hunting = victim && W.state.nations[victim]?.alive !== false && !hasTruce(W.state, band.clan, victim);
   for (const targets of [nationTargets, wildTargets]) for (const o of targets(W, band, K, power, flood)) {
     let score = o.worth / (o.cost + 4) * (.8 + rng.next() * .4);
+    // The lord himself rides for one reason only.
+    if (hunting && o.tile.ownerId !== victim) score *= band.lord ? .1 : targets === wildTargets ? .4 : 1;
     if (band.order.targetId === o.tile.id) score *= 1.6;
     if (score > bestScore) { best = o; bestScore = score; }
   }
@@ -516,21 +590,30 @@ function raiseFallen(W, band, here) {
 /** Sieges and sackings already under way. Returns true if that was the band's turn. */
 function* pressOn(W, band, K, power, here) {
   const { state } = W, L = levelOf(state), { type, targetId } = band.order;
+  if (hasTruce(state, band.clan, state.map.provinces[targetId]?.ownerId)) {
+    band.order = { type: 'roam', targetId: null };
+    if (here.ownerId && hasTruce(state, band.clan, here.ownerId)) { fallBack(W, band); return true; }
+    return false;
+  }
   if (type === 'sack' && here.ownerId && targetId === here.id) {
     if (here.poi && K.captors) band.captives = Math.min(3, (band.captives || 0) + 1);
     if (here.poi && K.holds && state.turn >= L.quiet) { seize(W, band, here); return true; }
     band.order = { type: 'roam', targetId: null };
     // Raiders with no use for walls do not sit in the ruins waiting for a relief force.
-    if (here.poi && !K.holds) { fallBack(W, band); return true; }
+    if (here.poi) { fallBack(W, band); return true; }
   } else if (type === 'siege') {
     const fort = state.map.provinces[targetId];
-    if (fort.ownerId && here.neighbors.includes(fort.id) && (W.power.get(fort.id) || 0) * 1.4 * L.odds < power) {
+    if (fort.ownerId && here.neighbors.includes(fort.id) && defence(W, fort.id) * 1.4 * L.odds < power) {
       if (W.walls.has(fort.id)) batter(W, band, fort);
-      else if (W.hosts.has(fort.id) && !(yield* fightHosts(W, band, fort, true))) { if (band.alive) fallBack(W, band); }
+      else if ((W.hosts.has(fort.id) || W.guards.has(fort.id)) && !(yield* fightHosts(W, band, fort, true))) { if (band.alive) fallBack(W, band); }
       else if (K.holds) seize(W, band, fort);
       else plunder(W, band, K, fort);
       return true;
     }
+    band.order = { type: 'roam', targetId: null };
+  } else if (type === 'harry' && band.order.camped) {
+    const seat = state.map.provinces[targetId];
+    if (seat.ownerId && here.neighbors.includes(seat.id) && !terror(W, band, K, power)) { harry(W, band, seat); return true; }
     band.order = { type: 'roam', targetId: null };
   }
   return false;
@@ -578,7 +661,13 @@ export function* marchBand(W, band, rng) {
   if (age > (settling ? 22 : 34) && !here.ownerId) return retire(W, band);
 
   const stops = new Set([...W.walls, ...W.shunned]);
-  for (const [id, strength] of W.power) if (strength * L.odds >= power) stops.add(id);
+  for (const id of W.power.keys()) if (defence(W, id) * L.odds >= power) stops.add(id);
+  // No band slips past a manned place: it is fought there or gone around.
+  for (const id of W.guards.keys()) stops.add(id);
+  if (band.clan) {
+    for (const id of W.owned) if (hasTruce(state, band.clan, provinces[id].ownerId)) stops.add(id);
+    for (const [id, hosts] of W.hosts) if (hosts.some(a => hasTruce(state, band.clan, a.nationId))) stops.add(id);
+  }
   // The peaceful and the watchful do not cross borders.
   if (K.mood !== 'hostile' && !band.angry && !grudgesOf(state, band.kind).length) for (const id of W.owned) stops.add(id);
   if (K.inland !== undefined) for (const p of provinces) if (W.sea[p.id] > K.inland) stops.add(p.id);
@@ -615,20 +704,25 @@ export function* marchBand(W, band, rng) {
     if (trail.length && cost > mp) { tired = true; break; }
     const strangers = W.hosts.get(id), other = W.bandAt.get(id);
     if (!fair && (tile.ownerId === me || strangers?.some(a => a.nationId === me))) break;
-    if (W.walls.has(id)) break;
-    if (strangers) { foe = tile; break; }
+    if (W.walls.has(id) || (type === 'harry' && id === target.id)) break;
+    if (strangers || W.guards.has(id)) { foe = tile; break; }
     if (other?.alive && other !== band && (other === aim.rival || K.foes.includes(getIndependent(other.kind).side))) { rival = other; break; }
     if (id === target.id && (type === 'storm' || type === 'feed' || type === 'home')) { arrived = true; break; }
     trail.push(id);
     mp -= cost;
-    if (!fair && seen(id)) break;
+    if (!fair && seen(id) && canRest(W, id, K, mayTrespass(state, band, tile))) break;
     if (W.fortGround.has(id)) break;
   }
   const eager = type === 'hunt' || K.mood === 'hostile' || band.angry;
-  if (foe && (!eager || (W.power.get(foe.id) || 0) * L.odds >= power)) foe = null;
+  if (foe && (!eager || defence(W, foe.id) * L.odds >= power)) foe = null;
   if (rival && (K.mood === 'wary' || getBandPower(rival) * 1.1 >= power)) rival = null;
   // Bands never stop on top of a host, another band, held ground, or land they mean to leave in peace.
   if (!foe) while (trail.length && !canRest(W, trail.at(-1), K, mayTrespass(state, band, provinces[trail.at(-1)]))) trail.pop();
+  // With no room to stop on the straight road, it goes round rather than stand about.
+  if (!foe && !rival && !trail.length && !arrived && !here.neighbors.includes(target.id)) {
+    const aside = sidestep(W, band, K, flood, here, target);
+    if (aside) trail.push(aside);
+  }
   for (const id of trail) layWaste(W, band, provinces[id]);
   if (trail.length) enter(W, band, trail.at(-1));
   here = provinces[band.provinceId];
@@ -640,6 +734,11 @@ export function* marchBand(W, band, rng) {
     }
     if (canRest(W, foe.id, K, mayTrespass(state, band, foe))) enter(W, band, foe.id);
     here = provinces[band.provinceId];
+    if (here.id === foe.id && here.poi && here.ownerId && isThreat(state, band, here.ownerId)) {
+      band.raids--;
+      sack(W, band, here);
+      return;
+    }
     layWaste(W, band, here);
   }
   if (rival) {
@@ -662,12 +761,31 @@ export function* marchBand(W, band, rng) {
     }
   }
   if (type === 'siege' && here.neighbors.includes(target.id)) band.order.camped = true;
+  if (type === 'harry' && fair && here.neighbors.includes(target.id)) return harry(W, band, target);
   if (here.id !== target.id) return;
   if (type === 'settle') return foundHome(W, band, here);
   if (type === 'raid' || type === 'hunt') {
     band.raids--;
-    band.order = here.ownerId && here.poi && !tired ? { type: 'sack', targetId: here.id } : { type: 'prowl', targetId: null };
+    if (here.ownerId && here.poi && !tired) sack(W, band, here);
+    else band.order = { type: 'prowl', targetId: null };
   }
+}
+
+/** The spot nearest to where the band wants to be, by a forced march if there is no other way out. */
+function sidestep(W, band, K, flood, here, target) {
+  const { state } = W, { provinces } = state.map;
+  let best = null, least = Infinity;
+  // Straight on past a belt of guarded ground, if there is open country behind it.
+  for (const id of routeTo(flood, here.id, target.id)) {
+    if (provinces[id].ownerId || flood.cost[id] > K.moves * 3) break;
+    if (canRest(W, id, K, false)) return id;
+  }
+  for (const p of provinces) {
+    if (p.id === here.id || p.ownerId || !(flood.cost[p.id] <= K.moves * 2 + 2) || !canRest(W, p.id, K, false)) continue;
+    const score = (flood.cost[p.id] > K.moves ? 1000 : 0) + chebyshev(p, target) * 10 + flood.cost[p.id];
+    if (score < least) { best = p.id; least = score; }
+  }
+  return best;
 }
 
 const mayTrespass = (state, band, tile) => Boolean(tile.ownerId) && isThreat(state, band, tile.ownerId);
@@ -689,7 +807,7 @@ export function mingle(W, rng) {
     const K = getIndependent(band.kind), tile = provinces[band.provinceId];
     const near = state.warbands.filter(o => o !== band && o.alive && !o.hidden && o.born !== state.turn &&
       chebyshev(provinces[o.provinceId], tile) <= KIN_CALL);
-    const kin = K.merges && near.find(o => o.kind === band.kind && (o.people || null) === (band.people || null) && getBandPower(o) <= getBandPower(band) &&
+    const kin = K.merges && near.find(o => o.kind === band.kind && !o.lord && o.clan === band.clan && (o.people || null) === (band.people || null) && getBandPower(o) <= getBandPower(band) &&
       getBandPower(o) + getBandPower(band) <= band.startPower * 2.4);
     if (kin) {
       join(W, band, kin);

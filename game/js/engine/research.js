@@ -248,6 +248,9 @@ export function learnFromTeachers(state, nationId) {
 export function advanceResearch(state, nationId) {
   const nation = state.nations[nationId];
   const { levels, progress, known } = nation.research;
+  // Only the player is told, so nobody else needs the list.
+  const spells = () => (nation.isPlayer ? SPELLS : []);
+  const isKnown = (spell) => nationKnowsSpell(nation, spell);
   learnFromTeachers(state, nationId);
   for (const row of Object.values(getLore(state, nationId).rows)) {
     // Points banked before an element was discovered can already be enough for its next level.
@@ -264,8 +267,10 @@ export function advanceResearch(state, nationId) {
       const level = levels[row.key] || 0;
       if (level >= MAX_RESEARCH_TIER || points < RESEARCH_TIER_COSTS[level + 1]) break;
       points -= RESEARCH_TIER_COSTS[level + 1];
+      const before = new Set(spells().filter(isKnown));
       levels[row.key] = level + 1;
-      announce(state, nation, `${nation.name} reaches ${loreName(row.key)} ${level + 1}.`);
+      const learned = spells().filter((s) => isKnown(s) && !before.has(s)).map((s) => s.name);
+      announce(state, nation, `${nation.name} reaches ${loreName(row.key)} ${level + 1}.${learned.length ? ` New spells: ${learned.join(', ')}.` : ''}`);
     }
     progress[row.key] = levels[row.key] >= MAX_RESEARCH_TIER ? 0 : Math.round(points * 10) / 10;
   }

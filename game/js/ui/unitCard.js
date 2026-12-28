@@ -6,7 +6,7 @@ import { MAGIC_PATHS, RESEARCH_PLACES } from '../data/constants.js';
 import { getUnitLore, isUnitLocked, LORE } from '../data/discoveries.js';
 import { equip } from '../data/equip.js';
 import { studyRate } from '../engine/research.js';
-import { bonusOf, HEROICS, STAR_XP, starsOf } from '../engine/veterans.js';
+import { bonusOf, HEROICS, STAR_XP, starsOf, WOUNDS } from '../engine/veterans.js';
 import { getUnitDef } from '../data/units.js';
 import { icon, pathIcon } from './icons.js';
 import { bannerOf, cost, escapeHtml, unitArt } from './format.js';
@@ -197,13 +197,14 @@ function seasoned(unit, who) {
   return out;
 }
 
-function veteranTags({ xp, heroic }) {
+function veteranTags({ xp, heroic, wounds = [] }) {
   const stars = starsOf(xp);
   const gains = Object.entries(bonusOf({ xp })).map(([key, v]) => `${v > 0 ? '+' : '−'}${Math.abs(v)} ${BONUS_NAMES[key]}`).join(', ');
   return [
     ...(xp && !stars ? [[`${xp} experience`, `The first star comes at ${STAR_XP[0]}. Troops learn a little every turn and more in battle.`, '']] : []),
     ...(stars ? [[`${starLabel(stars)}`, `${xp} experience: ${gains}. Troops learn a little every turn and more in battle. New recruits lower the average.`, 'uc-star']] : []),
     ...(HEROICS[heroic] ? [[HEROICS[heroic].name, `Hall of Fame. ${HEROICS[heroic].desc}`, 'uc-star']] : []),
+    ...wounds.map((id) => [WOUNDS[id].name, `${WOUNDS[id].desc} An old wound. Time spent at a castle may heal it.`, 'uc-need']),
   ];
 }
 
@@ -246,12 +247,12 @@ export function fighterHtml({ unit, arms, before, items = [], boost = 0, resists
  * `items` is what a commander carries, and counts in every figure.
  * `pinned` adds a close button and lets the keyboard reach each figure.
  */
-function unitCardHtml(state, uid, { recruiting = false, when = '', banner = null, items = null, xp = 0, heroic = '', pinned = false } = {}) {
+function unitCardHtml(state, uid, { recruiting = false, when = '', banner = null, items = null, xp = 0, heroic = '', wounds = [], pinned = false } = {}) {
   const player = state?.nations?.[state.playerNationId];
   const u = uid ? getUnitDef(uid) : null;
   if (!u || !player) return '';
   const fit = equip(u, items);
-  fit.unit = seasoned(fit.unit, { xp, heroic });
+  fit.unit = seasoned(fit.unit, { xp, heroic, wounds });
   const lore = u.factionId === player.factionId && isUnitLocked(player, u.id) ? LORE[getUnitLore(u.id)] : null;
   const focus = pinned ? ' tabindex="0"' : '';
   const own = u.factionId === player.factionId;
@@ -259,7 +260,7 @@ function unitCardHtml(state, uid, { recruiting = false, when = '', banner = null
   const paths = Object.entries(fit.unit.paths || {}).filter(([, level]) => level > 0);
   const tags = [
     ...(lore ? [[`Needs ${lore.name}`, `Find a place that teaches it, hire someone who knows it, or build a ${lore.workshop} in a castle.`, 'uc-need']] : []),
-    ...veteranTags({ xp, heroic }), ...tagsOf(fit.unit, recruiting), ...fit.gives,
+    ...veteranTags({ xp, heroic, wounds }), ...tagsOf(fit.unit, recruiting), ...fit.gives,
   ];
   const study = studyRate(fit.unit.paths);
   const ready = when || trainsIn(GameState.getTrainTurns(u));
@@ -294,6 +295,7 @@ export const cardFor = (el) => ({
   items: el.dataset.items ? JSON.parse(el.dataset.items) : null,
   xp: Number(el.dataset.xp || 0),
   heroic: el.dataset.heroic || '',
+  wounds: (el.dataset.wounds || '').split(' ').filter((id) => WOUNDS[id]),
 });
 
 /** Tells the card of a `data-inspect` element what this very commander carries. */
@@ -303,7 +305,7 @@ export const itemsAttr = (items) => {
 };
 
 /** The same for its experience. */
-export const veteranAttr = (who) => `${who?.xp >= 1 ? ` data-xp="${Math.floor(who.xp)}"` : ''}${who?.heroic ? ` data-heroic="${escapeHtml(who.heroic)}"` : ''}`;
+export const veteranAttr = (who) => `${who?.xp >= 1 ? ` data-xp="${Math.floor(who.xp)}"` : ''}${who?.heroic ? ` data-heroic="${escapeHtml(who.heroic)}"` : ''}${who?.wounds?.length ? ` data-wounds="${escapeHtml(who.wounds.join(' '))}"` : ''}`;
 
 export function starsHtml(xp) {
   const n = starsOf(xp);
@@ -311,7 +313,7 @@ export function starsHtml(xp) {
 }
 
 /** One unit type under one banner with the same items on it is one card. */
-const whose = (card) => card && `${card.unitId}|${JSON.stringify([card.banner?.id ?? card.banner ?? null, card.items || null, card.xp || 0, card.heroic || ''])}`;
+const whose = (card) => card && `${card.unitId}|${JSON.stringify([card.banner?.id ?? card.banner ?? null, card.items || null, card.xp || 0, card.heroic || '', card.wounds || []])}`;
 
 /** Units inside `root` show their card on hover and keyboard focus, and pin it on a click. */
 export function inspectInto(root, slot) {

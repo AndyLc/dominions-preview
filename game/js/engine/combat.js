@@ -1401,6 +1401,8 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
         squadIndex: idx,
         currentHp: entry.currentHp,
         items: entry.items || entry.artifacts,
+        experience: entry.experience,
+        name: entry.name,
         doctrine: entry.doctrine,
         customScript: entry.customScript,
         gems: entry.gems || gemsFromVault(vault, entry.gemBudget),

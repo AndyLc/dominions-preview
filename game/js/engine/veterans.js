@@ -29,18 +29,67 @@ export const HEROICS = {
   stamina: { name: 'Heroic Stamina', desc: 'Fighting tires them far less.', stats: { enc: -3 } },
 };
 
+/** Lasting wounds, for those who live through what should have killed them. */
+export const WOUNDS = {
+  eye: { name: 'Lost an eye', desc: '-2 attack, -3 precision.', stats: { att: -2, prec: -3 } },
+  limp: { name: 'Limp', desc: '-3 defence.', stats: { def: -3 } },
+  arm: { name: 'Crippled arm', desc: '-3 strength, -1 attack.', stats: { str: -3, att: -1 } },
+  chest: { name: 'Chest wound', desc: 'Tires faster. +2 encumbrance.', stats: { enc: 2 } },
+  head: { name: 'Cracked skull', desc: '-2 magic resistance, -1 defence.', stats: { mr: -2, def: -1 } },
+  gut: { name: 'Wound that won’t close', desc: '-5 hit points.', stats: { hp: -5 } },
+};
+const NEAR_DEATH = .6, SCAR_CHANCE = .6, SAVED_CHANCE = .5, MEND_CHANCE = .04;
+
+function roll(state, ...keys) {
+  let h = (state.seed || 1) ^ Math.imul(state.turn + 3, 7919);
+  for (const c of keys.join('|')) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  h = Math.imul(h ^ (h >>> 15), 2246822507);
+  return ((h ^ (h >>> 13)) >>> 0) / 4294967296;
+}
+
+const bleeds = (unitId) => !getUnitDef(unitId)?.traits?.some((t) => t === 'mindless' || t === 'undead');
+
+/** Was a commander cut down in a battle his side won still breathing when they found him? */
+export const leftForDead = (state, unitId, key) => bleeds(unitId) && roll(state, key, 'breath') < SAVED_CHANCE;
+
+/** Called for a commander who came out of a battle alive. Returns the new wound, if there is one. */
+export function takeWound(state, who, unitId, key, hp, max) {
+  if (hp > max * NEAR_DEATH || !bleeds(unitId)) return null;
+  const open = Object.keys(WOUNDS).filter((id) => !who.wounds?.includes(id) && (id !== 'gut' || max > 14));
+  if (!open.length || (hp > 0 && roll(state, key, 'hurt') > SCAR_CHANCE)) return null;
+  const id = open[Math.floor(roll(state, key, 'where') * open.length)];
+  who.wounds = [...(who.wounds || []), id];
+  return WOUNDS[id];
+}
+
+/** Healers at a castle slowly undo what war has done. */
+export function mendWounds(state, canMend, tell) {
+  for (const army of state.armies) {
+    if (!army.alive || army.isGarrison) continue;
+    [army, ...(army.subCommanders || [])].forEach((who, i) => {
+      if (!who.wounds?.length || !canMend(army) || roll(state, army.id, i, 'mend') > MEND_CHANCE) return;
+      const healed = who.wounds.at(-1);
+      who.wounds = who.wounds.slice(0, -1);
+      if (!who.wounds.length) delete who.wounds;
+      tell(army, who, WOUNDS[healed]);
+    });
+  }
+}
+
 export const starsOf = (xp) => STAR_XP.filter((need) => (xp || 0) >= need).length;
 /** Everything experience adds to a fighter's figures. */
 export function bonusOf(who) {
   const sum = { ...STAR_BONUS[starsOf(who?.xp)] };
-  for (const [k, v] of Object.entries(HEROICS[who?.heroic]?.stats || {})) sum[k] = (sum[k] || 0) + v;
+  for (const from of [HEROICS[who?.heroic], ...(who?.wounds || []).map((id) => WOUNDS[id])]) {
+    for (const [k, v] of Object.entries(from?.stats || {})) sum[k] = (sum[k] || 0) + v;
+  }
   return sum;
 }
 export const learns = (unitId) => !getUnitDef(unitId)?.traits?.includes('mindless');
 const tenth = (n) => Math.round(n * 10) / 10;
 
-/** The experience of a squad or commander, for copying onto another record. */
-export const veteran = (x) => ({ ...(x?.xp > 0 && { xp: x.xp }), ...(x?.heroic && { heroic: x.heroic }) });
+/** The experience and wounds of a squad or commander, for copying onto another record. */
+export const veteran = (x) => ({ ...(x?.xp > 0 && { xp: x.xp }), ...(x?.heroic && { heroic: x.heroic }), ...(x?.wounds?.length && { wounds: [...x.wounds] }) });
 
 /** Adds troops to a list of squads and blends their experience. */
 export function pourSquad(squads, { unitId, count, xp = 0 }) {

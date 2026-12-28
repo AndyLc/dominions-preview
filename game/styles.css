@@ -2139,6 +2139,7 @@ button.metric-pill:hover {
 }
 
 .recruit-chip {
+  position: relative;
   width: 42px;
   height: 44px;
   display: grid;
@@ -6180,4 +6181,353 @@ button.metric-pill:hover {
 
 .craft.is-known strong {
   color: var(--bronze-bright);
+}
+
+/* Land, buildings, warlords and treasure in the tile panel */
+.land-facts {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-content: space-between;
+  margin: 0;
+}
+
+.land-facts dt {
+  font-size: 11.5px;
+}
+
+.land-facts dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.works {
+  margin-bottom: 12px;
+}
+
+.works .holding-line strong {
+  color: var(--ink);
+}
+
+.work-here {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--bronze-bright);
+}
+
+.work-here .tile-yields {
+  margin-left: auto;
+}
+
+.works-bad {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.works-bad summary {
+  cursor: pointer;
+}
+
+.works-bad ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.works-bad li {
+  margin-bottom: 3px;
+}
+
+.work-here.is-ordered span {
+  margin-left: auto;
+  color: var(--ink-secondary);
+}
+
+.land-facts small {
+  color: var(--ink-muted);
+  font-size: 11.5px;
+}
+
+.land-facts small.is-good {
+  color: var(--good);
+}
+
+.best-works {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.best-work {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.best-work:hover,
+.best-work:focus-visible {
+  background: rgba(191, 165, 112, 0.09);
+  color: var(--ink);
+}
+
+.recruit-chip.has-count .num {
+  position: absolute;
+  right: 2px;
+  bottom: 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-shadow: 0 1px 2px #000, 0 0 3px #000;
+}
+
+.badge-clan {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-color: var(--people);
+  background: color-mix(in srgb, var(--people) 24%, #12161a);
+  color: color-mix(in srgb, var(--people) 45%, var(--ink));
+}
+
+.clan-card {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--people) 55%, transparent);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--people) 9%, var(--bg-inset));
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--ink-secondary);
+}
+
+.clan-card h3 {
+  margin: 0 0 2px;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  color: color-mix(in srgb, var(--people) 40%, var(--ink));
+}
+
+.clan-card p {
+  margin: 0 0 5px;
+}
+
+.clan-card .is-near {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.wanderer.is-deed .wanderer-text {
+  grid-column: 2 / 4;
+}
+
+.talk-wait {
+  color: var(--ink-muted);
+}
+
+.clan-card .is-good {
+  color: var(--good);
+}
+
+.treasure-line {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  gap: 7px;
+  margin: 4px 0;
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--ink-secondary);
+}
+
+.treasure-line svg,
+.treasure-line strong {
+  color: var(--bronze-bright);
+}
+
+.treasure-line svg {
+  margin-top: 2px;
+}
+
+.wanderers-list {
+  max-height: clamp(120px, calc(100vh - 510px), 330px);
+  overflow-y: auto;
+}
+
+.wanderer.is-talk .text-link {
+  font-size: inherit;
+}
+
+/* News that opens each turn */
+.turn-report {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  width: min(620px, calc(100% - 24px));
+  max-height: min(660px, calc(100% - 40px));
+  transform: translate(-50%, -50%);
+  border: 1px solid var(--hairline-strong);
+  border-top: 2px solid var(--bronze);
+  border-radius: var(--radius-xs);
+  background: rgba(15, 14, 13, 0.97);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
+}
+
+.turn-report.hidden,
+.report-shade {
+  display: none;
+}
+
+.turn-report:not(.hidden) + .report-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 39;
+  display: block;
+  background: rgba(8, 9, 10, 0.55);
+}
+
+.turn-report header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--hairline);
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.turn-report header h2 {
+  margin: 0;
+  color: var(--bronze-bright);
+  font-family: var(--font-serif);
+  font-size: 22px;
+}
+
+.turn-report header span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.turn-report header .btn-icon-close {
+  margin-left: auto;
+}
+
+.report-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 20px 14px;
+}
+
+.report-body section {
+  margin-top: 14px;
+}
+
+.report-body h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 4px;
+  color: var(--bronze);
+  font-family: var(--font-serif);
+  font-size: 14px;
+  letter-spacing: 0.04em;
+}
+
+.report-body ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.report-body li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--hairline-strong);
+}
+
+.report-body li.bad {
+  border-left-color: #b4513f;
+}
+
+.report-line {
+  flex: 1;
+  padding: 4px 6px;
+  color: var(--ink);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: left;
+}
+
+button.report-line {
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  cursor: pointer;
+}
+
+button.report-line:hover {
+  background: rgba(235, 228, 213, 0.07);
+}
+
+.report-world .report-line,
+.report-body summary {
+  color: var(--ink-secondary);
+  font-size: 13px;
+}
+
+.report-body summary {
+  padding: 4px 18px;
+  cursor: pointer;
+}
+
+.turn-report footer {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--hairline);
+}
+
+.turn-report footer .btn {
+  margin-left: auto;
+}
+
+.turn-report footer kbd {
+  margin-left: 6px;
+  font: inherit;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.report-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  color: var(--ink-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
 }

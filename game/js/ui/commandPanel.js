@@ -12,7 +12,7 @@ import {
 } from '../data/spells.js';
 import { marchTurns } from '../engine/grid.js';
 import { getLore, loreName, researchPlace } from '../engine/research.js';
-import { bonusOf, HEROICS } from '../engine/veterans.js';
+import { bonusOf, HEROICS, WOUNDS } from '../engine/veterans.js';
 import { armyOrderStatus, cost, escapeHtml, goalName, troopsIn, unitArt, unitMark } from './format.js';
 import { icon, pathIcon } from './icons.js';
 import { points } from './researchPanel.js';
@@ -188,7 +188,7 @@ export class CommandPanel {
             <h3>${escapeHtml(army.name || unit.name)}${leaderless ? '' : starsHtml(army.xp)}</h3>
             <div class="command-facts num">
               ${leaderless ? `<span${led ? '' : ' class="is-hurt"'}>No commander</span>` : `<span>${escapeHtml(profile.roleLabel || 'Commander')}</span>
-              <span class="${hp < maxHp ? 'is-hurt' : ''}">${hp}/${maxHp} HP</span>${HEROICS[army.heroic] ? `<span class="is-heroic" title="Hall of Fame. ${HEROICS[army.heroic].desc}">${HEROICS[army.heroic].name}</span>` : ''}`}
+              <span class="${hp < maxHp ? 'is-hurt' : ''}">${hp}/${maxHp} HP</span>${HEROICS[army.heroic] ? `<span class="is-heroic" title="Hall of Fame. ${HEROICS[army.heroic].desc}">${HEROICS[army.heroic].name}</span>` : ''}${(army.wounds || []).map((id) => `<span class="is-hurt" title="${WOUNDS[id].desc} An old wound. Time spent at a castle may heal it.">${WOUNDS[id].name}</span>`).join('')}`}
               ${this._traitsHtml(state, army)}
             </div>
           </div>
@@ -366,7 +366,7 @@ export class CommandPanel {
     const gear = GameState.plannedGear(state, playerId);
     const items = this._gearOf(state, army);
     const offhandLocked = isOffhandLockedByTwoHand(items);
-    const statLabels = { prot: 'Armor', mr: 'Magic resist', morale: 'Morale', att: 'Attack', def: 'Defense', str: 'Strength', enc: 'Encumbrance' };
+    const statLabels = { prot: 'Armor', mr: 'Magic resist', morale: 'Morale', att: 'Attack', def: 'Defence', str: 'Strength', enc: 'Encumbrance' };
     const { unit, arms } = equip(cmdDef, items);
     const fit = { ...unit, def: (unit.def ?? 10) + (arms.shield?.parry || 0) };
     const stats = Object.entries(statLabels).map(([key, label]) =>

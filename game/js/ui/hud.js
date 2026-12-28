@@ -10,10 +10,11 @@ import { getUnitDef } from '../data/units.js';
 import { offerTitle } from '../engine/offers.js';
 import { HEROICS } from '../engine/veterans.js';
 import { CommandPanel } from './commandPanel.js';
-import { cost, escapeHtml, troopsIn, unitArt } from './format.js';
+import { cost, escapeHtml, ourWords, troopsIn, unitArt } from './format.js';
 import { icon, pathIcon, seasonIcon, factionCrest, realmName } from './icons.js';
 import { MusterScreen } from './musterScreen.js';
 import { nextLevel, rowGoal, rowShare } from './researchPanel.js';
+import { followers, talkerName, talkPatience, TRUCE_TURNS } from '../engine/parley.js';
 import { TilePanel } from './tilePanel.js';
 import { inspectInto, UnitCardSlot, veteranAttr } from './unitCard.js';
 
@@ -193,7 +194,7 @@ export class CampaignHUD {
     this.muster = new MusterScreen(this);
 
     this.elChronicleStrip.addEventListener('click', () => {
-      this.callbacks.onOpenModal?.('pantheon', { tab: 'chronicle' });
+      this.callbacks.onOpenReport?.();
     });
 
     this.elBtnEndTurn.addEventListener('click', (e) => {
@@ -215,7 +216,7 @@ export class CampaignHUD {
         this.callbacks.onCancelOrder?.(Number(btn.dataset.index));
         break;
       case 'inspect-target':
-        this.callbacks.onSelectProvince?.(provId);
+        this.callbacks.onLocateProvince?.(provId);
         break;
       case 'cancel-move':
         this.callbacks.onCancelArmyMove?.(armyId);
@@ -268,6 +269,20 @@ export class CampaignHUD {
         this.armyCard.clear();
         this.callbacks.onDismissOffer?.(btn.dataset.offerId);
         break;
+      case 'accept-talk':
+        this.armyCard.clear();
+        this.callbacks.onAcceptTalk?.(btn.dataset.talkId);
+        break;
+      case 'dismiss-talk':
+        this.armyCard.clear();
+        this.callbacks.onDismissTalk?.(btn.dataset.talkId);
+        break;
+      case 'build-work':
+        this.callbacks.onBuildWork?.(provId, btn.dataset.work);
+        break;
+      case 'raise-capital':
+        this.callbacks.onRaiseCapital?.();
+        break;
       case 'fold-offers':
         this.offersFolded = !this.offersFolded;
         this._renderWanderers();
@@ -292,8 +307,9 @@ export class CampaignHUD {
 
   /** Those who offer to join for a price. They wait until they are hired, sent away or crowded out by newcomers. */
   _renderWanderers() {
-    const offers = this.state.nations[this.state.playerNationId]?.offers || [];
-    this.elWanderers.classList.toggle('hidden', !offers.length);
+    const { offers = [], talks = [] } = this.state.nations[this.state.playerNationId] || {};
+    const callers = offers.length + talks.length;
+    this.elWanderers.classList.toggle('hidden', !callers);
     const gold = this.state.nations[this.state.playerNationId]?.gold || 0;
     const card = (o) => {
       const unit = getUnitDef(o.unitId);
@@ -313,14 +329,35 @@ export class CampaignHUD {
             <span>${escapeHtml(unit.name)}, ${offerTitle(o)} ${paths}</span>
             ${facts.length ? `<span>${facts.join(', ')}</span>` : ''}
           </div>
-          <button class="btn btn-xs btn-bronze num" data-action="accept-offer" data-offer-id="${id}" type="button" title="They stay for good"${gold < o.gold ? ' disabled' : ''}>Hire ${cost('gold', o.gold)}</button>
+          <button class="btn btn-xs btn-bronze num" data-action="accept-offer" data-offer-id="${id}" type="button" title="They stay for good"${gold < o.gold ? ' disabled' : ''}>${o.gold ? `Hire ${cost('gold', o.gold)}` : 'Take in'}</button>
           <button class="btn btn-xs btn-line" data-action="dismiss-offer" data-offer-id="${id}" type="button" title="Send away" aria-label="Send ${escapeHtml(o.name)} away">${icon('close', 11)}</button>
         </div>`;
     };
-    this.elWanderers.innerHTML = !offers.length ? '' : `
+    const place = (id, text) => `<button class="text-link" data-action="inspect-target" data-prov-id="${id}" type="button">${escapeHtml(text)}</button>`;
+    const talkCard = (t) => {
+      const id = escapeHtml(t.id), name = talkerName(this.state, t), tile = this.state.map.provinces[t.tileId], left = talkPatience(this.state, t);
+      const clan = t.kind === 'truce' ? this.state.wilds.clans.find((c) => c.id === t.clanId) : null;
+      const party = clan ? null : followers(tile, t.kind), lead = clan?.unitId || party.unitId, unit = getUnitDef(lead);
+      const says = clan ? `Will leave us alone for ${TRUCE_TURNS} turns${tile ? `. Camped at ${place(tile.id, tile.name)}` : ''}`
+        : `Will join us with ${place(tile.id, tile.name)}${t.kind === 'deed' ? ` once we take ${place(t.targetId, this.state.map.provinces[t.targetId].name)} from ${escapeHtml(t.targetName.replace(/ at .*/, ''))}` : ''}`;
+      const troops = party?.squads.map((s) => `${s.count} × ${escapeHtml(getUnitDef(s.unitId)?.name || '')}`).join(', ');
+      return `
+        <div class="wanderer is-talk${t.kind === 'deed' ? ' is-deed' : ''}"${clan ? ` style="--people:${clan.color}"` : ''}>
+          <button class="wanderer-art" data-inspect="${escapeHtml(lead)}"${clan ? ` data-banner="${clan.color}"` : ''} type="button" aria-label="${escapeHtml(unit?.name)}, show details"><img src="${unitArt(unit, clan?.color)}" alt="" /></button>
+          <div class="wanderer-text">
+            <strong>${escapeHtml(name)}</strong>
+            <span>${says}</span>
+            ${troops ? `<span>They bring ${troops}</span>` : ''}
+            <span class="talk-wait">Waits ${left} more turn${left === 1 ? '' : 's'}</span>
+          </div>
+          ${t.kind === 'deed' ? '' : `<button class="btn btn-xs btn-bronze num" data-action="accept-talk" data-talk-id="${id}" type="button"${gold < t.gold ? ' disabled' : ''}>Pay ${cost('gold', t.gold)}</button>`}
+          <button class="btn btn-xs btn-line" data-action="dismiss-talk" data-talk-id="${id}" type="button" title="Refuse" aria-label="Refuse ${escapeHtml(name)}">${icon('close', 11)}</button>
+        </div>`;
+    };
+    this.elWanderers.innerHTML = !callers ? '' : `
       <button class="wanderers-head" data-action="fold-offers" type="button" aria-expanded="${!this.offersFolded}">${icon('flag', 12)}
-        <span>${offers.length} wanderer${offers.length > 1 ? 's' : ''} at your court</span></button>
-      ${this.offersFolded ? '' : offers.map(card).join('')}`;
+        <span>${callers} visitor${callers > 1 ? 's' : ''} at your court</span></button>
+      ${this.offersFolded ? '' : `<div class="wanderers-list">${talks.map(talkCard).join('')}${offers.map(card).join('')}</div>`}`;
   }
 
   _renderTopBar() {
@@ -484,7 +521,7 @@ export class CampaignHUD {
     const state = this.state;
     const playerId = state.playerNationId;
     const logs = state.events || [];
-    const latest = logs.find(e => (!e.nationId || e.nationId === playerId) &&
+    const latest = logs.find(e => (!e.nationId || e.nationId === playerId || e.foeId === playerId) &&
       !(state.sandbox && (e.category === 'victory' || /ascension warning|ascension countdown/i.test(e.text))));
     const army = state.armies.find(a => a.id === this.selectedArmyId);
 
@@ -519,7 +556,7 @@ export class CampaignHUD {
     } else {
       const text = typeof latest === 'string' ? latest : latest.text || latest.message || '';
       const turnPrefix = latest.turn ? `Turn ${latest.turn} · ` : '';
-      this.elTickerFeed.textContent = `${turnPrefix}${text}`;
+      this.elTickerFeed.textContent = `${turnPrefix}${ourWords(text, state.nations[playerId].name)}`;
     }
 
     const battles = state.battleHistory || [];

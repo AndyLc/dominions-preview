@@ -20,7 +20,7 @@ import { getUnitDef } from '../data/units.js';
 import { getHallOfFame, HEROICS } from '../engine/veterans.js';
 import { PEOPLES } from '../data/peoples.js';
 import { INDEPENDENTS, MOOD_LABEL } from '../data/independents.js';
-import { escapeHtml, unitArt } from './format.js';
+import { escapeHtml, gearText, unitArt } from './format.js';
 import { icon, pathIcon } from './icons.js';
 import { getArmyMagePaths, getCommanderPaths } from './commandPanel.js';
 import { renderManage } from './managePanel.js';
@@ -56,33 +56,6 @@ export function confirmAction(button, prompt) {
 function ritualCasters(army, spell) {
   return [army, ...(army.subCommanders || [])].filter(cmd =>
     (getCommanderPaths(cmd)[spell.path] || 0) >= (spell.pathLevel || 1));
-}
-
-function formatBonuses(bonuses = {}) {
-  const labels = {
-    att: 'attack',
-    def: 'defense',
-    str: 'strength',
-    prot: 'armor',
-    prec: 'precision',
-    hp: 'HP',
-    mr: 'magic resistance',
-    morale: 'morale',
-    regen: 'regeneration',
-    fireRes: 'fire resistance',
-    coldRes: 'cold resistance',
-    shockRes: 'shock resistance',
-    poisonRes: 'poison resistance',
-    fear: 'Fear',
-    awe: 'Awe',
-    research: 'research',
-  };
-  return Object.entries(bonuses)
-    .filter(([, v]) => v)
-    .flatMap(([k, v]) => k === 'pathBoost'
-      ? Object.entries(v).map(([path, boost]) => `+${boost} ${MAGIC_PATHS[path].name} magic`)
-      : `${v > 0 ? '+' : ''}${v} ${labels[k] || k}`)
-    .join(' · ');
 }
 
 export class ModalManager {
@@ -443,38 +416,6 @@ export class ModalManager {
     const vault = gear?.vault ?? player.artifactVault;
     const constLv = player.research?.levels?.construction || 0;
 
-    const formatArtifactSpecs = (art) => {
-      const parts = [];
-      if (art.weaponStats) {
-        const ws = art.weaponStats;
-        const typeStr = Array.isArray(ws.types)
-          ? ws.types.map((t) => t.charAt(0).toUpperCase() + t.slice(1)).join('/')
-          : (ws.type || 'slash').replace(/^\w/, (c) => c.toUpperCase());
-        let wStr = `Dmg ${ws.dmg} ${typeStr}`;
-        if (ws.range) wStr += ` · Rng ${ws.range}`;
-        else wStr += ` · Len ${ws.length ?? 2}`;
-        if (ws.an) wStr += ' · AN';
-        else if (ws.ap) wStr += ' · AP';
-        if (ws.aoe) wStr += ` · AoE ${ws.aoe}`;
-        parts.push(wStr);
-      }
-      if (art.shieldStats) {
-        const sh = art.shieldStats;
-        parts.push(`Parry ${sh.parry} · Shield Prot ${sh.prot}${sh.enc ? ` · Enc +${sh.enc}` : ''}`);
-      }
-      if (art.armorStats) {
-        const ar = art.armorStats;
-        const aParts = [];
-        if (ar.bodyProt) aParts.push(`Body Prot ${ar.bodyProt}`);
-        if (ar.headProt) aParts.push(`Head Prot ${ar.headProt}`);
-        if (ar.enc) aParts.push(`Enc ${ar.enc > 0 ? '+' : ''}${ar.enc}`);
-        if (ar.defPenalty) aParts.push(`Def -${ar.defPenalty}`);
-        if (aParts.length) parts.push(aParts.join(' · '));
-      }
-      const bonusStr = formatBonuses(art.bonuses);
-      if (bonusStr) parts.push(bonusStr);
-      return parts.join(' | ') || art.desc || '';
-    };
 
     // Commander 7-Slot Dominions 6 Equipment & Vault Strip
     const eqItems = eqArmy ? normalizeEquipmentItems(gear?.items[eqArmy.id] ?? eqArmy.items) : null;
@@ -524,7 +465,7 @@ export class ModalManager {
                           data-army-id="${escapeHtml(eqArmy.id)}"
                           data-artifact-id="${escapeHtml(aid)}"
                           type="button"
-                          title="${escapeHtml(formatArtifactSpecs(art))}"
+                          title="${escapeHtml(gearText(art))}"
                         >Equip ${escapeHtml(art.name)} (${escapeHtml(ITEM_SLOT_LABELS[art.slot] || art.slot)})</button>
                       `;
                     })
@@ -566,7 +507,7 @@ export class ModalManager {
               <span class="ledger-card-title">${escapeHtml(art.name)}</span>
               <span class="badge">${escapeHtml(ITEM_SLOT_LABELS[art.slot] || art.slot)}</span>
             </div>
-            <div class="ledger-card-desc">${escapeHtml(formatArtifactSpecs(art))}</div>
+            <div class="ledger-card-desc">${escapeHtml(gearText(art))}</div>
             <div class="ledger-card-foot">
               <span class="path-pill" style="--path:${escapeHtml(meta.color)}">${pathIcon(art.path, 12)} ${meta.name} ${art.pathLevel || 1}</span>
               <span class="dim ledger-cost">${gemCost} ${meta.name} gem${gemCost === 1 ? '' : 's'}, ${stock} held</span>
@@ -881,6 +822,13 @@ export class ModalManager {
                 .join('')}
             </div>
           </div>
+          <div class="setting-row">
+            <span>News Each Turn</span>
+            <div class="seg-row" style="width:140px">
+              ${[[true, 'On'], [false, 'Off']].map(([on, label]) =>
+                `<button class="seg-btn${(prefs.turnReport !== false) === on ? ' active' : ''}" data-action="set-turn-report" data-value="${on}" type="button">${label}</button>`).join('')}
+            </div>
+          </div>
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
             <button class="btn btn-bronze" data-action="launch-debug-battle" type="button">${icon('sword', 14)} <span>Epic Battle Debug (840v840)</span></button>
             <button class="btn btn-iron" data-action="open-codex" type="button">${icon('book', 14)} <span>Rules Guide</span></button>
@@ -1004,13 +952,22 @@ export class ModalManager {
           <div class="ledger-card-title">8. Land &amp; Discoveries</div>
           <div class="ledger-card-desc">
             Open land pays almost nothing. Hamlets, mines and old ruins are what matter: take one and the unguarded land around it is yours too. What you can recruit there depends on <strong>who lived there</strong>. Some places teach a craft for good, such as Master Smithing or Beast Taming, and unlock soldiers your castles could not train before. Ruins and old libraries hold books of new magic. Enemies must stop beside your <strong>watchtowers and castles</strong>, so one in a pass holds the border.
+            <br />Every tile has a climate, soil and people, and open land can hold one <strong>building</strong>. Farms want people, good soil and a climate your realm likes; pits want rock; markets want crowds. Raise your <strong>capital</strong> for more income, recruits, walls and room for buildings.
           </div>
         </div>
         <div class="ledger-card">
-          <div class="ledger-card-title">9. Veterans &amp; Wanderers</div>
+          <div class="ledger-card-title">9. Veterans, Wounds &amp; Visitors</div>
           <div class="ledger-card-desc">
             Everyone gains experience each turn and more in battle. Stars add attack, defence, precision and morale, later strength and hit points. New recruits lower a unit's average. The best commanders enter the <strong>Hall of Fame</strong> and gain a heroic ability.
-            <br />Mages, captains and teachers come to your court every few turns. Some join freely, others ask for gold. They stay for good and may bring magic or a craft you lack.
+            <br />Mages, captains and teachers come to your court every few turns. Some join freely, others ask for gold. They stay for good and may bring magic or a craft you lack. Free peoples near your border may offer to join you too, for gold or for a deed.
+            <br />A commander who nearly dies may keep a <strong>wound</strong>. Rest in a castle may heal it. Warlords and the strongest guards carry <strong>named arms</strong> that cannot be forged.
+          </div>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-title">10. Warlords &amp; Raids</div>
+          <div class="ledger-card-desc">
+            A named <strong>warlord</strong> lives near every realm, and stronger ones farther out. Everything of his carries his name and color. His bands keep coming until he is dead; then they break up and you take what he carried.
+            <br />Places you hold keep a small <strong>local guard</strong> for free. A band that beats it carries off gold and stops the income for a few turns. If it is sacked again soon after, you lose it. A warlord who rides out himself may <strong>camp outside your capital</strong> and rob it for up to three turns. Beat him, or bring a host too large for him to face.
           </div>
         </div>
         <details class="ledger-card bestiary">
@@ -1105,6 +1062,10 @@ export class ModalManager {
         break;
       case 'set-battle-pause':
         this.callbacks.onSetBattlePause?.(btn.dataset.value);
+        this.refresh();
+        break;
+      case 'set-turn-report':
+        this.callbacks.onSetTurnReport?.(btn.dataset.value === 'true');
         this.refresh();
         break;
       case 'launch-debug-battle':

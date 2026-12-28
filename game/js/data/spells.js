@@ -1,5 +1,6 @@
 // Spells (86 Combat Spells, Strategic Rituals & Global Enchantments) & Artifacts (40 Forgeable Items)
 // Inspired by Dominions 6 across 6 Research Schools, 8 Magic Paths, and Tiers 0-5.
+import { TREASURES } from './treasures.js';
 
 export const SPELLS = [
   // =========================================================================
@@ -2140,9 +2141,15 @@ export const ARTIFACTS = [
   },
 ];
 
-export const ARTIFACTS_BY_ID = Object.fromEntries(
-  ARTIFACTS.map((a) => [a.id, a])
-);
+// ARTIFACTS is what a realm can forge. Found treasures can be worn like the rest.
+export const ARTIFACTS_BY_ID = Object.fromEntries([...ARTIFACTS, ...TREASURES].map((a) => [a.id, a]));
+
+/** Equipment for someone who carries just this one thing. */
+export function wearing(artifactId) {
+  const slot = ARTIFACTS_BY_ID[artifactId]?.slot;
+  const place = { one_hand: 'hand1', two_hand: 'hand1', shield: 'hand2', misc: 'misc1' }[slot] || slot;
+  return normalizeEquipmentItems(place ? { [place]: artifactId } : null);
+}
 
 /**
  * Normalizes any commander equipment object (including legacy 3-slot { weapon, armor, relic } saves)

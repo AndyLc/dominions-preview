@@ -157,7 +157,7 @@ export function gridPath(map, start, goal, options = {}) {
 export function hostileStops(state, nationId) {
   const ids = new Set();
   for (const p of state.map.provinces) {
-    if (p.ownerId !== nationId && (p.garrison.length || (p.ownerId && p.fortHp))) {
+    if (p.ownerId !== nationId && (p.garrison.length || (p.ownerId && (p.fortHp || p.militia?.length)))) {
       for (const id of p.structureTiles || [p.id]) ids.add(id);
     }
   }
