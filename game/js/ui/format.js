@@ -27,7 +27,7 @@ for (const people of Object.values(PEOPLES)) {
 export const bannerOf = (value) => (value?.startsWith('#') ? value : FACTIONS_BY_ID[value] || null);
 
 /** `banner` is a faction, or the bare colour of a people. */
-export function unitColors(unit, banner) {
+function unitColors(unit, banner) {
   const flag = typeof banner === 'string' ? { color: banner } : banner || FACTIONS_BY_ID[unit?.factionId];
   return [flag?.color || FOLK_COLOR[unit?.id] || '#4c6b8a', flag?.secondaryColor || '#cfb57f'];
 }
@@ -57,7 +57,7 @@ export function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
-export function tileDetails(tile, state = null) {
+export function tileDetails(tile) {
   const def = POI_TYPES[tile.poi];
   const terrain = TERRAIN_TYPES[tile.terrain] || {};
   const details = [];
@@ -68,7 +68,7 @@ export function tileDetails(tile, state = null) {
   }
   if (tile.isRiver || terrain.isRiver) {
     details.push('Impassable River (Flying / Amphibious)');
-  } else if (terrain.requiresMountaineer || tile.terrain === 'peak' || tile.terrain === 'mountain') {
+  } else if (tile.terrain === 'peak') {
     details.push('High Peak (Flying / Mountaineer)');
   } else if (tile.isBridge || terrain.isBridge || tile.terrain === 'ford') {
     details.push(`Ford Crossing · ${tile.moveCost} MP`);
@@ -81,18 +81,6 @@ export function tileDetails(tile, state = null) {
   if (def?.researchBonus) details.push(`+${def.researchBonus} research`);
   if (def?.population) details.push(`${tile.population.toLocaleString()} people`);
   return `<div class="muted-note">${details.map(escapeHtml).join(' · ')}${def ? `<br>${escapeHtml(tile.looted ? 'Treasury plundered.' : def.desc)}` : ''}</div>`;
-}
-
-export function roleLabel(u) {
-  if (!u) return 'Troop';
-  if (u.isCommander) return u.paths && Object.keys(u.paths).length ? 'Mage' : 'Commander';
-  if (u.role) {
-    const r = String(u.role).replace(/_/g, ' ');
-    return r.charAt(0).toUpperCase() + r.slice(1);
-  }
-  if ((u.range || 0) > 1) return 'Ranged';
-  if ((u.prot || 0) >= 14) return 'Heavy';
-  return 'Infantry';
 }
 
 const marchGoal = (army) => army.movePath?.at(-1) ?? army.targetProvinceId ?? null;

@@ -254,7 +254,7 @@ export function nameGroup(people, rng, used, place = '') {
 }
 
 /** Troops of one make-up worth about `power`, never more than one kind short. */
-export function fieldMix(mix, power, powerOf) {
+function fieldMix(mix, power, powerOf) {
   const whole = mix.reduce((n, [, share]) => n + share, 0);
   const line = mix.map(([unitId, share]) => ({ unitId, count: Math.round(power * share / whole / powerOf(unitId)) })).filter(s => s.count > 0);
   return line.length ? line : [{ unitId: mix[0][0], count: 1 }];

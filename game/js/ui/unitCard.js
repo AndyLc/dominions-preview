@@ -222,7 +222,7 @@ export function fighterHtml({ unit, arms, before, items = [], boost = 0, resists
  * `items` is what a commander carries, and counts in every figure.
  * `pinned` adds a close button and lets the keyboard reach each figure.
  */
-export function unitCardHtml(state, uid, { recruiting = false, when = '', banner = null, items = null, pinned = false } = {}) {
+function unitCardHtml(state, uid, { recruiting = false, when = '', banner = null, items = null, pinned = false } = {}) {
   const player = state?.nations?.[state.playerNationId];
   const u = uid ? getUnitDef(uid) : null;
   if (!u || !player) return '';

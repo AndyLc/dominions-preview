@@ -230,24 +230,23 @@ export function setResearchFocus(state, nationId, key) {
   return { ok: true };
 }
 
-function announce(state, nation, completed, text, entry) {
+function announce(state, nation, text) {
   if (nation.isPlayer) addEvent(state, 'research', text, { nationId: nation.id, provinceId: nation.capitalProvinceId });
-  completed?.push({ nationId: nation.id, ...entry });
 }
 
 /** Discovers the elements the realm now has a teacher for, and tells the player. */
-export function learnFromTeachers(state, nationId, completed) {
+export function learnFromTeachers(state, nationId) {
   const nation = state.nations[nationId];
   for (const [p, teacher] of discoverPaths(state, nationId)) {
-    announce(state, nation, completed, `${nation.name} discovers ${loreName(p)} magic from ${teacher}.`, { school: p, discovered: true });
+    announce(state, nation, `${nation.name} discovers ${loreName(p)} magic from ${teacher}.`);
   }
 }
 
 /** End of turn: discovers elements, then pays every row its rate. */
-export function advanceResearch(state, nationId, completed) {
+export function advanceResearch(state, nationId) {
   const nation = state.nations[nationId];
   const { levels, progress, known } = nation.research;
-  learnFromTeachers(state, nationId, completed);
+  learnFromTeachers(state, nationId);
   for (const row of Object.values(getLore(state, nationId).rows)) {
     // Points banked before an element was discovered can already be enough for its next level.
     if (row.rate <= 0 && !(row.cost && row.progress >= row.cost)) continue;
@@ -256,7 +255,7 @@ export function advanceResearch(state, nationId, completed) {
       if (points >= row.cost) {
         known[row.key] = true;
         points -= row.cost;
-        announce(state, nation, completed, `${nation.name} discovers ${loreName(row.key)} magic by experiment.`, { school: row.key, discovered: true });
+        announce(state, nation, `${nation.name} discovers ${loreName(row.key)} magic by experiment.`);
       }
     }
     while (known[row.key] || !isPathLore(row.key)) {
@@ -264,7 +263,7 @@ export function advanceResearch(state, nationId, completed) {
       if (level >= MAX_RESEARCH_TIER || points < RESEARCH_TIER_COSTS[level + 1]) break;
       points -= RESEARCH_TIER_COSTS[level + 1];
       levels[row.key] = level + 1;
-      announce(state, nation, completed, `${nation.name} reaches ${loreName(row.key)} ${level + 1}.`, { school: row.key, tier: level + 1 });
+      announce(state, nation, `${nation.name} reaches ${loreName(row.key)} ${level + 1}.`);
     }
     progress[row.key] = levels[row.key] >= MAX_RESEARCH_TIER ? 0 : Math.round(points * 10) / 10;
   }

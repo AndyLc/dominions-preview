@@ -9,7 +9,7 @@ export function hexToRgb(hex) {
   return [n >> 16, (n >> 8) & 255, n & 255];
 }
 
-export function rgbToHex(r, g, b) {
+function rgbToHex(r, g, b) {
   return '#' + [r, g, b].map(v =>
     Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')
   ).join('');
@@ -28,12 +28,6 @@ export function mixHex(a, b, t) {
 
 export const darken = (hex, amount = 0.25) => mixHex(hex, '#000000', amount);
 export const lighten = (hex, amount = 0.25) => mixHex(hex, '#fff4de', amount);
-
-export function grittyTone(hex, desaturate = 0.16, shade = 0.08) {
-  const [r, g, b] = hexToRgb(hex);
-  const luma = r * 0.299 + g * 0.587 + b * 0.114;
-  return darken(mixHex(hex, rgbToHex(luma, luma, luma), desaturate), shade);
-}
 
 export function hashStr(value) {
   let hash = 2166136261;

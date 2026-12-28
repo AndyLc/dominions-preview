@@ -39,12 +39,6 @@ export function getArmyMagePaths(army) {
   return out;
 }
 
-export function isSoloMageArmy(army) {
-  if (!army) return false;
-  const mage = Object.values(getArmyMagePaths(army)).some(level => level > 0);
-  return mage && GameState.getArmyTotalCount(army) <= 1;
-}
-
 /** The player's commanders on a tile, strongest host first. */
 export function commandersOn(state, tile) {
   if (!tile) return [];
@@ -375,10 +369,8 @@ export class CommandPanel {
     const fit = { ...unit, def: (unit.def ?? 10) + (arms.shield?.parry || 0) };
     const stats = Object.entries(statLabels).map(([key, label]) =>
       `<div class="stat-cell"><span>${label}</span><strong>${fit[key] ?? (key === 'prot' ? 0 : key === 'enc' ? 2 : 10)}</strong></div>`).join('');
-    const forgeFilterFor = (slotId) =>
-      slotId === 'hand1' ? 'one_hand' : slotId === 'hand2' ? 'shield' : slotId.startsWith('misc') ? 'misc' : slotId;
     const gearRows = EQUIPMENT_SLOTS
-      .map(({ id: slot, label }) => {
+      .map(({ id: slot, label, filter }) => {
         const artId = items[slot];
         const art = artId ? ARTIFACTS_BY_ID[artId] : null;
         if (slot === 'hand2' && offhandLocked) {
@@ -395,7 +387,7 @@ export class CommandPanel {
             ${
               art
                 ? `<button class="btn btn-ghost btn-xs" data-action="unequip-slot" data-army-id="${escapeHtml(army.id)}" data-slot="${slot}" type="button">Unequip</button>`
-                : `<button class="btn btn-ghost btn-xs" data-action="open-forge" data-army-id="${escapeHtml(army.id)}" data-slot="${forgeFilterFor(slot)}" type="button">Equip</button>`
+                : `<button class="btn btn-ghost btn-xs" data-action="open-forge" data-army-id="${escapeHtml(army.id)}" data-slot="${filter}" type="button">Equip</button>`
             }
           </div>
         `;

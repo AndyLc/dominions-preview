@@ -1,6 +1,5 @@
 // ============================================================================
-// THRONES OF ASH — Ultra-Minimal Campaign HUD & Single Floating Inspector Card
-// Slim 48px Top Bar • Single Bottom-Left Inspector • Indie Defenders • Zero Emojis
+// THRONES OF ASH — Campaign HUD: top bar, bottom strip and the panels on the map
 // ============================================================================
 
 import * as GameState from '../engine/gameState.js';
@@ -20,6 +19,40 @@ function formatDelta(n) {
   if (v < 0) return `-${Math.abs(v)}`;
   return '+0';
 }
+
+const econRow = (r, tone = '', sign = '', per = '') => `
+  <div class="econ-row">
+    <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
+    <span class="econ-val ${tone} num">${sign}${Math.abs(r.amount).toLocaleString()}${per}</span>
+  </div>`;
+
+const incomeRow = (r) => (r.amount < 0 ? econRow(r, 'neg', '−') : econRow(r, 'pos', '+'));
+
+const plannedRows = (ledger) => ledger.planned.map((r) => econRow(r, 'warn', '−'));
+
+const econSection = (titleHtml, rows, emptyText = '') => `
+  <div class="econ-section">
+    <div class="econ-section-title">${titleHtml}</div>
+    ${rows.join('') || `<div class="econ-empty">${emptyText}</div>`}
+  </div>`;
+
+/** The hover ledger of gold or iron. What it comes to next turn is only worth saying when something is planned. */
+const ledgerHtml = (title, ledger, unit, sections, planned, netLabel, nextLabel, next) => `
+  <div class="econ-head">
+    <span class="gems-popover-title">${title}</span>
+    <span class="econ-held num">Held ${ledger.current.toLocaleString()}${unit}</span>
+  </div>
+  ${sections.join('')}
+  ${planned.length ? econSection('Planned This Turn', planned) : ''}
+  <div class="econ-total">
+    <span>${netLabel}</span>
+    <strong class="num ${ledger.net < 0 ? 'neg' : 'pos'}">${formatDelta(ledger.net)}/t</strong>
+  </div>
+  ${planned.length ? `
+    <div class="econ-sub-total">
+      <span>${nextLabel}</span>
+      <span class="num">${Math.floor(next).toLocaleString()}${unit}</span>
+    </div>` : ''}`;
 
 /** Two unit cards side by side are as wide as this at most, and at least. */
 const WIDE_CARD = 340, NARROW_CARD = 230;
@@ -46,14 +79,10 @@ export class CampaignHUD {
     this.elRivalAlert = document.getElementById('rival-throne-alert');
 
     this.elResGold = document.getElementById('res-gold');
-    if (this.elResGold?.querySelector('.metric-svg')) {
-      this.elResGold.querySelector('.metric-svg').innerHTML = icon('coin', 15);
-    }
+    this.elResGold.querySelector('.metric-svg').innerHTML = icon('coin', 15);
     this.elGoldPopover = document.getElementById('gold-popover');
     this.elResIron = document.getElementById('res-iron');
-    if (this.elResIron?.querySelector('.metric-svg')) {
-      this.elResIron.querySelector('.metric-svg').innerHTML = icon('anvil', 15);
-    }
+    this.elResIron.querySelector('.metric-svg').innerHTML = icon('anvil', 15);
     this.elIronPopover = document.getElementById('iron-popover');
     this.elResGems = document.getElementById('res-gems');
     this.elGemsPopover = document.getElementById('gems-popover');
@@ -104,61 +133,49 @@ export class CampaignHUD {
   }
 
   _bindEvents() {
-    if (this.elThronesBtn) {
-      this.elThronesBtn.addEventListener('click', () => this.callbacks.onOpenModal?.('pantheon', { tab: 'standings' }));
-    }
+    this.elThronesBtn.addEventListener('click', () => this.callbacks.onOpenModal?.('pantheon', { tab: 'standings' }));
 
-    if (this.elResearchBtn) {
-      this.elResearchBtn.addEventListener('click', () => this.callbacks.onOpenModal?.('grimoire', { tab: 'research' }));
-    }
+    this.elResearchBtn.addEventListener('click', () => this.callbacks.onOpenModal?.('grimoire', { tab: 'research' }));
 
-    if (this.elResGems) {
-      this.elResGems.innerHTML = PATH_LIST.map((p) => `
-        <button class="gem-cell" data-path="${p}" type="button" aria-describedby="gems-popover" style="--path:${MAGIC_PATHS[p].color}">
-          ${pathIcon(p, 14)}<span class="gem-count num">0</span>
-        </button>
-      `).join('');
-      const show = (e) => {
-        const cell = e.target.closest?.('.gem-cell');
-        if (!cell) return;
-        this.elGemsPopover.classList.remove('hidden');
-        this._renderGemLedger(cell.dataset.path);
-      };
-      this.elResGems.addEventListener('pointerover', show);
-      this.elResGems.addEventListener('focusin', show);
-      this.elResGems.addEventListener('keydown', (e) => {
-        if (e.key !== 'Escape' || this.elGemsPopover.classList.contains('hidden')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        this.elGemsPopover.classList.add('hidden');
-      });
-      this.elResGems.addEventListener('click', (e) => {
-        if (e.target.closest('.gem-cell')) this.callbacks.onOpenModal?.('grimoire', { tab: 'rituals' });
-      });
-    }
+    this.elResGems.innerHTML = PATH_LIST.map((p) => `
+      <button class="gem-cell" data-path="${p}" type="button" aria-describedby="gems-popover" style="--path:${MAGIC_PATHS[p].color}">
+        ${pathIcon(p, 14)}<span class="gem-count num">0</span>
+      </button>
+    `).join('');
+    const show = (e) => {
+      const cell = e.target.closest?.('.gem-cell');
+      if (!cell) return;
+      this.elGemsPopover.classList.remove('hidden');
+      this._renderGemLedger(cell.dataset.path);
+    };
+    this.elResGems.addEventListener('pointerover', show);
+    this.elResGems.addEventListener('focusin', show);
+    this.elResGems.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || this.elGemsPopover.classList.contains('hidden')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.elGemsPopover.classList.add('hidden');
+    });
+    this.elResGems.addEventListener('click', (e) => {
+      if (e.target.closest('.gem-cell')) this.callbacks.onOpenModal?.('grimoire', { tab: 'rituals' });
+    });
 
-    if (this.elBtnCloseInspector) {
-      this.elBtnCloseInspector.addEventListener('click', () => {
-        this.callbacks.onClearSelection?.();
-      });
-    }
+    this.elBtnCloseInspector.addEventListener('click', () => {
+      this.callbacks.onClearSelection?.();
+    });
 
     this.panel = new TilePanel(this);
     this.command = new CommandPanel(this);
     this.muster = new MusterScreen(this);
 
-    if (this.elChronicleStrip) {
-      this.elChronicleStrip.addEventListener('click', () => {
-        this.callbacks.onOpenModal?.('pantheon', { tab: 'chronicle' });
-      });
-    }
+    this.elChronicleStrip.addEventListener('click', () => {
+      this.callbacks.onOpenModal?.('pantheon', { tab: 'chronicle' });
+    });
 
-    if (this.elBtnEndTurn) {
-      this.elBtnEndTurn.addEventListener('click', (e) => {
-        if (e.target.closest('#idle-army-count')) this.callbacks.onNextIdle?.();
-        else this.callbacks.onEndTurn?.();
-      });
-    }
+    this.elBtnEndTurn.addEventListener('click', (e) => {
+      if (e.target.closest('#idle-army-count')) this.callbacks.onNextIdle?.();
+      else this.callbacks.onEndTurn?.();
+    });
   }
 
   /** Runs the order named by a button in the tile sidebar or the command panel. */
@@ -173,17 +190,11 @@ export class CampaignHUD {
       case 'cancel-order':
         this.callbacks.onCancelOrder?.(Number(btn.dataset.index));
         break;
-      case 'select-army':
-        this.callbacks.onSelectArmy?.(armyId, provId);
-        break;
       case 'inspect-target':
         this.callbacks.onSelectProvince?.(provId);
         break;
       case 'cancel-move':
         this.callbacks.onCancelArmyMove?.(armyId);
-        break;
-      case 'build-citadel':
-        this.callbacks.onBuildCitadel?.(provId);
         break;
       case 'claim-throne':
         this.callbacks.onClaimThrone?.(provId, armyId);
@@ -216,17 +227,11 @@ export class CampaignHUD {
       case 'sanctify-host':
         this.callbacks.onSanctifyHost?.(armyId);
         break;
-      case 'consecrate-shrine':
-        this.callbacks.onConsecrateShrine?.(provId, armyId);
-        break;
       case 'set-stance':
         this.callbacks.onSetArmyStance?.(armyId, btn.dataset.stance);
         break;
       case 'construct-structure':
         this.callbacks.onConstructStructure?.(armyId, btn.dataset.kind, provId);
-        break;
-      case 'intercept-army':
-        this.callbacks.onInterceptArmy?.(armyId, btn.dataset.targetArmyId);
         break;
       case 'unequip-slot':
         this.callbacks.onUnequipArtifact?.(armyId, btn.dataset.slot);
@@ -234,18 +239,15 @@ export class CampaignHUD {
       case 'open-forge':
         this.callbacks.onOpenModal?.('grimoire', { tab: 'forge', armyId, slot: btn.dataset.slot });
         break;
-      default:
-        break;
     }
   }
 
-  update(state, { selectedProvinceId = null, selectedArmyId = null, selectedArmyIds = [] } = {}) {
+  update(state, { selectedProvinceId, selectedArmyId, selectedArmyIds }) {
     this.state = state;
     this.selectedProvinceId = selectedProvinceId;
     this.selectedArmyId = selectedArmyId;
-    this.selectedArmyIds = selectedArmyIds.length ? selectedArmyIds : selectedArmyId ? [selectedArmyId] : [];
+    this.selectedArmyIds = selectedArmyIds;
 
-    if (!state) return;
     this._renderTopBar();
     this._renderBottomStrip();
     this._renderInspector();
@@ -259,277 +261,117 @@ export class CampaignHUD {
     const income = GameState.getNationIncome(state, player.id);
 
     // Crest & Empire Name
-    if (this.elCrest) {
-      this.elCrest.innerHTML = factionCrest(player.factionId, 15);
-      this.elCrest.style.borderColor = faction.secondaryColor || '#7b633c';
-      this.elCrest.style.color = faction.secondaryColor || '#d8ba80';
-    }
-    if (this.elEmpireName) {
-      this.elEmpireName.textContent = realmName(player.factionId, player.name || 'Realm');
-      this.elEmpireName.title = player.name || faction.name;
-    }
+    this.elCrest.innerHTML = factionCrest(player.factionId, 15);
+    this.elCrest.style.borderColor = faction.secondaryColor || '#7b633c';
+    this.elCrest.style.color = faction.secondaryColor || '#d8ba80';
+    this.elEmpireName.textContent = realmName(player.factionId, player.name || 'Realm');
+    this.elEmpireName.title = player.name || faction.name;
 
     // Turn & Season
     const season = GameState.getSeasonForTurn(state.turn);
     const shortSeason = String(season?.name || 'Spring').replace(/^(Early|Mid|Late)\s+/i, '');
-    if (this.elSeasonIcon) {
-      this.elSeasonIcon.innerHTML = seasonIcon(season?.name, 14);
-    }
-    if (this.elTurnText) {
-      this.elTurnText.textContent = `Turn ${state.turn} · ${shortSeason}`;
-    }
+    this.elSeasonIcon.innerHTML = seasonIcon(season?.name, 14);
+    this.elTurnText.textContent = `Turn ${state.turn} · ${shortSeason}`;
 
     // Thrones Diamond Pips & Conditional Rival Warning Badge (Suppressed in Sandbox!)
     const reqPts = state.requiredThronePts || 5;
     const myThrones = income?.thronePts || 0;
-    if (this.elThronesPips) {
-      const pipTotal = Math.min(8, Math.max(1, reqPts));
-      const filled = Math.min(pipTotal, Math.max(0, myThrones));
-      let pipsHtml = '';
-      for (let i = 0; i < pipTotal; i++) {
-        pipsHtml += `<span class="throne-pip${i < filled ? ' filled' : ''}"></span>`;
-      }
-      this.elThronesPips.innerHTML = pipsHtml;
+    const pipTotal = Math.min(8, Math.max(1, reqPts));
+    const filled = Math.min(pipTotal, Math.max(0, myThrones));
+    let pipsHtml = '';
+    for (let i = 0; i < pipTotal; i++) {
+      pipsHtml += `<span class="throne-pip${i < filled ? ' filled' : ''}"></span>`;
     }
-    if (this.elThronesScore) {
-      this.elThronesScore.textContent = state.sandbox ? `${myThrones} · Sandbox` : `${myThrones} / ${reqPts}`;
-    }
+    this.elThronesPips.innerHTML = pipsHtml;
+    this.elThronesScore.textContent = state.sandbox ? `${myThrones} · Sandbox` : `${myThrones} / ${reqPts}`;
 
-    if (this.elRivalAlert) {
-      let warningText = '';
-      if (!state.sandbox) {
-        let bestCountdown = null;
-        let nearRival = null;
-        let nearRivalPts = 0;
-        for (const n of Object.values(state.nations)) {
-          if (n.id === player.id || !n.alive) continue;
-          const nPts = GameState.getNationIncome(state, n.id)?.thronePts || 0;
-          if (n.ascensionCountdown && n.ascensionCountdown > 0) {
-            if (!bestCountdown || n.ascensionCountdown < bestCountdown.ascensionCountdown) {
-              bestCountdown = n;
-            }
-          } else if (nPts >= Math.max(1, reqPts - 1)) {
-            if (!nearRival || nPts > nearRivalPts) {
-              nearRival = n;
-              nearRivalPts = nPts;
-            }
+    let warningText = '';
+    if (!state.sandbox) {
+      let bestCountdown = null;
+      let nearRival = null;
+      let nearRivalPts = 0;
+      for (const n of Object.values(state.nations)) {
+        if (n.id === player.id || !n.alive) continue;
+        const nPts = GameState.getNationIncome(state, n.id)?.thronePts || 0;
+        if (n.ascensionCountdown && n.ascensionCountdown > 0) {
+          if (!bestCountdown || n.ascensionCountdown < bestCountdown.ascensionCountdown) {
+            bestCountdown = n;
+          }
+        } else if (nPts >= Math.max(1, reqPts - 1)) {
+          if (!nearRival || nPts > nearRivalPts) {
+            nearRival = n;
+            nearRivalPts = nPts;
           }
         }
-        if (bestCountdown) {
-          warningText = `${realmName(bestCountdown.factionId, bestCountdown.name)}: ${bestCountdown.ascensionCountdown}t`;
-        } else if (nearRival) {
-          warningText = `${realmName(nearRival.factionId, nearRival.name)} ${nearRivalPts}/${reqPts}`;
-        }
       }
-      if (warningText) {
-        this.elRivalAlert.innerHTML = `${icon('warning', 12)}<span>${escapeHtml(warningText)}</span>`;
-        this.elRivalAlert.classList.remove('hidden');
-      } else {
-        this.elRivalAlert.replaceChildren();
-        this.elRivalAlert.classList.add('hidden');
+      if (bestCountdown) {
+        warningText = `${realmName(bestCountdown.factionId, bestCountdown.name)}: ${bestCountdown.ascensionCountdown}t`;
+      } else if (nearRival) {
+        warningText = `${realmName(nearRival.factionId, nearRival.name)} ${nearRivalPts}/${reqPts}`;
       }
+    }
+    if (warningText) {
+      this.elRivalAlert.innerHTML = `${icon('warning', 12)}<span>${escapeHtml(warningText)}</span>`;
+      this.elRivalAlert.classList.remove('hidden');
+    } else {
+      this.elRivalAlert.replaceChildren();
+      this.elRivalAlert.classList.add('hidden');
     }
 
-    // Live Muster Commitments driven by shared planMuster()
-    const planTotals = GameState.planMuster
-      ? GameState.planMuster(state, player.id).totals
-      : null;
-    const qCommit = planTotals
-      ? {
-          queuedGold: planTotals.nextTurnGold,
-          queuedIron: planTotals.nextTurnIron,
-          queuedUpkeep: planTotals.nextTurnUpkeep,
-          effectiveGold: planTotals.remainingGold,
-          effectiveIron: planTotals.remainingIron,
-          projectedNetGold: planTotals.projectedNetGold,
-        }
-      : {
-          queuedGold: 0,
-          queuedIron: 0,
-          queuedUpkeep: 0,
-          effectiveGold: Math.floor(player.gold || 0),
-          effectiveIron: Math.floor(player.iron || 0),
-          projectedNetGold: income?.netGold ?? income?.gold ?? 0,
-        };
-
-    // Gold Readout (reflects queued gold & queued upkeep live) + Categorized Hover Ledger
-    const econ = GameState.getNationEconomyBreakdown
-      ? GameState.getNationEconomyBreakdown(state, player.id)
-      : null;
-    if (this.elResGold) {
-      const valEl = this.elResGold.querySelector('.metric-val');
-      const deltaEl = this.elResGold.querySelector('.metric-delta');
-      const netGold = qCommit.projectedNetGold;
-      if (valEl) valEl.textContent = Math.floor(qCommit.effectiveGold).toLocaleString();
-      if (deltaEl) {
-        deltaEl.textContent = formatDelta(netGold);
-        deltaEl.classList.toggle('neg', netGold < 0);
-      }
-      this.elResGold.classList.toggle('has-queued', qCommit.queuedGold > 0 || qCommit.queuedUpkeep > 0);
-      this.elResGold.removeAttribute('title');
-    }
-    if (this.elGoldPopover && econ) {
-      const g = econ.gold;
-      const srcRows = g.sources.length > 0
-        ? g.sources.map((r) => `
-            <div class="econ-row">
-              <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
-              <span class="econ-val ${r.amount < 0 ? 'neg' : 'pos'} num">${r.amount < 0 ? '−' : '+'}${Math.abs(r.amount).toLocaleString()}</span>
-            </div>
-          `).join('')
-        : `<div class="econ-empty">No gold income sources.</div>`;
-      const drainRows = g.drains.length > 0
-        ? g.drains.map((r) => `
-            <div class="econ-row">
-              <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
-              <span class="econ-val neg num">−${r.amount.toLocaleString()}</span>
-            </div>
-          `).join('')
-        : `<div class="econ-empty">No recurring upkeep drains.</div>`;
-      const hasPlanned = g.planned.length > 0 || g.queuedNewUpkeep > 0;
-      const plannedRows = hasPlanned
-        ? `
-          <div class="econ-section">
-            <div class="econ-section-title">Planned This Turn</div>
-            ${g.planned.map((r) => `
-              <div class="econ-row">
-                <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
-                <span class="econ-val warn num">−${r.amount.toLocaleString()}</span>
-              </div>
-            `).join('')}
-            ${g.queuedNewUpkeep > 0 ? `
-              <div class="econ-row">
-                <span class="econ-label">New Recruits Upkeep</span>
-                <span class="econ-val neg num">−${g.queuedNewUpkeep.toLocaleString()}/t</span>
-              </div>
-            ` : ''}
-          </div>
-        `
-        : '';
-      this.elGoldPopover.innerHTML = `
-        <div class="econ-head">
-          <span class="gems-popover-title">Gold Ledger</span>
-          <span class="econ-held num">Held ${g.current.toLocaleString()}g</span>
-        </div>
-        <div class="econ-section">
-          <div class="econ-section-title">Income Sources <span class="num pos">+${g.gross.toLocaleString()}</span></div>
-          ${srcRows}
-        </div>
-        <div class="econ-section">
-          <div class="econ-section-title">Turn Drains <span class="num neg">${g.upkeep > 0 ? `−${g.upkeep.toLocaleString()}` : '0'}</span></div>
-          ${drainRows}
-        </div>
-        ${plannedRows}
-        <div class="econ-total">
-          <span>Net Turn Income</span>
-          <strong class="num ${g.net < 0 ? 'neg' : 'pos'}">${formatDelta(g.net)}/t</strong>
-        </div>
-        ${hasPlanned ? `
-          <div class="econ-sub-total">
-            <span>Projected Next Turn Treasury</span>
-            <span class="num">${Math.floor(g.projectedTreasury).toLocaleString()}g</span>
-          </div>
-        ` : ''}
-      `;
-    }
-
-    // Iron Readout (reflects queued iron live) + Categorized Hover Ledger
-    if (this.elResIron) {
-      const valEl = this.elResIron.querySelector('.metric-val');
-      const deltaEl = this.elResIron.querySelector('.metric-delta');
-      const netIron = income?.iron ?? 0;
-      if (valEl) valEl.textContent = Math.floor(qCommit.effectiveIron).toLocaleString();
-      if (deltaEl) {
-        deltaEl.textContent = formatDelta(netIron);
-        deltaEl.classList.toggle('neg', netIron < 0);
-      }
-      this.elResIron.classList.toggle('has-queued', qCommit.queuedIron > 0);
-      this.elResIron.removeAttribute('title');
-    }
-    if (this.elIronPopover && econ) {
-      const ir = econ.iron;
-      const srcRows = ir.sources.length > 0
-        ? ir.sources.map((r) => `
-            <div class="econ-row">
-              <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
-              <span class="econ-val ${r.amount < 0 ? 'neg' : 'pos'} num">${r.amount < 0 ? '−' : '+'}${Math.abs(r.amount).toLocaleString()}</span>
-            </div>
-          `).join('')
-        : `<div class="econ-empty">No iron production yet. Capture an Iron Mine or Mountain tile.</div>`;
-      const hasPlanned = ir.planned.length > 0;
-      const plannedRows = hasPlanned
-        ? `
-          <div class="econ-section">
-            <div class="econ-section-title">Planned This Turn</div>
-            ${ir.planned.map((r) => `
-              <div class="econ-row">
-                <span class="econ-label">${escapeHtml(r.label)}${r.detail ? `<span class="econ-detail">${escapeHtml(r.detail)}</span>` : ''}</span>
-                <span class="econ-val warn num">−${r.amount.toLocaleString()}</span>
-              </div>
-            `).join('')}
-          </div>
-        `
-        : '';
-      this.elIronPopover.innerHTML = `
-        <div class="econ-head">
-          <span class="gems-popover-title">Iron Ledger</span>
-          <span class="econ-held num">Held ${ir.current.toLocaleString()}</span>
-        </div>
-        <div class="econ-section">
-          <div class="econ-section-title">Production Sources <span class="num pos">+${ir.gross.toLocaleString()}</span></div>
-          ${srcRows}
-        </div>
-        ${plannedRows}
-        <div class="econ-total">
-          <span>Net Iron / Turn</span>
-          <strong class="num ${ir.net < 0 ? 'neg' : 'pos'}">${formatDelta(ir.net)}/t</strong>
-        </div>
-        ${hasPlanned ? `
-          <div class="econ-sub-total">
-            <span>Projected Next Turn Stockpile</span>
-            <span class="num">${Math.floor(ir.projectedStockpile).toLocaleString()}</span>
-          </div>
-        ` : ''}
-      `;
-    }
+    // Gold and iron less what recruits already ordered will cost, each with a ledger on hover
+    const { totals } = GameState.planMuster(state, player.id);
+    const { gold, iron } = GameState.getNationEconomyBreakdown(state, player.id);
+    this._setReadout(this.elResGold, totals.remainingGold, totals.projectedNetGold);
+    this._setReadout(this.elResIron, totals.remainingIron, income?.iron ?? 0);
+    this.elGoldPopover.innerHTML = ledgerHtml('Gold Ledger', gold, 'g', [
+      econSection(`Income Sources <span class="num pos">+${gold.gross.toLocaleString()}</span>`,
+        gold.sources.map(incomeRow), 'No gold income sources.'),
+      econSection(`Turn Drains <span class="num neg">${gold.upkeep > 0 ? `−${gold.upkeep.toLocaleString()}` : '0'}</span>`,
+        gold.drains.map((r) => econRow(r, 'neg', '−')), 'No recurring upkeep drains.'),
+    ], [
+      ...plannedRows(gold),
+      ...(gold.queuedNewUpkeep > 0 ? [econRow({ label: 'New Recruits Upkeep', amount: gold.queuedNewUpkeep }, 'neg', '−', '/t')] : []),
+    ], 'Net Turn Income', 'Projected Next Turn Treasury', gold.projectedTreasury);
+    this.elIronPopover.innerHTML = ledgerHtml('Iron Ledger', iron, '', [
+      econSection(`Production Sources <span class="num pos">+${iron.gross.toLocaleString()}</span>`,
+        iron.sources.map(incomeRow), 'No iron production yet. Capture an Iron Mine or Mountain tile.'),
+    ], plannedRows(iron), 'Net Iron / Turn', 'Projected Next Turn Stockpile', iron.projectedStockpile);
 
     // Gem treasury, one cell per magic path
-    if (this.elResGems) {
-      this.gemLedger = GameState.getNationGemBreakdown(state, state.playerNationId);
-      for (const cell of this.elResGems.children) {
-        const p = cell.dataset.path;
-        const { treasury, income: perTurn } = this.gemLedger[p];
-        cell.querySelector('.gem-count').textContent = treasury > 9999 ? `${Math.floor(treasury / 1000)}k` : treasury;
-        cell.classList.toggle('is-empty', treasury === 0);
-        cell.setAttribute(
-          'aria-label',
-          `${MAGIC_PATHS[p].name} (${MAGIC_PATHS[p].gemName}): ${treasury} in treasury, ${formatDelta(perTurn)} per turn`
-        );
-      }
-      this._renderGemLedger(this.gemLedgerPath || PATH_LIST[0]);
+    this.gemLedger = GameState.getNationGemBreakdown(state, state.playerNationId);
+    for (const cell of this.elResGems.children) {
+      const p = cell.dataset.path;
+      const { treasury, income: perTurn } = this.gemLedger[p];
+      cell.querySelector('.gem-count').textContent = treasury > 9999 ? `${Math.floor(treasury / 1000)}k` : treasury;
+      cell.classList.toggle('is-empty', treasury === 0);
+      cell.setAttribute(
+        'aria-label',
+        `${MAGIC_PATHS[p].name} (${MAGIC_PATHS[p].gemName}): ${treasury} in treasury, ${formatDelta(perTurn)} per turn`
+      );
     }
+    this._renderGemLedger(this.gemLedgerPath || PATH_LIST[0]);
 
     // Research pill: whatever is learned next
     const lore = GameState.getLore(this.state, player.id);
     const row = nextLevel(lore);
-    if (this.elResearchLabel) {
-      this.elResearchLabel.textContent = row ? rowGoal(row) : 'All mastered';
-      this.elResearchBtn.title = row
-        ? `${rowGoal(row)} in ${row.turns} turn${row.turns === 1 ? '' : 's'}. All research: +${Math.round(lore.total)} a turn [G]`
-        : 'Every element and school is mastered [G]';
-    }
-    if (this.elResearchBarFill) this.elResearchBarFill.style.width = `${row ? rowShare(row) : 100}%`;
+    this.elResearchLabel.textContent = row ? rowGoal(row) : 'All mastered';
+    this.elResearchBtn.title = row
+      ? `${rowGoal(row)} in ${row.turns} turn${row.turns === 1 ? '' : 's'}. All research: +${Math.round(lore.total)} a turn [G]`
+      : 'Every element and school is mastered [G]';
+    this.elResearchBarFill.style.width = `${row ? rowShare(row) : 100}%`;
+  }
+
+  _setReadout(el, held, net) {
+    el.querySelector('.metric-val').textContent = Math.floor(held).toLocaleString();
+    const delta = el.querySelector('.metric-delta');
+    delta.textContent = formatDelta(net);
+    delta.classList.toggle('neg', net < 0);
   }
 
   _renderGemLedger(path) {
     this.gemLedgerPath = path;
     const row = this.gemLedger?.[path];
-    if (!row || !this.elGemsPopover) return;
-    const line = (r, sign, cls) => `
-      <div class="econ-row">
-        <span class="econ-label">${escapeHtml(r.label)}</span>
-        <span class="econ-val ${cls} num">${sign}${r.amount}</span>
-      </div>`;
+    if (!row) return;
     const reserved = row.reserved.reduce((s, r) => s + r.amount, 0);
     const carried = row.carried.reduce((s, r) => s + r.amount, 0);
     const incomes = PATH_LIST.filter((p) => this.gemLedger[p].income > 0);
@@ -538,21 +380,11 @@ export class CampaignHUD {
         <span class="gems-popover-title gem-ledger-title" style="--path:${MAGIC_PATHS[path].color}">${pathIcon(path, 14)} ${escapeHtml(MAGIC_PATHS[path].gemName)}</span>
         <span class="econ-held num">Treasury ${row.treasury}</span>
       </div>
-      <div class="econ-section">
-        <div class="econ-section-title">Income per turn <span class="num ${row.income ? 'pos' : ''}">+${row.income}</span></div>
-        ${row.sources.map((r) => line(r, '+', 'pos')).join('') ||
-          `<div class="econ-empty">No known ${escapeHtml(MAGIC_PATHS[path].name)} sites. Send a ${escapeHtml(MAGIC_PATHS[path].name)} mage to search your land.</div>`}
-      </div>
-      <div class="econ-section">
-        <div class="econ-section-title">Carried by mages <span class="num">${carried}</span></div>
-        ${row.carried.map((r) => line(r, '', '')).join('') || '<div class="econ-empty">None. Load mages from their host panel before battle.</div>'}
-      </div>
-      ${reserved ? `
-        <div class="econ-section">
-          <div class="econ-section-title">Reserved by orders <span class="num">${reserved}</span></div>
-          ${row.reserved.map((r) => line(r, '−', 'warn')).join('')}
-        </div>
-      ` : ''}
+      ${econSection(`Income per turn <span class="num ${row.income ? 'pos' : ''}">+${row.income}</span>`,
+        row.sources.map(incomeRow), `No known ${MAGIC_PATHS[path].name} sites. Send a ${MAGIC_PATHS[path].name} mage to search your land.`)}
+      ${econSection(`Carried by mages <span class="num">${carried}</span>`,
+        row.carried.map((r) => econRow(r)), 'None. Load mages from their host panel before battle.')}
+      ${reserved ? econSection(`Reserved by orders <span class="num">${reserved}</span>`, row.reserved.map((r) => econRow(r, 'warn', '−'))) : ''}
       <div class="econ-total">
         <span>All paths per turn</span>
         <span class="gem-income-row num">${incomes.map((p) => `<span style="--path:${MAGIC_PATHS[p].color}" title="${escapeHtml(MAGIC_PATHS[p].gemName)}">${pathIcon(p, 12)}+${this.gemLedger[p].income}</span>`).join('') || 'None'}</span>
@@ -592,50 +424,45 @@ export class CampaignHUD {
     this.elBtnEndTurn.title = 'Resolve Simultaneous Turn [Space]' +
       (idle.length ? `\nAwaiting orders: ${idle.map(a => a.name).join(', ')}` : '');
 
-    if (this.elTickerFeed) {
-      if (army?.interceptArmyId) {
-        const q = state.armies.find((x) => x.id === army.interceptArmyId && x.alive !== false);
-        this.elTickerFeed.textContent = `Follow & Attack ordered against ${q?.name || 'enemy host'}.`;
-      } else if (army?.targetProvinceId != null) {
-        this.elTickerFeed.textContent = 'Order ready. End Turn to march, or right-click a new destination / enemy host.';
-      } else if (army?.stance === 'storm') {
-        this.elTickerFeed.textContent = 'Storm Castle ordered — will directly assault enemy walls on End Turn.';
-      } else if (army?.stance === 'siege') {
-        this.elTickerFeed.textContent = 'Maintaining Siege (+35% siege damage to adjacent hostile fortifications).';
-      } else if (army?.stance === 'hide') {
-        this.elTickerFeed.textContent = 'Host Hidden — concealed from enemy pursuit and primed for ambush (+2 Att, +1 Morale).';
-      } else if (army?.stance === 'search_here') {
-        this.elTickerFeed.textContent = 'Site search ordered for End Turn. Right-click a tile to march instead.';
-      } else if (army?.stance === 'auto_search') {
-        this.elTickerFeed.textContent = 'Auto-search: this host searches your land tile by tile until you stop it.';
-      } else if (army?.stance === 'preach') {
-        this.elTickerFeed.textContent = 'Preaching Dominion here (+2 Dominion on End Turn).';
-      } else if (army && state.turn === 1) {
-        this.elTickerFeed.textContent = 'Planning · Right-click a tile to march, or right-click an enemy army to Follow & Attack.';
-      } else if (state.turn === 1 || !latest) {
-        this.elTickerFeed.textContent = state.sandbox ? 'Sandbox · Play without a victory limit.' :
-          `Hold ${state.requiredThronePts} throne points for two turns to win. Open Realm to find the thrones.`;
-      } else {
-        const text = typeof latest === 'string' ? latest : latest.text || latest.message || '';
-        const turnPrefix = latest.turn ? `Turn ${latest.turn} · ` : '';
-        this.elTickerFeed.textContent = `${turnPrefix}${text}`;
-      }
+    if (army?.interceptArmyId) {
+      const q = state.armies.find((x) => x.id === army.interceptArmyId && x.alive !== false);
+      this.elTickerFeed.textContent = `Follow & Attack ordered against ${q?.name || 'enemy host'}.`;
+    } else if (army?.targetProvinceId != null) {
+      this.elTickerFeed.textContent = 'Order ready. End Turn to march, or right-click a new destination / enemy host.';
+    } else if (army?.stance === 'storm') {
+      this.elTickerFeed.textContent = 'Storm Castle ordered — will directly assault enemy walls on End Turn.';
+    } else if (army?.stance === 'siege') {
+      this.elTickerFeed.textContent = 'Maintaining Siege (+35% siege damage to adjacent hostile fortifications).';
+    } else if (army?.stance === 'hide') {
+      this.elTickerFeed.textContent = 'Host Hidden — concealed from enemy pursuit and primed for ambush (+2 Att, +1 Morale).';
+    } else if (army?.stance === 'search_here') {
+      this.elTickerFeed.textContent = 'Site search ordered for End Turn. Right-click a tile to march instead.';
+    } else if (army?.stance === 'auto_search') {
+      this.elTickerFeed.textContent = 'Auto-search: this host searches your land tile by tile until you stop it.';
+    } else if (army?.stance === 'preach') {
+      this.elTickerFeed.textContent = 'Preaching Dominion here (+2 Dominion on End Turn).';
+    } else if (army && state.turn === 1) {
+      this.elTickerFeed.textContent = 'Planning · Right-click a tile to march, or right-click an enemy army to Follow & Attack.';
+    } else if (state.turn === 1 || !latest) {
+      this.elTickerFeed.textContent = state.sandbox ? 'Sandbox · Play without a victory limit.' :
+        `Hold ${state.requiredThronePts} throne points for two turns to win. Open Realm to find the thrones.`;
+    } else {
+      const text = typeof latest === 'string' ? latest : latest.text || latest.message || '';
+      const turnPrefix = latest.turn ? `Turn ${latest.turn} · ` : '';
+      this.elTickerFeed.textContent = `${turnPrefix}${text}`;
     }
 
-    if (this.elBattleHistoryCount) {
-      const battles = state.battleHistory || [];
-      const recentCount = battles.filter(
-        (b) =>
-          b.turn === state.turn - 1 &&
-          (b.attacker?.nationId === playerId || b.defender?.nationId === playerId)
-      ).length;
-      const badgeNum = recentCount;
-      if (badgeNum > 0) {
-        this.elBattleHistoryCount.textContent = `${recentCount} new`;
-        this.elBattleHistoryCount.classList.remove('hidden');
-      } else {
-        this.elBattleHistoryCount.classList.add('hidden');
-      }
+    const battles = state.battleHistory || [];
+    const recentCount = battles.filter(
+      (b) =>
+        b.turn === state.turn - 1 &&
+        (b.attacker?.nationId === playerId || b.defender?.nationId === playerId)
+    ).length;
+    if (recentCount > 0) {
+      this.elBattleHistoryCount.textContent = `${recentCount} new`;
+      this.elBattleHistoryCount.classList.remove('hidden');
+    } else {
+      this.elBattleHistoryCount.classList.add('hidden');
     }
   }
 

@@ -36,29 +36,28 @@ const ARCHETYPES = {
   dwarf: 'dwarf', runesmith: 'dwarf', halberd: 'polearm', spearman: 'spearman',
   militia: 'light', bandit: 'light', berserker: 'light', thrall: 'spearman', skald: 'light',
   archer: 'archer', elf_archer: 'archer', crossbow: 'crossbow', musketeer: 'musket',
-  mage: 'mage', elf_mage: 'mage', matriarch: 'mage', necromancer: 'mage',
+  elf_mage: 'mage', matriarch: 'mage',
   priest: 'priest', hierophant: 'priest', plague_monk: 'monk', druid: 'druid', alchemist: 'alchemist',
-  skeleton: 'skeleton', bone_giant: 'boneGiant', lich: 'lich', zombie: 'skeleton', mummy: 'mummy',
+  skeleton: 'skeleton', bone_giant: 'boneGiant', lich: 'lich', mummy: 'mummy',
   vampire: 'vampire', orc: 'orc', warboss: 'orc', goblin: 'goblin', troll: 'troll',
-  frost_giant: 'jotun', jotun: 'jotun', giant: 'troll', titan: 'titan', ratman: 'rat',
-  wolf: 'beast', jaguar: 'jaguar', hellhound: 'hellhound', serpent: 'serpent', wyrm: 'dragon', dragon: 'dragon',
+  frost_giant: 'jotun', titan: 'titan', ratman: 'rat',
+  wolf: 'beast', jaguar: 'jaguar', hellhound: 'hellhound', serpent: 'serpent', wyrm: 'dragon',
   bear: 'beast', boar: 'beast', stag: 'beast', hydra: 'serpent', sea_serpent: 'serpent',
   spider: 'chitin', ant: 'chitin', crab: 'chitin',
-  griffin: 'griffin', seraph: 'seraph', angel: 'seraph', sky_knight: 'winged', valkyrie: 'winged', harpy: 'harpy',
+  griffin: 'griffin', seraph: 'seraph', sky_knight: 'winged', harpy: 'harpy',
   kraken: 'kraken', deep_one: 'deep', mind_flayer: 'flayer', skink: 'skink',
-  abomination: 'plague', bat_swarm: 'bats', cavalry: 'mount', centaur: 'centaur', chariot: 'chariot',
+  abomination: 'plague', bat_swarm: 'bats', centaur: 'centaur', chariot: 'chariot',
   demon: 'demon', imp: 'demon', pit_lord: 'demon', elemental_fire: 'fire',
-  wraith: 'spirit', reaper: 'spirit', horror: 'spirit', elemental_air: 'air', elemental_water: 'water',
+  wraith: 'spirit', horror: 'spirit', elemental_air: 'air', elemental_water: 'water',
   golem: 'golem', automaton: 'automaton', colossus: 'golem', monolith: 'monolith',
   ushabti: 'sandstone', elemental_earth: 'basalt', treant: 'tree', oak: 'tree', dryad: 'tree',
-  cannon: 'siege', mortar: 'siege', trebuchet: 'trebuchet',
+  cannon: 'siege', trebuchet: 'trebuchet',
 };
 
 function familyOf(u, def) {
   const name = u.spriteArchetype || def?.spriteArchetype;
-  const role = u.role || def?.role, faction = def?.factionId || u.factionId;
-  const traits = def?.traits || u.traits || [];
-  const has = trait => traits instanceof Set ? traits.has(trait) : traits.includes(trait);
+  const role = u.role || def?.role, faction = def?.factionId;
+  const has = trait => def?.traits.includes(trait);
   if (name === 'elemental_fire') return 'fire';
   if (name === 'elemental_air') return 'air';
   if (u.ethereal || has('ethereal')) return 'spirit';
@@ -81,9 +80,7 @@ function familyOf(u, def) {
   if (name === 'skald' && role === 'mage') return 'mage';
   if (name === 'halberd' && role === 'infantry') return 'soldier';
   if (name === 'elf_blade' && role === 'pike') return 'polearm';
-  return ARCHETYPES[name] || (has('undead') ? 'skeleton' :
-    ({ siege: 'siege', mage: 'mage', cavalry: 'mount', archer: 'archer', pike: 'spearman' })[role] ||
-    (def?.prot >= 13 ? 'soldier' : 'light'));
+  return ARCHETYPES[name] || 'light';
 }
 
 const FAMILIES = {

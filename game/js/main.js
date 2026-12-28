@@ -14,6 +14,7 @@ import { getUnitDef } from './data/units.js';
 import { SetupView, SAVE_STORAGE_KEY } from './ui/setupView.js';
 import { CampaignHUD } from './ui/hud.js';
 import { commandersOn } from './ui/commandPanel.js';
+import { escapeHtml } from './ui/format.js';
 import { Deployment } from './ui/battlePlan.js';
 import { ModalManager, confirmAction } from './ui/modals.js';
 import { bindTips, fighterHtml } from './ui/unitCard.js';
@@ -25,19 +26,11 @@ const PREFS_STORAGE_KEY = 'thrones_of_ash_prefs_v1';
 // Soldiers on both sides together, for players who only want to draw up the big fights themselves.
 const LARGE_BATTLE = 80;
 const SAVE_SLOT_KEYS = [
-  { key: SAVE_STORAGE_KEY, label: 'Autosave', canSave: true },
-  { key: 'thrones_of_ash_slot_1', label: 'Slot 1', canSave: true },
-  { key: 'thrones_of_ash_slot_2', label: 'Slot 2', canSave: true },
-  { key: 'thrones_of_ash_slot_3', label: 'Slot 3', canSave: true },
+  { key: SAVE_STORAGE_KEY, label: 'Autosave' },
+  { key: 'thrones_of_ash_slot_1', label: 'Slot 1' },
+  { key: 'thrones_of_ash_slot_2', label: 'Slot 2' },
+  { key: 'thrones_of_ash_slot_3', label: 'Slot 3' },
 ];
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 class ThronesOfAshApp {
   constructor() {
@@ -45,7 +38,6 @@ class ThronesOfAshApp {
     this.screen = 'setup'; // 'setup' | 'campaign' | 'battle'
     this.selectedProvinceId = null;
     this.selectedArmyIds = [];
-    this.moveModeArmyId = null;
     this.mapTiltEnabled = false;
 
     this.turn = null;
@@ -70,21 +62,18 @@ class ThronesOfAshApp {
   }
 
   _loadPrefs() {
+    let p = null;
     try {
-      const raw = localStorage.getItem(PREFS_STORAGE_KEY);
-      if (raw) {
-        const p = JSON.parse(raw);
-        return {
-          muted: Boolean(p.muted),
-          volume: typeof p.volume === 'number' ? p.volume : 0.6,
-          replaySpeed: [1, 2, 4].includes(Number(p.replaySpeed)) ? Number(p.replaySpeed) : 1,
-          battlePause: ['always', 'large', 'never'].includes(p.battlePause) ? p.battlePause : 'always',
-        };
-      }
+      p = JSON.parse(localStorage.getItem(PREFS_STORAGE_KEY));
     } catch (_) {
       // ignore storage errors
     }
-    return { muted: false, volume: 0.6, replaySpeed: 1, battlePause: 'always' };
+    return {
+      muted: Boolean(p?.muted),
+      volume: typeof p?.volume === 'number' ? p.volume : 0.6,
+      replaySpeed: [1, 2, 4].includes(Number(p?.replaySpeed)) ? Number(p.replaySpeed) : 1,
+      battlePause: ['always', 'large', 'never'].includes(p?.battlePause) ? p.battlePause : 'always',
+    };
   }
 
   _savePrefs() {
@@ -150,7 +139,6 @@ class ThronesOfAshApp {
     this.elBtnBattleLogUnitOnly = document.getElementById('btn-battle-log-unit-only');
     this.elBtnBattleLogUnitClear = document.getElementById('btn-battle-log-unit-clear');
     this.elBattleLog = document.getElementById('battle-log');
-    this.elBattleSummary = document.getElementById('battle-summary');
 
     this.elBtnBattleNextEpic = document.getElementById('btn-battle-next-epic');
     this.elBtnBattleSkip = document.getElementById('btn-battle-skip');
@@ -176,6 +164,9 @@ class ThronesOfAshApp {
       onOpenCodex: () => this.modals.open('codex', this.state),
     });
 
+    const unequip = (armyId, slot) =>
+      this._apply(GameState.unequipArtifact(this.state, this.state.playerNationId, armyId, slot), { tone: 'info' });
+
     this.hud = new CampaignHUD({
       onOpenModal: (type, ctx) => this.openModal(type, ctx),
       onClearSelection: () => this._clearSelection(),
@@ -183,23 +174,23 @@ class ThronesOfAshApp {
       onSelectArmy: (armyId, provId, opts) => this.selectArmy(armyId, provId, opts),
       onCancelArmyMove: (armyId) => this._cancelArmyMove(armyId),
       onCancelOrder: index => this._cancelOrder(index),
-      onBuildCitadel: (provId) => this._buildCitadel(provId),
-      onClaimThrone: (provId, armyId) => this._claimThrone(provId, armyId),
+      onClaimThrone: (provId, armyId) => this._apply(GameState.claimThrone(this.state, provId, armyId)),
       onOpenMuster: (opts) => this._openMuster(opts),
       onNextIdle: () => this._selectNextIdle(),
       onEditPlan: (edit) => this._apply(edit(this.state)),
       onMoveTroops: (opts) => this._moveTroops(opts),
       onRefuse: (text) => this.toast(text, 'error'),
-      onToggleSiteSearch: (armyId) => this._toggleSiteSearch(armyId),
+      onToggleSiteSearch: (armyId) =>
+        this._toggleStance(armyId, 'search_here', 'Search ordered for this tile', 'Site search cancelled'),
       onBattleGems: (opts) => this._battleGems(opts),
-      onTogglePreach: (armyId) => this._togglePreach(armyId),
-      onSanctifyHost: (armyId) => this._sanctifyHost(armyId),
-      onConsecrateShrine: (provId, armyId) => this._consecrateShrine(provId, armyId),
+      onTogglePreach: (armyId) =>
+        this._toggleStance(armyId, 'preach', 'Preaching Dominion (+2 Dom on End Turn)', 'Preaching halted'),
+      onSanctifyHost: (armyId) => this._apply(GameState.sanctifyHost(this.state, armyId)),
       onSetArmyStance: (armyId, stance) => this._setArmyStance(armyId, stance),
-      onConstructStructure: (armyId, kind, provId) => this._constructStructure(armyId, kind, provId),
-      onInterceptArmy: (armyId, targetArmyId) => this._interceptArmy(armyId, targetArmyId),
-      onUnequipArtifact: (armyId, slot) => this._unequipArtifact(armyId, slot),
-      onOrderUnits: (provId, unitId, count) => this._orderUnits(provId, unitId, count),
+      onConstructStructure: (armyId, kind, provId) =>
+        this._apply(GameState.constructStructure(this.state, armyId, kind, provId), { clank: true }),
+      onUnequipArtifact: unequip,
+      onOrderUnits: (provId, unitId, count) => this._apply(GameState.orderUnits(this.state, provId, unitId, count), { clank: true }),
       onTakeBackUnits: (provId, unitId, count, from, at) => this._apply(GameState.takeBackUnits(this.state, provId, unitId, count, from, at)),
       onSetRecruitLoop: (provId, on) => this._apply(GameState.setRecruitLoop(this.state, provId, on)),
       onClearRecruitQueue: (provId) => this._apply(GameState.clearRecruitQueue(this.state, provId)),
@@ -213,10 +204,12 @@ class ThronesOfAshApp {
       onCancelOrder: index => this._cancelOrder(index),
       onSetResearchFocus: (key) => this._setResearchFocus(key),
       onCastRitual: (spellId, targetProvId, casterArmyId) =>
-        this._castRitual(spellId, targetProvId, casterArmyId),
-      onForgeArtifact: (artifactId) => this._forgeArtifact(artifactId),
-      onEquipArtifact: (armyId, artifactId) => this._equipArtifact(armyId, artifactId),
-      onUnequipArtifact: (armyId, slot) => this._unequipArtifact(armyId, slot),
+        this._apply(GameState.castStrategicRitual(this.state, this.state.playerNationId, spellId, targetProvId, casterArmyId)),
+      onForgeArtifact: (artifactId) =>
+        this._apply(GameState.forgeArtifact(this.state, this.state.playerNationId, artifactId), { clank: true }),
+      onEquipArtifact: (armyId, artifactId) =>
+        this._apply(GameState.equipArtifact(this.state, this.state.playerNationId, armyId, artifactId), { tone: 'info' }),
+      onUnequipArtifact: unequip,
       onLocateProvince: (provId) => {
         this.selectProvince(provId);
         this._centerMap(provId);
@@ -249,7 +242,6 @@ class ThronesOfAshApp {
     });
 
     this.mapRenderer = new MapRenderer(this.elMapCanvas, {
-      onHoverProvince: () => {},
       onSelectProvince: (provId) => this._onMapSelectProvince(provId),
       onSelectArmy: (armyId, provId) => this._onMapSelectArmy(armyId, provId),
       onRightClickProvince: (provId) => this._onMapRightClickProvince(provId),
@@ -282,7 +274,6 @@ class ThronesOfAshApp {
 
     // Helper: tap steps once, press-and-hold smoothly repeats camera rotation/zoom
     const bindHoldButton = (el, onTap, onStep) => {
-      if (!el) return;
       let timer = null;
       let raf = null;
       let held = false;
@@ -317,85 +308,85 @@ class ThronesOfAshApp {
     };
 
     // Map camera pill controls
-    this.elBtnZoomIn?.addEventListener('click', () => {
+    this.elBtnZoomIn.addEventListener('click', () => {
       sound.playClick();
-      this.mapRenderer?.zoomBy?.(1.25);
+      this.mapRenderer.zoomBy(1.25);
     });
-    this.elBtnZoomOut?.addEventListener('click', () => {
+    this.elBtnZoomOut.addEventListener('click', () => {
       sound.playClick();
-      this.mapRenderer?.zoomBy?.(1 / 1.25);
+      this.mapRenderer.zoomBy(1 / 1.25);
     });
     bindHoldButton(
       this.elBtnMapRotLeft,
-      () => this.mapRenderer?.rotateBy?.(-12),
-      (dt) => this.mapRenderer?.rotateBy?.(-52 * dt),
+      () => this.mapRenderer.rotateBy(-12),
+      (dt) => this.mapRenderer.rotateBy(-52 * dt),
     );
     bindHoldButton(
       this.elBtnMapRotRight,
-      () => this.mapRenderer?.rotateBy?.(12),
-      (dt) => this.mapRenderer?.rotateBy?.(52 * dt),
+      () => this.mapRenderer.rotateBy(12),
+      (dt) => this.mapRenderer.rotateBy(52 * dt),
     );
-    this.elBtnMapTouchOrbit?.addEventListener('click', () => {
+    this.elBtnMapTouchOrbit.addEventListener('click', () => {
       sound.playClick();
-      const next = !this.mapRenderer?.getTouchOrbit?.();
-      this.mapRenderer?.setTouchOrbit?.(next);
+      const next = !this.mapRenderer.getTouchOrbit();
+      this.mapRenderer.setTouchOrbit(next);
       this.elBtnMapTouchOrbit.classList.toggle('active', next);
       this.elBtnMapTouchOrbit.setAttribute('aria-pressed', next ? 'true' : 'false');
     });
-    this.elBtnZoomCenter?.addEventListener('click', () => {
+    this.elBtnZoomCenter.addEventListener('click', () => {
       sound.playClick();
       this._centerOnCapital();
     });
-    this.elBtnMapReveal?.addEventListener('click', () => this._toggleReveal());
-    this.elBtnMapTilt?.addEventListener('click', () => {
+    this.elBtnMapReveal.addEventListener('click', () => this._toggleReveal());
+    this.elBtnMapTilt.addEventListener('click', () => {
       sound.playClick();
       this._toggleMapTilt();
     });
 
     // Battle camera pill controls (mobile & desktop quick access)
-    this.elBtnBattleZoomIn?.addEventListener('click', () => {
+    this.elBtnBattleZoomIn.addEventListener('click', () => {
       sound.playClick();
-      this.battleRenderer?.zoomBy?.(1.22);
+      this.battleRenderer.zoomBy(1.22);
     });
-    this.elBtnBattleZoomOut?.addEventListener('click', () => {
+    this.elBtnBattleZoomOut.addEventListener('click', () => {
       sound.playClick();
-      this.battleRenderer?.zoomBy?.(1 / 1.22);
+      this.battleRenderer.zoomBy(1 / 1.22);
     });
     bindHoldButton(
       this.elBtnBattleRotLeft,
-      () => this.battleRenderer?.rotateBy?.(Math.PI / 10),
-      (dt) => this.battleRenderer?.rotateBy?.(1.35 * dt),
+      () => this.battleRenderer.rotateBy(-18),
+      (dt) => this.battleRenderer.rotateBy(-77 * dt),
     );
     bindHoldButton(
       this.elBtnBattleRotRight,
-      () => this.battleRenderer?.rotateBy?.(-Math.PI / 10),
-      (dt) => this.battleRenderer?.rotateBy?.(-1.35 * dt),
+      () => this.battleRenderer.rotateBy(18),
+      (dt) => this.battleRenderer.rotateBy(77 * dt),
     );
-    this.elBtnBattleTouchOrbit?.addEventListener('click', () => {
+    this.elBtnBattleTouchOrbit.addEventListener('click', () => {
       sound.playClick();
-      const next = !this.battleRenderer?.getTouchOrbit?.();
-      this.battleRenderer?.setTouchOrbit?.(next);
+      const next = !this.battleRenderer.getTouchOrbit();
+      this.battleRenderer.setTouchOrbit(next);
       this.elBtnBattleTouchOrbit.classList.toggle('active', next);
       this.elBtnBattleTouchOrbit.setAttribute('aria-pressed', next ? 'true' : 'false');
     });
-    this.elBtnBattleCamReset?.addEventListener('click', () => {
+    this.elBtnBattleCamReset.addEventListener('click', () => {
       sound.playClick();
-      this.battleRenderer?.resetCamera?.();
+      this.battleRenderer.resetCamera();
     });
 
     // Battle theater controls
-    this.elBtnBattleNextEpic?.addEventListener('click', () => {
+    this.elBtnBattleNextEpic.addEventListener('click', () => {
       sound.playWarHorn();
-      this.launchEpicDebugBattle((this.debugBattlePresetIdx + 1) % EPIC_DEBUG_PRESETS.length);
+      this.launchEpicDebugBattle(this.debugBattlePresetIdx + 1);
     });
-    this.elBtnBattleClose?.addEventListener('click', () => {
+    this.elBtnBattleClose.addEventListener('click', () => {
       sound.playClick();
       this._leaveBattles();
     });
-    this.elBtnBattleSkip?.addEventListener('click', () => {
+    this.elBtnBattleSkip.addEventListener('click', () => {
       sound.playClick();
       if (this.deploying) this._fight();
-      this.battleRenderer?.jumpToEnd?.();
+      this.battleRenderer.jumpToEnd();
     });
     this.elBtnBattleStart.addEventListener('click', () => {
       sound.playWarHorn();
@@ -405,56 +396,54 @@ class ThronesOfAshApp {
       this.prefs.battlePause = this.elBattlePause.value;
       this._savePrefs();
     });
-    this.elBtnBattlePrev?.addEventListener('click', () => this._stepBattle(-1));
-    this.elBtnBattlePlay?.addEventListener('click', () => this._toggleBattlePlay());
-    this.elBtnBattleNext?.addEventListener('click', () => this._stepBattle(1));
+    this.elBtnBattlePrev.addEventListener('click', () => this._stepBattle(-1));
+    this.elBtnBattlePlay.addEventListener('click', () => this._toggleBattlePlay());
+    this.elBtnBattleNext.addEventListener('click', () => this._stepBattle(1));
 
     this.elBattleSpeedBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         const spd = Number(btn.dataset.speed) || 1;
         this.prefs.replaySpeed = spd;
         this._savePrefs();
-        this.battleRenderer?.setSpeed?.(spd);
+        this.battleRenderer.setSpeed(spd);
         this._syncBattleSpeedButtons(spd);
       });
     });
 
-    if (this.elBattleScrubber) {
-      let scrubberPointerActive = false;
-      this.elBattleScrubber.addEventListener('pointerdown', () => {
-        scrubberPointerActive = true;
-      });
-      this.elBattleScrubber.addEventListener('input', () => {
-        const r = Number(this.elBattleScrubber.value) || 0;
-        this.battlePlaying = false;
-        this.battleRenderer.pause();
-        this.battleRenderer?.seekRound?.(r);
-        this._syncBattlePlayButton();
-      });
-      const releaseScrubberFocus = () => {
-        if (!scrubberPointerActive) return;
-        scrubberPointerActive = false;
+    let scrubberPointerActive = false;
+    this.elBattleScrubber.addEventListener('pointerdown', () => {
+      scrubberPointerActive = true;
+    });
+    this.elBattleScrubber.addEventListener('input', () => {
+      const r = Number(this.elBattleScrubber.value) || 0;
+      this.battlePlaying = false;
+      this.battleRenderer.pause();
+      this.battleRenderer.seekRound(r);
+      this._syncBattlePlayButton();
+    });
+    const releaseScrubberFocus = () => {
+      if (!scrubberPointerActive) return;
+      scrubberPointerActive = false;
+      this.elBattleScrubber.blur();
+    };
+    this.elBattleScrubber.addEventListener('pointerup', releaseScrubberFocus);
+    this.elBattleScrubber.addEventListener('change', releaseScrubberFocus);
+    window.addEventListener('pointerup', releaseScrubberFocus);
+    this.elBattleScrubber.addEventListener('keydown', (e) => {
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'q', 'e', 'r', 'f', 'z', 'x', 'c'].includes(k)) {
         this.elBattleScrubber.blur();
-      };
-      this.elBattleScrubber.addEventListener('pointerup', releaseScrubberFocus);
-      this.elBattleScrubber.addEventListener('change', releaseScrubberFocus);
-      window.addEventListener('pointerup', releaseScrubberFocus);
-      this.elBattleScrubber.addEventListener('keydown', (e) => {
-        const k = e.key.toLowerCase();
-        if (['w', 'a', 's', 'd', 'q', 'e', 'r', 'f', 'z', 'x', 'c'].includes(k)) {
-          this.elBattleScrubber.blur();
-        }
-      });
-    }
+      }
+    });
 
-    this.elBtnToggleBattleSidebar?.addEventListener('click', () => {
+    this.elBtnToggleBattleSidebar.addEventListener('click', () => {
       sound.playClick();
       const collapsed = this.elBattleSidebar.classList.toggle('collapsed');
       this.elBtnToggleBattleSidebar.setAttribute('aria-pressed', collapsed ? 'false' : 'true');
       if (!collapsed) this._refreshBattleSidebar();
     });
 
-    this.elBattleLogFilters?.addEventListener('click', (e) => {
+    this.elBattleLogFilters.addEventListener('click', (e) => {
       const btn = e.target.closest('.mini-filter');
       if (!btn) return;
       this.battleLogFilter = btn.dataset.cat || 'all';
@@ -466,12 +455,12 @@ class ThronesOfAshApp {
 
     const clearInspected = () => {
       sound.playClick();
-      this.battleRenderer?.clearSelection?.();
+      this.battleRenderer.clearSelection();
       this._onBattleSelectUnit(null);
     };
-    this.elBtnBattleClearUnit?.addEventListener('click', clearInspected);
-    this.elBtnBattleLogUnitClear?.addEventListener('click', clearInspected);
-    this.elBtnBattleLogUnitOnly?.addEventListener('click', () => {
+    this.elBtnBattleClearUnit.addEventListener('click', clearInspected);
+    this.elBtnBattleLogUnitClear.addEventListener('click', clearInspected);
+    this.elBtnBattleLogUnitOnly.addEventListener('click', () => {
       sound.playClick();
       this.battleLogUnitOnly = !this.battleLogUnitOnly;
       this._syncBattleUnitFilterBar();
@@ -586,9 +575,9 @@ class ThronesOfAshApp {
       this._savePrefs();
       this.toast(sound.muted ? 'Audio muted' : 'Audio enabled');
     } else if (e.key === '+' || e.key === '=') {
-      this.mapRenderer?.zoomBy?.(1.2);
+      this.mapRenderer.zoomBy(1.2);
     } else if (e.key === '-' || e.key === '_') {
-      this.mapRenderer?.zoomBy?.(1 / 1.2);
+      this.mapRenderer.zoomBy(1 / 1.2);
     }
   }
 
@@ -599,17 +588,17 @@ class ThronesOfAshApp {
   _setScreen(next) {
     this.screen = next;
     this.elToastContainer.replaceChildren();
-    this.elScreenSetup?.classList.toggle('hidden', next !== 'setup');
-    this.elScreenSetup?.classList.toggle('active', next === 'setup');
-    this.elScreenCampaign?.classList.toggle('hidden', next !== 'campaign');
-    this.elScreenCampaign?.classList.toggle('active', next === 'campaign');
-    this.elScreenBattle?.classList.toggle('hidden', next !== 'battle');
-    this.elScreenBattle?.classList.toggle('active', next === 'battle');
+    this.elScreenSetup.classList.toggle('hidden', next !== 'setup');
+    this.elScreenSetup.classList.toggle('active', next === 'setup');
+    this.elScreenCampaign.classList.toggle('hidden', next !== 'campaign');
+    this.elScreenCampaign.classList.toggle('active', next === 'campaign');
+    this.elScreenBattle.classList.toggle('hidden', next !== 'battle');
+    this.elScreenBattle.classList.toggle('active', next === 'battle');
 
     if (next === 'campaign') {
-      requestAnimationFrame(() => this.mapRenderer?.resize?.());
+      requestAnimationFrame(() => this.mapRenderer.resize());
     } else if (next === 'battle') {
-      requestAnimationFrame(() => this.battleRenderer?.resize?.());
+      requestAnimationFrame(() => this.battleRenderer.resize());
     }
   }
 
@@ -631,9 +620,8 @@ class ThronesOfAshApp {
     this.currentBattle = null;
     this._setScreen('campaign');
 
-    this.mapRenderer?.resize?.();
-    this.mapRenderer?.setState?.(this.state);
-    this.mapRenderer?.setLens?.('political');
+    this.mapRenderer.resize();
+    this.mapRenderer.setState(this.state);
 
     const player = this.state.nations[this.state.playerNationId];
     const startArmy = this.state.armies.find(
@@ -649,14 +637,14 @@ class ThronesOfAshApp {
   startQuickCampaign(factionId = null) {
     if (factionId) {
       this.setupView.selectedFactionId = factionId;
-      this.setupView._applyRecommendedForFaction(factionId, true);
+      this.setupView._applyRecommendedForFaction(factionId);
     }
     this._startCampaign(this.setupView.getConfig());
   }
 
   _returnToSetup() {
     this.modals.close();
-    this.battleRenderer?.pause?.();
+    this.battleRenderer.pause();
     this._setScreen('setup');
     this.setupView.drawerOpen = false;
     this.setupView.render();
@@ -687,10 +675,8 @@ class ThronesOfAshApp {
 
   _syncSelection() {
     const ids = this.selectedArmyIds;
-    this.moveModeArmyId = this.selectedArmyId;
-    this.mapRenderer?.setSelectedProvince?.(this.selectedProvinceId);
-    this.mapRenderer?.setSelectedArmy?.(this.selectedArmyId, ids);
-    this.mapRenderer?.setMoveMode?.(this.moveModeArmyId);
+    this.mapRenderer.setSelectedProvince(this.selectedProvinceId);
+    this.mapRenderer.setSelectedArmy(this.selectedArmyId, ids);
   }
 
   /** Hosts can disband or merge away. Drop them here, so nothing is ordered through a stale id. */
@@ -732,17 +718,7 @@ class ThronesOfAshApp {
     } else {
       this._setSelection(army.provinceId, [army.id]);
       const dock = document.getElementById('host-dock');
-      this.mapRenderer?.revealTile?.(army.provinceId, { width: dock.offsetWidth, height: dock.offsetHeight });
-    }
-  }
-
-  setMoveMode(armyId) {
-    if (!this.state) return;
-    if (armyId) {
-      this.selectArmy(armyId);
-    } else {
-      this.moveModeArmyId = null;
-      this.mapRenderer?.setMoveMode?.(null);
+      this.mapRenderer.revealTile(army.provinceId, { width: dock.offsetWidth, height: dock.offsetHeight });
     }
   }
 
@@ -783,7 +759,7 @@ class ThronesOfAshApp {
       if (provId !== army.provinceId) return GameState.setArmyMove(this.state, army.id, provId);
       if (army.targetProvinceId != null || army.interceptArmyId) GameState.clearArmyMove(this.state, army.id);
       return { ok: true };
-    }, 'Cannot march there.');
+    });
   }
 
   _onMapInterceptArmy(targetArmyId) {
@@ -794,11 +770,11 @@ class ThronesOfAshApp {
       if (target) this.selectProvince(target.provinceId);
       return;
     }
-    this._orderEach(armies, (army) => GameState.setArmyIntercept(this.state, army.id, targetArmyId), 'Cannot pursue that army.');
+    this._orderEach(armies, (army) => GameState.setArmyIntercept(this.state, army.id, targetArmyId));
   }
 
   /** Gives one order to every selected host, and names those that can't carry it out. */
-  _orderEach(armies, order, failure) {
+  _orderEach(armies, order) {
     const refused = [];
     let reason = null;
     const planned = this.state.orders.length;
@@ -806,7 +782,7 @@ class ThronesOfAshApp {
       const res = order(army);
       if (res?.ok !== false) continue;
       refused.push(army.name);
-      reason ??= res.reason || res.error || failure;
+      reason ??= res.reason;
     }
     if (refused.length) this.toast(armies.length > 1 ? `${refused.join(', ')}: ${reason}` : reason, 'error');
     if (this.state.orders.length < planned) this.toast('Building cancelled: this commander is moving instead.', 'info');
@@ -814,25 +790,11 @@ class ThronesOfAshApp {
     this._refreshUI();
   }
 
-  _interceptArmy(armyId, targetArmyId) {
-    if (!this.state) return;
-    const res = GameState.setArmyIntercept(this.state, armyId, targetArmyId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || 'Cannot intercept target army.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this.selectArmy(armyId);
-    this.toast(res.message || 'Follow & Attack order issued', 'good');
-  }
-
   _toggleMapTilt() {
     this.mapTiltEnabled = !this.mapTiltEnabled;
     this.mapRenderer.setTilted(this.mapTiltEnabled);
-    if (this.elBtnMapTilt) {
-      this.elBtnMapTilt.setAttribute('aria-pressed', this.mapTiltEnabled ? 'true' : 'false');
-      this.elBtnMapTilt.classList.toggle('active', this.mapTiltEnabled);
-    }
+    this.elBtnMapTilt.setAttribute('aria-pressed', this.mapTiltEnabled ? 'true' : 'false');
+    this.elBtnMapTilt.classList.toggle('active', this.mapTiltEnabled);
   }
 
   _centerOnCapital() {
@@ -847,14 +809,14 @@ class ThronesOfAshApp {
   }
 
   _syncInspectorInsets() {
-    const card = this.hud?.panel.card;
+    const card = this.hud.panel.card;
     const right = !card || card.classList.contains('collapsed') ? 0 : (card.offsetWidth || 440) + 20;
-    this.mapRenderer?.setDrawerInsets?.({ left: 0, right });
+    this.mapRenderer.setDrawerInsets({ left: 0, right });
   }
 
   _centerMap(provId) {
     this._syncInspectorInsets();
-    this.mapRenderer?.centerOnProvince?.(provId);
+    this.mapRenderer.centerOnProvince(provId);
     this.mapTiltEnabled = false;
     this.elBtnMapTilt.setAttribute('aria-pressed', 'false');
     this.elBtnMapTilt.classList.remove('active');
@@ -876,13 +838,16 @@ class ThronesOfAshApp {
     if (GameState.cancelOrder(this.state, index)) this._refreshUI();
   }
 
-  _apply(result) {
+  /** Says why an order was refused, or plays its sound, redraws and says what it did. */
+  _apply(result, { say = result?.message, tone = 'good', clank = false } = {}) {
     if (result === false || result?.ok === false) {
       if (result.reason) this.toast(result.reason, 'error');
       return;
     }
-    sound.playClick();
+    if (clank) sound.playIronClank();
+    else sound.playClick();
     this._refreshUI();
+    this.toast(say, tone);
   }
 
   /** Opens the recruitment screen on the selected tile. Troops raised there join `armyId` if it is given. */
@@ -942,19 +907,10 @@ class ThronesOfAshApp {
     this._refreshUI();
   }
 
-  _toggleSiteSearch(armyId) {
-    if (!this.state) return;
+  _toggleStance(armyId, stance, onText, offText) {
     const army = this.state.armies.find((a) => a.id === armyId);
-    if (!army) return;
-    const nextStance = army.stance === 'search_here' ? 'hold' : 'search_here';
-    const res = GameState.setArmyStance(this.state, armyId, nextStance);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot toggle site search.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(nextStance === 'search_here' ? 'Search ordered for this tile' : 'Site search cancelled');
+    const on = army.stance !== stance;
+    this._apply(GameState.setArmyStance(this.state, armyId, on ? stance : 'hold'), { say: on ? onText : offText, tone: 'info' });
   }
 
   _battleGems({ armyId, subIndex, op, path, count }) {
@@ -996,54 +952,7 @@ class ThronesOfAshApp {
     if (msg) this.toast(msg, 'good');
   }
 
-  _togglePreach(armyId) {
-    if (!this.state) return;
-    const army = this.state.armies.find((a) => a.id === armyId);
-    if (!army) return;
-    const nextStance = army.stance === 'preach' ? 'hold' : 'preach';
-    const res = GameState.setArmyStance(this.state, armyId, nextStance);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot preach here.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(nextStance === 'preach' ? 'Preaching Dominion (+2 Dom on End Turn)' : 'Preaching halted');
-  }
-
-  _sanctifyHost(armyId) {
-    if (!this.state) return;
-    const res = GameState.sanctifyHost(this.state, armyId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || 'Cannot sanctify host.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(res.message || 'Sanctification ordered for End Turn', 'good');
-  }
-
-  _consecrateShrine(provId, armyId) {
-    if (!this.state) return;
-    const res = GameState.consecrateShrine(this.state, provId, armyId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || 'Cannot consecrate shrine here.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this._refreshUI();
-    this.toast(res.message || 'Shrine consecration ordered for End Turn', 'good');
-  }
-
   _setArmyStance(armyId, stance) {
-    if (!this.state) return;
-    const res = GameState.setArmyStance(this.state, armyId, stance);
-    if (res && res.ok === false) {
-      this.toast(res.reason || 'Cannot change commander stance.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this._refreshUI();
     const labels = {
       sneak: 'Sneaking: the host marches unseen',
       hide: 'Host Hidden — concealed from enemy intercept (+2 Att ambush)',
@@ -1052,54 +961,8 @@ class ThronesOfAshApp {
       auto_search: 'Auto-search on: this host searches your land until you stop it',
       manual: 'Returned to standard stance',
     };
-    if (labels[stance]) this.toast(labels[stance], stance === 'storm' ? 'good' : undefined);
-  }
-
-  _constructStructure(armyId, structureKind, provId) {
-    if (!this.state) return;
-    const res = GameState.constructStructure(this.state, armyId, structureKind, provId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || 'Cannot construct structure here.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this._refreshUI();
-    this.toast(res.message || 'Construction ordered for End Turn', 'good');
-  }
-
-  _orderUnits(provId, unitId, count) {
-    if (!this.state) return;
-    const res = GameState.orderUnits(this.state, provId, unitId, count);
-    if (!res.ok) {
-      this.toast(res.reason || 'Cannot recruit that here.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this._refreshUI();
-  }
-
-  _buildCitadel(provId) {
-    if (!this.state) return;
-    const res = GameState.buildCitadel(this.state, provId, this.state.playerNationId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot build Citadel here.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this._refreshUI();
-    this.toast(res.message, 'good');
-  }
-
-  _claimThrone(provId, armyId) {
-    if (!this.state) return;
-    const res = GameState.claimThrone(this.state, provId, armyId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot claim Throne.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(res.message, 'good');
+    this._apply(GameState.setArmyStance(this.state, armyId, stance),
+      { say: labels[stance], tone: stance === 'storm' ? 'good' : 'info', clank: true });
   }
 
   _setResearchFocus(key) {
@@ -1109,66 +972,12 @@ class ThronesOfAshApp {
     this._refreshUI();
   }
 
-  _castRitual(spellId, targetProvId, casterArmyId) {
-    if (!this.state) return;
-    const res = GameState.castStrategicRitual(
-      this.state,
-      this.state.playerNationId,
-      spellId,
-      targetProvId,
-      casterArmyId
-    );
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Ritual failed.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(res.message, 'good');
-  }
-
-  _forgeArtifact(artifactId) {
-    if (!this.state) return;
-    const res = GameState.forgeArtifact(this.state, this.state.playerNationId, artifactId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot forge artifact.', 'error');
-      return;
-    }
-    sound.playIronClank();
-    this._refreshUI();
-    this.toast(res.message, 'good');
-  }
-
-  _equipArtifact(armyId, artifactId) {
-    if (!this.state) return;
-    const res = GameState.equipArtifact(this.state, this.state.playerNationId, armyId, artifactId);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot equip artifact.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(res.message);
-  }
-
-  _unequipArtifact(armyId, slot) {
-    if (!this.state) return;
-    const res = GameState.unequipArtifact(this.state, this.state.playerNationId, armyId, slot);
-    if (res && res.ok === false) {
-      this.toast(res.reason || res.error || 'Cannot unequip.', 'error');
-      return;
-    }
-    sound.playClick();
-    this._refreshUI();
-    this.toast(res.message);
-  }
-
   // ==========================================================================
   // TURN RESOLUTION
   // ==========================================================================
 
   _syncSelectionAfterMovement() {
-    this.mapRenderer?.setState?.(this.state);
+    this.mapRenderer.setState(this.state);
     const army = this.state.armies.find(a => a.id === this.selectedArmyId && a.alive);
     if (army) this.selectArmy(army.id);
     else this.selectProvince(this.selectedProvinceId);
@@ -1219,7 +1028,6 @@ class ThronesOfAshApp {
     this.elBattlePause.value = this.prefs.battlePause;
     this.elBtnBattleSkip.disabled = false;
     this.battleRenderer.resize();
-    this.battleRenderer.setShowGrid(false);
     this.deployment ||= new Deployment(this.elBattlePlan, this.battleRenderer, (edit) => {
       if (edit(this.state)?.ok === false) return;
       sound.playClick();
@@ -1252,22 +1060,20 @@ class ThronesOfAshApp {
   }
 
   _checkPostTurnVictory() {
-    if (!this.state) return false;
+    if (!this.state) return;
     const winnerId = this.state.winnerId ?? this.state.winner;
-    if (!this.state.playerEliminated && (this.state.sandbox || winnerId == null)) return false;
+    if (!this.state.playerEliminated && (this.state.sandbox || winnerId == null)) return;
     this.modals.open('victory', this.state, {
       winnerId,
       reason: this.state.playerEliminated
         ? 'You have lost your last tile and have no armies left.'
         : this.state.victoryReason || '',
     });
-    return true;
   }
 
   _continueInSandbox() {
     if (!this.state) return;
     this.state.sandbox = true;
-    this.state.gameOver = false;
     this.state.winner = null;
     this.state.winnerId = null;
     this.state.victoryReason = null;
@@ -1298,10 +1104,8 @@ class ThronesOfAshApp {
     if (this.screen !== 'battle') {
       this.debugBattleReturnScreen = this.screen === 'campaign' && this.state ? 'campaign' : 'setup';
     }
-    const idx =
-      presetIndex != null
-        ? ((presetIndex % EPIC_DEBUG_PRESETS.length) + EPIC_DEBUG_PRESETS.length) % EPIC_DEBUG_PRESETS.length
-        : this.debugBattlePresetIdx % EPIC_DEBUG_PRESETS.length;
+    const count = EPIC_DEBUG_PRESETS.length;
+    const idx = (((presetIndex ?? this.debugBattlePresetIdx) % count) + count) % count;
     this.debugBattlePresetIdx = idx;
     this.debugBattleMode = true;
     const replay = buildEpicDebugBattle(idx, this.debugBattleRunCount++);
@@ -1314,12 +1118,11 @@ class ThronesOfAshApp {
     this.modals.close();
 
     // Start each replay with the Battle Log collapsed.
-    this.elBattleSidebar?.classList.add('collapsed');
-    this.elBtnToggleBattleSidebar?.setAttribute('aria-pressed', 'false');
-    this.elBattleOutcome?.classList.add('hidden');
-    this.elBattleSummary?.classList.add('hidden');
+    this.elBattleSidebar.classList.add('collapsed');
+    this.elBtnToggleBattleSidebar.setAttribute('aria-pressed', 'false');
+    this.elBattleOutcome.classList.add('hidden');
     this._onBattleSelectUnit(null);
-    this.elBtnBattleNextEpic?.classList.toggle('hidden', !isDebug);
+    this.elBtnBattleNextEpic.classList.toggle('hidden', !isDebug);
 
     // Header title & sides
     const more = Boolean(this.turn?.next);
@@ -1329,29 +1132,17 @@ class ThronesOfAshApp {
       ? 'Return to the map. Battles still to come this turn are fought with your plans as they stand'
       : `${backLabel} [Esc]`;
     const terrainName = TERRAIN_TYPES[replay.terrain]?.name || replay.terrain || 'Field';
-    if (this.elBattleProvName) {
-      this.elBattleProvName.textContent = `Battle of ${replay.provinceName || 'Ashen Fields'}`;
-    }
-    if (this.elBattleMeta) {
-      const position = isDebug
-        ? ` · Full-Map Debug ${replay.debugPresetIndex + 1}/${replay.debugPresetCount}`
-        : this.turn && (more && !this.deploying || this.turn.battle > 1)
-          ? ` · Battle ${this.turn.battle}`
-          : '';
-      this.elBattleMeta.textContent = `${isDebug ? 'Sandbox' : `Turn ${replay.turn || this.state?.turn || 1}`} · ${terrainName}${position}`;
-    }
-    if (this.elBattleAttName) {
-      this.elBattleAttName.textContent = realmName(replay.attacker?.factionId, replay.attacker?.nationName || replay.attackerName || 'Attacker');
-    }
-    if (this.elBattleDefName) {
-      this.elBattleDefName.textContent = realmName(replay.defender?.factionId, replay.defender?.nationName || replay.defenderName || 'Defender');
-    }
-    if (this.elBattleAttSwatch) {
-      this.elBattleAttSwatch.style.background = replay.attacker?.color || replay.attackerColor || '#4c6b8a';
-    }
-    if (this.elBattleDefSwatch) {
-      this.elBattleDefSwatch.style.background = replay.defender?.color || replay.defenderColor || '#7c2320';
-    }
+    this.elBattleProvName.textContent = `Battle of ${replay.provinceName || 'Ashen Fields'}`;
+    const position = isDebug
+      ? ` · Full-Map Debug ${replay.debugPresetIndex + 1}/${replay.debugPresetCount}`
+      : this.turn && (more && !this.deploying || this.turn.battle > 1)
+        ? ` · Battle ${this.turn.battle}`
+        : '';
+    this.elBattleMeta.textContent = `${isDebug ? 'Sandbox' : `Turn ${replay.turn || this.state?.turn || 1}`} · ${terrainName}${position}`;
+    this.elBattleAttName.textContent = realmName(replay.attacker?.factionId, replay.attacker?.nationName || replay.attackerName || 'Attacker');
+    this.elBattleDefName.textContent = realmName(replay.defender?.factionId, replay.defender?.nationName || replay.defenderName || 'Defender');
+    this.elBattleAttSwatch.style.background = replay.attacker?.color || replay.attackerColor || '#4c6b8a';
+    this.elBattleDefSwatch.style.background = replay.defender?.color || replay.defenderColor || '#7c2320';
     this.elScreenBattle.classList.toggle('deploying', Boolean(this.deploying));
     this.elBattleAttCount.textContent = `(${replay.attacker?.startCount ?? 0})`;
     this.elBattleDefCount.textContent = `(${replay.defender?.startCount ?? 0})`;
@@ -1361,12 +1152,7 @@ class ThronesOfAshApp {
     if (!battleRecord) return;
     const isDebug = Boolean(battleRecord.isDebugSandbox);
     this.debugBattleMode = isDebug;
-    const replay =
-      battleRecord.frames && battleRecord.frames.length > 0
-        ? battleRecord
-        : GameState.reconstructBattleReplay
-          ? GameState.reconstructBattleReplay(battleRecord)
-          : battleRecord;
+    const replay = battleRecord.frames?.length ? battleRecord : GameState.reconstructBattleReplay(battleRecord);
 
     this.currentBattle = replay;
     this.battleLogFilter = 'all';
@@ -1386,19 +1172,16 @@ class ThronesOfAshApp {
     this.elBtnBattlePlay.disabled = !totalRounds;
     this.elBtnBattlePrev.disabled = true;
     this.elBtnBattleNext.disabled = !totalRounds;
-    if (this.elBattleScrubber) {
-      this.elBattleScrubber.disabled = !totalRounds;
-      this.elBattleScrubber.min = '0';
-      this.elBattleScrubber.max = String(totalRounds);
-      this.elBattleScrubber.value = '0';
-    }
-    if (this.elBattleRoundTotal) this.elBattleRoundTotal.textContent = `/ ${totalRounds}`;
-    if (this.elBattleRoundLabel) this.elBattleRoundLabel.textContent = 'Round 0';
+    this.elBattleScrubber.disabled = !totalRounds;
+    this.elBattleScrubber.min = '0';
+    this.elBattleScrubber.max = String(totalRounds);
+    this.elBattleScrubber.value = '0';
+    this.elBattleRoundTotal.textContent = `/ ${totalRounds}`;
+    this.elBattleRoundLabel.textContent = 'Round 0';
 
     const spd = this.prefs.replaySpeed || 1;
     this._syncBattleSpeedButtons(spd);
     this.battleRenderer.resize();
-    this.battleRenderer.setShowGrid(false);
     this.battleRenderer.loadReplay(replay, { keepCamera });
     this.battleRenderer.setSpeed(spd);
     if ((replay.frames?.length || 0) < 2) {
@@ -1410,9 +1193,9 @@ class ThronesOfAshApp {
   }
 
   closeBattle() {
-    this.battleRenderer?.pause?.();
+    this.battleRenderer.pause();
     this.battlePlaying = false;
-    this.elBattleOutcome?.classList.add('hidden');
+    this.elBattleOutcome.classList.add('hidden');
 
     if (this.turn?.next) {
       this._nextBattle();
@@ -1422,7 +1205,7 @@ class ThronesOfAshApp {
 
     this.currentBattle = null;
     this.battleRenderer.loadReplay(null);
-    this.elBtnBattleNextEpic?.classList.add('hidden');
+    this.elBtnBattleNextEpic.classList.add('hidden');
     if (this.debugBattleMode) {
       const returnTo = this.debugBattleReturnScreen === 'campaign' && this.state ? 'campaign' : 'setup';
       this.debugBattleMode = false;
@@ -1453,12 +1236,8 @@ class ThronesOfAshApp {
   }
 
   _syncBattlePlayButton() {
-    if (this.elBattlePlayIcon) {
-      this.elBattlePlayIcon.innerHTML = icon(this.battlePlaying ? 'pause' : 'play', 13);
-    }
-    if (this.elBattlePlayLabel) {
-      this.elBattlePlayLabel.textContent = this.battlePlaying ? 'Pause' : 'Play';
-    }
+    this.elBattlePlayIcon.innerHTML = icon(this.battlePlaying ? 'pause' : 'play', 13);
+    this.elBattlePlayLabel.textContent = this.battlePlaying ? 'Pause' : 'Play';
   }
 
   _syncBattleSpeedButtons(spd) {
@@ -1478,12 +1257,10 @@ class ThronesOfAshApp {
     this.elBtnBattlePrev.disabled = roundIdx === 0;
     this.elBtnBattleNext.disabled = roundIdx >= totalRounds - 1;
     if (!this.elBattleSidebar.classList.contains('collapsed')) this._refreshBattleSidebar(frame);
-    if (this.elBattleRoundLabel) this.elBattleRoundLabel.textContent = `Round ${roundIdx}`;
-    if (this.elBattleRoundTotal) this.elBattleRoundTotal.textContent = `/ ${Math.max(0, totalRounds - 1)}`;
-    if (this.elBattleScrubber) {
-      this.elBattleScrubber.max = String(Math.max(1, totalRounds - 1));
-      this.elBattleScrubber.value = String(roundIdx);
-    }
+    this.elBattleRoundLabel.textContent = `Round ${roundIdx}`;
+    this.elBattleRoundTotal.textContent = `/ ${Math.max(0, totalRounds - 1)}`;
+    this.elBattleScrubber.max = String(Math.max(1, totalRounds - 1));
+    this.elBattleScrubber.value = String(roundIdx);
 
     // The frame's base counts exclude temporary summons; old replays may only have totals.
     if (this.elBattleOutcome.classList.contains('hidden')) {
@@ -1510,9 +1287,8 @@ class ThronesOfAshApp {
 
   _syncBattleUnitFilterBar() {
     const hasUnit = this.inspectedUnitId != null;
-    this.elBtnBattleClearUnit?.classList.toggle('hidden', !hasUnit);
-    this.elBattleInspectedHint?.classList.toggle('hidden', hasUnit);
-    if (!this.elBattleLogUnitBar || !this.elBtnBattleLogUnitOnly) return;
+    this.elBtnBattleClearUnit.classList.toggle('hidden', !hasUnit);
+    this.elBattleInspectedHint.classList.toggle('hidden', hasUnit);
     this.elBattleLogUnitBar.classList.toggle('hidden', !hasUnit);
     if (!hasUnit) return;
     const label = this.inspectedUnitName || 'Selected Unit';
@@ -1524,7 +1300,6 @@ class ThronesOfAshApp {
   }
 
   _onBattleSelectUnit(unit, { fromRoundTick = false } = {}) {
-    if (!this.elBattleInspected) return;
     const prevId = this.inspectedUnitId;
     this.inspectedUnitId = unit?.id ?? null;
     if (!unit) {
@@ -1561,11 +1336,11 @@ class ThronesOfAshApp {
       dmg: def?.weapon?.dmg ?? 8,
     };
 
-    const live = this.battleRenderer?.getLiveUnitState?.(unit.id);
+    const live = this.battleRenderer.getLiveUnitState(unit.id);
     const maxHp = Math.max(1, Math.round(unit.maxHp ?? base.maxHp ?? 10));
     const liveHp = live ? Math.max(0, Math.round(live.hp)) : Math.max(0, Math.round(unit.hp ?? 0));
     const liveDead = live ? live.fallen : (unit.hp <= 0 || unit.alive === false);
-    const status = liveDead ? 'Slain' : unit.routing || unit.routed ? 'Routed' :
+    const status = liveDead ? 'Slain' : unit.routing ? 'Routed' :
       unit.unconscious ? 'Unconscious' : unit.alive === false ? 'Fled' : 'Fighting';
     const hpPct = Math.max(0, Math.min(100, Math.round((liveHp / maxHp) * 100)));
     const fatVal = Math.max(0, Math.round(unit.fatigue ?? 0));
@@ -1682,7 +1457,7 @@ class ThronesOfAshApp {
   }
 
   _onBattleSelectedUnitLive(live) {
-    if (!live || live.id !== this.inspectedUnitId || !this.elBattleInspected) return;
+    if (!live || live.id !== this.inspectedUnitId) return;
     const maxHp = Math.max(1, Math.round(live.maxHp));
     const curHp = Math.max(0, Math.round(live.hp));
     const hpEl = this.elBattleInspected.querySelector('[data-live-hp]');
@@ -1714,10 +1489,10 @@ class ThronesOfAshApp {
     const playerId = this.state?.playerNationId;
     const attName = b.attacker?.nationName || b.attackerName || 'Attacker';
     const defName = b.defender?.nationName || b.defenderName || 'Defender';
-    const attStart = b.attacker?.startCount ?? b.attackerStartCount ?? 0;
-    const attLeft = b.attacker?.survivedCount ?? b.attackerSurvivors ?? 0;
-    const defStart = b.defender?.startCount ?? b.defenderStartCount ?? 0;
-    const defLeft = b.defender?.survivedCount ?? b.defenderSurvivors ?? 0;
+    const attStart = b.attacker?.startCount ?? 0;
+    const attLeft = b.attacker?.survivedCount ?? 0;
+    const defStart = b.defender?.startCount ?? 0;
+    const defLeft = b.defender?.survivedCount ?? 0;
     const winnerNationId =
       b.winner === 'attacker'
         ? b.attacker?.nationId
@@ -1734,7 +1509,7 @@ class ThronesOfAshApp {
       let note = '';
       if (left > 0 && b.winner && b.winner !== side) {
         const routed = b.frames?.at(-1)?.units?.some(u => u.side === side && !u.isSummon &&
-          u.hp > 0 && (u.routing || u.routed || u.fled || u.alive === false));
+          u.hp > 0 && (u.routing || u.fled || u.alive === false));
         note = routed ? ' (routed)' : ' (retreated)';
       }
       return `${left} / ${start} left${note}`;
@@ -1778,14 +1553,14 @@ class ThronesOfAshApp {
     document.getElementById('btn-outcome-replay')?.addEventListener('click', () => {
       this.elBattleOutcome.classList.add('hidden');
       this.elBtnBattleSkip.disabled = false;
-      this.battleRenderer?.seekRound?.(0);
+      this.battleRenderer.seekRound(0);
       this.battlePlaying = true;
-      this.battleRenderer?.play?.();
+      this.battleRenderer.play();
       this._syncBattlePlayButton();
     });
     document.getElementById('btn-outcome-next-epic')?.addEventListener('click', () => {
       sound.playWarHorn();
-      this.launchEpicDebugBattle((this.debugBattlePresetIdx + 1) % EPIC_DEBUG_PRESETS.length);
+      this.launchEpicDebugBattle(this.debugBattlePresetIdx + 1);
     });
     const primary = document.getElementById('btn-outcome-continue');
     primary.addEventListener('click', () => this.closeBattle());
@@ -1793,26 +1568,10 @@ class ThronesOfAshApp {
   }
 
   _renderBattleLog() {
-    if (!this.elBattleLog || !this.currentBattle) return;
+    if (!this.currentBattle) return;
     const filterByUnit = this.inspectedUnitId != null && this.battleLogUnitOnly;
-    let entries;
-    if (filterByUnit) {
-      const unitMap = this.currentBattle.unitLogs;
-      if (unitMap && Array.isArray(unitMap[this.inspectedUnitId])) {
-        entries = unitMap[this.inspectedUnitId];
-      } else if (unitMap) {
-        entries = [];
-      } else {
-        // Fallback for older compact logs without unitLogs map
-        const all = this.currentBattle.allLogs || this.currentBattle.log || [];
-        entries = all.filter((entry) =>
-          (Array.isArray(entry.unitIds) && entry.unitIds.includes(this.inspectedUnitId)) ||
-          (this.inspectedUnitName && typeof entry.text === 'string' && entry.text.includes(this.inspectedUnitName)),
-        );
-      }
-    } else {
-      entries = this.currentBattle.allLogs || this.currentBattle.log || [];
-    }
+    const { allLogs = [], unitLogs = {} } = this.currentBattle;
+    const entries = filterByUnit ? unitLogs[this.inspectedUnitId] || [] : allLogs;
 
     const filtered = entries.filter((entry) => {
       if (entry.round > this.battleRound) return false;
@@ -1905,9 +1664,8 @@ class ThronesOfAshApp {
       this.turn = null;
       this.currentBattle = null;
       this._setScreen('campaign');
-      this.mapRenderer?.resize?.();
-      this.mapRenderer?.setState?.(this.state);
-      this.mapRenderer?.setLens?.('political');
+      this.mapRenderer.resize();
+      this.mapRenderer.setState(this.state);
 
       const player = this.state.nations[this.state.playerNationId];
       const capId = player?.capitalProvinceId ?? 0;
@@ -1939,7 +1697,7 @@ class ThronesOfAshApp {
 
   openModal(type, ctx = {}) {
     if (this.modals.currentType === 'victory') return;
-    if (type === 'grimoire' || type === 'armory') {
+    if (type === 'grimoire') {
       ctx = { armyId: this.selectedArmyId, provinceId: this.selectedProvinceId, ...ctx };
     }
     this.elToastContainer.replaceChildren();
@@ -1971,8 +1729,8 @@ class ThronesOfAshApp {
   _refreshUI() {
     if (!this.state) return;
     this._pruneSelection();
-    this.elBtnMapReveal?.setAttribute('aria-checked', String(Boolean(this.state.revealMap)));
-    this.mapRenderer?.setState?.(this.state);
+    this.elBtnMapReveal.setAttribute('aria-checked', String(Boolean(this.state.revealMap)));
+    this.mapRenderer.setState(this.state);
     this.hud.update(knownState(this.state), {
       selectedProvinceId: this.selectedProvinceId,
       selectedArmyId: this.selectedArmyId,
@@ -1985,7 +1743,7 @@ class ThronesOfAshApp {
   }
 
   toast(message, variant = 'info') {
-    if (!this.elToastContainer || !message) return;
+    if (!message) return;
     const el = document.createElement('div');
     el.className = `toast toast-${variant}`;
     el.textContent = message;
@@ -2012,7 +1770,6 @@ class ThronesOfAshApp {
       endTurn: () => this.endTurn(),
       selectProvince: (provId) => this.selectProvince(provId),
       selectArmy: (armyId, provId, opts) => this.selectArmy(armyId, provId, opts),
-      setMoveMode: (armyId) => this.setMoveMode(armyId),
       getProvinceScreenPos: (provId) => {
         const prov = this.state?.map?.provinces?.find((p) => p.id === provId);
         if (!prov || !this.mapRenderer) return null;

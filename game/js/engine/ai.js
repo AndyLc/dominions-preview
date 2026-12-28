@@ -2,33 +2,27 @@
 // Obeys the exact same Gold, Iron, Gem, Movement, Recruitment, Ritual, and Forging rules
 // as the human player — competitive, faction-flavored, and zero unfair cheating.
 
-import { SPIRE_TYPES } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
+import {
+  buildCitadel, castStrategicRitual, claimThrone, clearArmyMove, constructStructure,
+  equipArtifact, forgeArtifact, getArmyPower, getArmyTotalCount, getArtifactForgeCost,
+  getAvailableArtifactsForNation, getAvailableRitualsForNation, getCitadelCost, getProvinceDefensePower,
+  getRecommendedRecruitBatch, getUnitRecruitCost, isCommanded, isFortSpire, isThroneSpire,
+  mergeArmiesInProvince, queueRecruit, removeRecruitItem, setArmyFormation, setArmyMove, setArmyStance,
+  setCommanderDoctrine,
+} from './gameState.js';
+import { autoloadCommanderGems, isUnsearchedLand } from './gems.js';
 import { canEnterTile, floodGrid } from './grid.js';
 import { plannerStops } from './vision.js';
 import { getBandPower, isThreat } from './wilds.js';
 
-function isThroneSpire(spire) {
-  return Boolean(spire && SPIRE_TYPES[spire]?.isThrone);
-}
-
-function isFortSpire(spire) {
-  return Boolean(spire && (SPIRE_TYPES[spire]?.recruitBonus > 0 || spire === 'citadel' || spire === 'great_spire'));
-}
+const PATH_DOCTRINE = { F: 'evocation', A: 'evocation', D: 'summon', N: 'summon', E: 'buff', W: 'buff', S: 'control' };
 
 function pickDoctrineForCommander(cmdDef) {
-  if (!cmdDef || !cmdDef.paths) return 'balanced';
-  const paths = cmdDef.paths;
-  const topPath = Object.entries(paths).sort((a, b) => b[1] - a[1])[0]?.[0];
-  if (!topPath) return 'balanced';
-  if (topPath === 'F' || topPath === 'A') return 'evocation';
-  if (topPath === 'D' || topPath === 'N') return 'summon';
-  if (topPath === 'E' || topPath === 'W') return 'buff';
-  if (topPath === 'S') return 'control';
-  if (topPath === 'B') return 'balanced';
-  return 'balanced';
+  const topPath = Object.entries(cmdDef?.paths || {}).sort((a, b) => b[1] - a[1])[0]?.[0];
+  return PATH_DOCTRINE[topPath] || 'balanced';
 }
 
 function pickFormationForArmy(army) {
@@ -67,7 +61,7 @@ function hasOpenSlotForArtifact(army, art) {
   }
 }
 
-function manageArtifacts(state, nation, myArmies, helpers) {
+function manageArtifacts(state, nation, myArmies) {
   // 1. Equip any unequipped artifacts sitting in vault onto Pretender / strongest commander
   const vault = nation.artifactVault || [];
   if (vault.length > 0 && myArmies.length > 0) {
@@ -76,8 +70,8 @@ function manageArtifacts(state, nation, myArmies, helpers) {
       .sort(
         (a, b) =>
           (b.isPretender ? 1000 : 0) +
-          helpers.getArmyPower(b, nation) -
-          ((a.isPretender ? 1000 : 0) + helpers.getArmyPower(a, nation))
+          getArmyPower(b, nation) -
+          ((a.isPretender ? 1000 : 0) + getArmyPower(a, nation))
       );
 
     for (const artId of [...vault]) {
@@ -85,7 +79,7 @@ function manageArtifacts(state, nation, myArmies, helpers) {
       if (!art) continue;
       for (const army of sortedCmds) {
         if (hasOpenSlotForArtifact(army, art)) {
-          helpers.equipArtifact(state, nation.id, army.id, artId);
+          equipArtifact(state, nation.id, army.id, artId);
           break;
         }
       }
@@ -94,11 +88,9 @@ function manageArtifacts(state, nation, myArmies, helpers) {
 
   // 2. Forge a new artifact if Construction >= 1 and gems are abundant
   if ((nation.research?.levels?.construction || 0) >= 1 && (nation.artifactVault?.length || 0) < 2) {
-    const avail = helpers.getAvailableArtifactsForNation(state, nation.id);
+    const avail = getAvailableArtifactsForNation(state, nation.id);
     const affordable = avail.filter((art) => {
-      const fc = helpers.getArtifactForgeCost
-        ? helpers.getArtifactForgeCost(state, nation.id, art.id)
-        : { path: art.path, gems: typeof art.gemCost === 'number' ? art.gemCost : 3 };
+      const fc = getArtifactForgeCost(state, nation.id, art.id);
       return (nation.gems?.[fc.path] || 0) >= fc.gems + 2;
     });
 
@@ -107,7 +99,7 @@ function manageArtifacts(state, nation, myArmies, helpers) {
       const topArmy = myArmies.find((a) => a.isPretender) || myArmies[0];
       const needed = affordable.find((art) => topArmy && hasOpenSlotForArtifact(topArmy, art)) || affordable[0];
       if (needed) {
-        helpers.forgeArtifact(state, nation.id, needed.id);
+        forgeArtifact(state, nation.id, needed.id);
       }
     }
   }
@@ -115,19 +107,19 @@ function manageArtifacts(state, nation, myArmies, helpers) {
 
 // Mages burn only the gems they carry, so stock every war host (and any mage under threat) while it is in supply.
 // Runs after forging and rituals, which leaves them first call on the treasury.
-function loadBattleGems(state, myArmies, threatInfoByProv, helpers) {
+function loadBattleGems(state, myArmies, threatByProv) {
   const strongestFirst = myArmies
-    .filter((a) => a.alive && (a.isPretender || helpers.getArmyTotalCount(a) > 2 || threatInfoByProv.has(a.provinceId)))
-    .sort((a, b) => helpers.getArmyPower(b) - helpers.getArmyPower(a));
+    .filter((a) => a.alive && (a.isPretender || getArmyTotalCount(a) > 2 || threatByProv.has(a.provinceId)))
+    .sort((a, b) => getArmyPower(b) - getArmyPower(a));
   for (const army of strongestFirst) {
     for (let i = -1; i < (army.subCommanders || []).length; i++) {
-      helpers.autoloadCommanderGems(state, army.id, i, { keep: 1, tidy: true });
+      autoloadCommanderGems(state, army.id, i, { keep: 1, tidy: true });
     }
   }
 }
 
-function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helpers) {
-  const rituals = helpers.getAvailableRitualsForNation(state, nation.id);
+function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng) {
+  const rituals = getAvailableRitualsForNation(state, nation.id);
   if (!rituals || rituals.length === 0) return;
 
   const alreadyActiveGlobals = new Set((state.globalEnchantments || []).map((g) => g.spellId));
@@ -143,7 +135,7 @@ function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helper
     if (sp.kind === 'global') priority += 50;
     else if (sp.effect === 'ritual_summon') priority += 28;
     else if (sp.effect === 'site_search_ritual') {
-      const unsearched = ownedProvs.filter((p) => helpers.isUnsearchedLand(p, nation.id));
+      const unsearched = ownedProvs.filter((p) => isUnsearchedLand(p, nation.id));
       priority += unsearched.length >= 2 ? 26 : -100;
     } else if (sp.effect === 'astral_strike' || sp.effect === 'ritual_damage') {
       priority += 22;
@@ -159,7 +151,7 @@ function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helper
 
   let targetProvId = nation.capitalProvinceId;
   if (chosen.effect === 'site_search_ritual') {
-    const unsearched = ownedProvs.filter((p) => helpers.isUnsearchedLand(p, nation.id));
+    const unsearched = ownedProvs.filter((p) => isUnsearchedLand(p, nation.id));
     if (unsearched.length > 0) targetProvId = rng.pick(unsearched).id;
   } else if (chosen.effect === 'ritual_summon') {
     const fortWithArmy = ownedProvs.find(
@@ -178,16 +170,21 @@ function manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helper
     targetProvId = hostileTargets[0].id;
   }
 
-  helpers.castStrategicRitual(state, nation.id, chosen.id, targetProvId, null);
+  castStrategicRitual(state, nation.id, chosen.id, targetProvId, null);
 }
 
-function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmies, stranded, rng, helpers) {
+/** Queues at least `count`, or the usual batch if the nation can pay for it. */
+function queueTroops(state, nation, fort, unit, count) {
+  const { unique } = getUnitRecruitCost(state, nation.id, unit.id, 1);
+  const limit = unique > 0 ? Math.max(1, Math.floor(((nation.uniqueResource?.amount || 0) + 6) / unique)) : Infinity;
+  queueRecruit(state, fort.id, unit.id, Math.max(count, Math.min(getRecommendedRecruitBatch(unit), limit)));
+}
+
+function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmies, stranded, rng) {
   const forts = ownedProvs.filter((p) => isFortSpire(p.spire));
 
   // 1. Build a new Citadel when treasury is healthy and territory has grown
-  const citCost = helpers.getCitadelCost
-    ? helpers.getCitadelCost(state, nation.id)
-    : { gold: 220, iron: 45 };
+  const citCost = getCitadelCost(state, nation.id);
   const maxDesiredForts = Math.min(4, Math.max(1, Math.floor(ownedProvs.length / 7)));
   if (
     forts.length < maxDesiredForts &&
@@ -199,7 +196,7 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
       .filter((p) => !p.poi)
       .sort((a, b) => Number(b.road) - Number(a.road) || b.ironIncome - a.ironIncome);
     if (candidates.length > 0) {
-      helpers.buildCitadel(state, candidates[0].id, nation.id);
+      buildCitadel(state, candidates[0].id, nation.id);
     }
   }
 
@@ -228,16 +225,11 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
   const desiredCommanders = Math.min(6, 2 + Math.floor(ownedProvs.length / 3));
   let needCommander = myArmies.length < desiredCommanders || stranded.length > 0;
 
-  // Determine strongest field army for rear-citadel rally line
-  const strikeArmy = myArmies
-    .filter((a) => helpers.getArmyTotalCount(a) >= 5 || a.isPretender)
-    .sort((a, b) => helpers.getArmyPower(b, nation) - helpers.getArmyPower(a, nation))[0];
-
   for (const fort of forts) {
     const queue = fort.recruitQueue || [];
     if (queue.length === 0 || state.turn % 3 === 1) {
       while ((fort.recruitQueue || []).length > 0) {
-        helpers.removeRecruitItem(state, fort.id, 0);
+        removeRecruitItem(state, fort.id, 0);
       }
 
       fort.recruitLoop = true;
@@ -245,7 +237,7 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
       if (needCommander && (mageCmds.length > 0 || warCmds.length > 0)) {
         const cmd = mageCmds.length > 0 && rng.chance(stranded.length ? 0.3 : 0.75) ? rng.pick(mageCmds) : warCmds[0] || mageCmds[0];
         if (cmd) {
-          helpers.queueRecruit(state, fort.id, cmd.id, 1, true);
+          queueRecruit(state, fort.id, cmd.id, 1, true);
           needCommander = false;
         }
       }
@@ -256,48 +248,27 @@ function manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmi
           ? frontlinePool[Math.min(frontlinePool.length - 1, Math.floor(rng.next() * frontlinePool.length))]
           : activePool[0];
       if (coreUnit) {
-        const c = helpers.getUnitRecruitCost
-          ? helpers.getUnitRecruitCost(state, nation.id, coreUnit.id, 1)
-          : { gold: coreUnit.costGold ?? 14, unique: coreUnit.costUnique ?? 0 };
+        const c = getUnitRecruitCost(state, nation.id, coreUnit.id, 1);
         const batch = c.unique > 0 ? Math.min(2, Math.max(1, Math.floor((curUnique + 4) / c.unique))) : c.gold <= 14 ? 5 : c.gold <= 24 ? 3 : 2;
-        helpers.queueRecruit(state, fort.id, coreUnit.id, batch);
+        queueTroops(state, nation, fort, coreUnit, batch);
       }
 
       // Queue 3: Elite / Sacred / Ranged / Monster support (repeating)
       const supportUnit = elitePool.length > 0 ? rng.pick(elitePool) : coreUnit;
       if (supportUnit && supportUnit.id !== coreUnit?.id) {
-        const c = helpers.getUnitRecruitCost
-          ? helpers.getUnitRecruitCost(state, nation.id, supportUnit.id, 1)
-          : { gold: supportUnit.costGold ?? 24, unique: supportUnit.costUnique ?? 0 };
+        const c = getUnitRecruitCost(state, nation.id, supportUnit.id, 1);
         const batch = c.unique > 0 ? 1 : c.gold >= 45 ? 1 : c.gold >= 25 ? 2 : 3;
-        helpers.queueRecruit(state, fort.id, supportUnit.id, batch);
+        queueTroops(state, nation, fort, supportUnit, batch);
       }
     }
   }
 }
 
-function getAdjacentEnemyThreat(state, provId, nationId, helpers) {
-  const prov = state.map.provinces[provId];
-  if (!prov) return { maxEnemyPow: 0, totalEnemyPow: 0, strongestEnemyProvId: null };
-  let maxEnemyPow = 0;
-  let totalEnemyPow = 0;
-  let strongestEnemyProvId = null;
-  for (const nId of prov.neighbors || []) {
-    let nPow = 0;
-    for (const a of state.armies) {
-      if (a.alive && a.nationId !== nationId && a.provinceId === nId) {
-        nPow += helpers.getArmyPower(a, state.nations[a.nationId]);
-      }
-    }
-    if (nPow > 0) {
-      totalEnemyPow += nPow;
-      if (nPow > maxEnemyPow) {
-        maxEnemyPow = nPow;
-        strongestEnemyProvId = nId;
-      }
-    }
-  }
-  return { maxEnemyPow, totalEnemyPow, strongestEnemyProvId };
+/** Power of the strongest enemy force standing on any one tile beside this one. */
+function getAdjacentEnemyThreat(state, prov, nationId) {
+  return Math.max(0, ...prov.neighbors.map((nId) => state.armies
+    .filter((a) => a.alive && a.nationId !== nationId && a.provinceId === nId)
+    .reduce((sum, a) => sum + getArmyPower(a, state.nations[a.nationId]), 0)));
 }
 
 // Nobody moves while a nation makes its plans, so one flood per starting tile answers
@@ -319,26 +290,20 @@ function getHopsBetween(state, fromId, toId, nationId) {
 }
 
 function hasPath2OrPretender(army) {
-  if (!army) return false;
-  if (army.isPretender) return true;
-  const cd = getUnitDef(army.commanderUnitId);
-  for (const v of Object.values(cd?.paths || {})) {
-    if (v >= 2) return true;
-  }
-  for (const sub of army.subCommanders || []) {
-    const sd = getUnitDef(sub.unitId);
-    for (const v of Object.values(sd?.paths || {})) {
-      if (v >= 2) return true;
-    }
-  }
-  return false;
+  return army.isPretender || [army.commanderUnitId, ...(army.subCommanders || []).map((sub) => sub.unitId)]
+    .some((id) => Object.values(getUnitDef(id)?.paths || {}).some((v) => v >= 2));
 }
+
+const isSoloMage = (army) =>
+  !army.isPretender && getArmyTotalCount(army) <= 2 && Object.keys(getUnitDef(army.commanderUnitId)?.paths || {}).length > 0;
+
+const isAscending = (nation) => nation?.ascensionCountdown != null;
 
 /** Leaderless troops in at least this number are worth sending a commander for. */
 const STRANDED = 8;
 const LIBRARY_FUND = 310; // a Library, with enough left to go on mustering
 
-export function runAiTurn(state, nationId, rng, helpers) {
+export function runAiTurn(state, nationId, rng) {
   const nation = state.nations[nationId];
   if (!nation || !nation.alive || nation.isPlayer) return;
   marches = { floods: new Map(), stops: null };
@@ -349,10 +314,10 @@ export function runAiTurn(state, nationId, rng, helpers) {
 
   // 0. Landless AI nations with surviving armies MUST aggressively retake a province instead of going dormant!
   if (ownedProvs.length === 0) {
-    for (const army of myInitialArmies.filter(helpers.isCommanded)) {
+    for (const army of myInitialArmies.filter(isCommanded)) {
       const curProv = state.map.provinces[army.provinceId];
       if (!curProv) continue;
-      const armyPower = helpers.getArmyPower(army, nation);
+      const armyPower = getArmyPower(army, nation);
       let bestId = null;
       let bestScore = -Infinity;
 
@@ -360,7 +325,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
       for (const nId of curProv.neighbors || []) {
         const np = state.map.provinces[nId];
         if (!np || np.ownerId === nationId) continue;
-        const defPow = helpers.getProvinceDefensePower(state, nId, nationId);
+        const defPow = getProvinceDefensePower(state, nId, nationId);
         const sc = Math.min(2.2, armyPower / Math.max(1, defPow)) * 100 - defPow * 0.15 + (np.ownerId ? 0 : 40);
         if (sc > bestScore) {
           bestScore = sc;
@@ -373,14 +338,14 @@ export function runAiTurn(state, nationId, rng, helpers) {
           .filter((p) => p.passable && p.ownerId !== nationId)
           .sort(
             (a, b) =>
-              helpers.getProvinceDefensePower(state, a.id, nationId) -
-              helpers.getProvinceDefensePower(state, b.id, nationId)
+              getProvinceDefensePower(state, a.id, nationId) -
+              getProvinceDefensePower(state, b.id, nationId)
           );
         if (allWeak.length > 0) bestId = allWeak[0].id;
       }
       if (bestId !== null) {
-        helpers.setArmyStance(state, army.id, 'manual');
-        helpers.setArmyMove(state, army.id, bestId);
+        setArmyStance(state, army.id, 'manual');
+        setArmyMove(state, army.id, bestId);
       }
     }
     return;
@@ -391,7 +356,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
 
   // 1. Merge splinter armies occupying the same province into cohesive War Hosts
   // NEVER swallow designated site-searching / specialist solo mages into combat stacks!
-  const unsearchedOwnedCount = ownedProvs.filter((p) => helpers.isUnsearchedLand(p, nationId)).length;
+  const unsearchedOwnedCount = ownedProvs.filter((p) => isUnsearchedLand(p, nationId)).length;
   const armiesByProv = new Map();
   for (const a of myInitialArmies) {
     if (!armiesByProv.has(a.provinceId)) armiesByProv.set(a.provinceId, []);
@@ -401,75 +366,59 @@ export function runAiTurn(state, nationId, rng, helpers) {
   const isProtectedSiteMage = (a) => {
     if (a.isPretender || a.id === drafted) return false;
     if (a.stance === 'auto_search' || a.stance === 'site_search') return true;
-    const cd = getUnitDef(a.commanderUnitId);
-    const isSoloMage = helpers.getArmyTotalCount(a) <= 2 && cd && Object.keys(cd.paths || {}).length > 0;
-    if (!isSoloMage) return false;
-    return unsearchedOwnedCount > 0 || a.stance === 'hold';
+    return isSoloMage(a) && (unsearchedOwnedCount > 0 || a.stance === 'hold');
   };
   for (const [provId, list] of armiesByProv.entries()) {
     if (list.length < 2) continue;
     drafted = null;
-    const idle = list.filter((a) => !helpers.isCommanded(a)).reduce((n, a) => n + helpers.getArmyTotalCount(a), 0);
-    const led = list.filter(helpers.isCommanded);
+    const idle = list.filter((a) => !isCommanded(a)).reduce((n, a) => n + getArmyTotalCount(a), 0);
+    const led = list.filter(isCommanded);
     if (idle >= STRANDED && led.every(isProtectedSiteMage)) drafted = led[0]?.id ?? null;
     const protectedMageIds = new Set(list.filter(isProtectedSiteMage).map((a) => a.id));
     const mergeable = list.filter((a) => !protectedMageIds.has(a.id));
     if (mergeable.length < 2) continue;
-    const combatStacks = mergeable.filter((a) => {
-      const cd = getUnitDef(a.commanderUnitId);
-      const isSoloMage = !a.isPretender && helpers.getArmyTotalCount(a) <= 2 && cd && Object.keys(cd.paths || {}).length > 0;
-      return !isSoloMage;
-    });
+    const combatStacks = mergeable.filter((a) => !isSoloMage(a));
     // Merge if 2+ combat stacks share a province, OR mid-game (Turn 7+) when combining non-protected mages into a War Host
     if (combatStacks.length >= 2 || drafted || (state.turn >= 7 && unsearchedOwnedCount === 0 && mergeable.length >= 2)) {
       const mergeOpts = { excludeArmyIds: protectedMageIds, preserveSpecialists: !drafted };
-      if (!helpers.canMergeArmiesInProvince || helpers.canMergeArmiesInProvince(state, provId, nationId, mergeOpts)) {
-        helpers.mergeArmiesInProvince(state, provId, nationId, mergeOpts);
-      }
+      mergeArmiesInProvince(state, provId, nationId, mergeOpts);
     }
   }
 
   const everyone = state.armies.filter((a) => a.alive && a.nationId === nationId);
-  const myArmies = everyone.filter(helpers.isCommanded);
+  const myArmies = everyone.filter(isCommanded);
   // Troops without a commander hold their ground until one arrives.
-  const stranded = everyone.filter((a) => !helpers.isCommanded(a) && helpers.getArmyTotalCount(a) >= STRANDED)
-    .sort((a, b) => helpers.getArmyPower(b, nation) - helpers.getArmyPower(a, nation));
+  const stranded = everyone.filter((a) => !isCommanded(a) && getArmyTotalCount(a) >= STRANDED)
+    .sort((a, b) => getArmyPower(b, nation) - getArmyPower(a, nation));
 
   // 3. Artifacts, Strategic Rituals, Recruitment & Citadels
-  manageArtifacts(state, nation, myArmies, helpers);
-  manageStrategicRituals(state, nation, ownedProvs, myArmies, rng, helpers);
-  manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmies, stranded, rng, helpers);
+  manageArtifacts(state, nation, myArmies);
+  manageStrategicRituals(state, nation, ownedProvs, myArmies, rng);
+  manageRecruitmentAndCitadels(state, nation, faction, ownedProvs, myArmies, stranded, rng);
 
   // 4. Identify Proportional Garrison Needs (NEVER freeze ALL armies when one enemy is adjacent!)
-  const garrisonNeededByProv = new Map(); // provId -> remaining power needed to hold
-  const threatInfoByProv = new Map();
+  const threatByProv = new Map(); // provId -> strongest adjacent enemy power
   for (const p of ownedProvs) {
-    const isCritical = p.id === nation.capitalProvinceId || isThroneSpire(p.spire) || isFortSpire(p.spire);
-    if (!isCritical) continue;
-    const threat = getAdjacentEnemyThreat(state, p.id, nationId, helpers);
-    if (threat.maxEnemyPow > 0) {
-      threatInfoByProv.set(p.id, threat);
-      // Need ~1.1x the adjacent enemy threat (slightly less behind intact fortress walls)
-      const fortDiscount = p.fortHp > 0 ? 0.85 : 1.0;
-      const needed = Math.round(threat.maxEnemyPow * 1.1 * fortDiscount);
-      garrisonNeededByProv.set(p.id, needed);
-    }
+    if (p.id !== nation.capitalProvinceId && !isThroneSpire(p.spire) && !isFortSpire(p.spire)) continue;
+    const threat = getAdjacentEnemyThreat(state, p, nationId);
+    if (threat > 0) threatByProv.set(p.id, threat);
   }
 
-  loadBattleGems(state, myArmies, threatInfoByProv, helpers);
+  loadBattleGems(state, myArmies, threatByProv);
 
   // Track which armies are locked to garrison duty (prefer smallest sufficient force, keep strong strike stacks free!)
   const garrisonArmyIds = new Set();
-  for (const [provId, neededPow] of garrisonNeededByProv.entries()) {
+  for (const [provId, threat] of threatByProv) {
+    // Need ~1.1x the adjacent enemy threat (slightly less behind intact fortress walls)
+    const neededPow = Math.round(threat * 1.1 * (state.map.provinces[provId].fortHp > 0 ? 0.85 : 1.0));
     const locals = myArmies
-      .filter((a) => a.provinceId === provId && helpers.getArmyTotalCount(a) >= 2)
-      .sort((a, b) => helpers.getArmyPower(a, nation) - helpers.getArmyPower(b, nation));
+      .filter((a) => a.provinceId === provId && getArmyTotalCount(a) >= 2)
+      .sort((a, b) => getArmyPower(a, nation) - getArmyPower(b, nation));
     if (locals.length === 0) continue;
 
     // If our strongest stack here can decisively CRUSH the adjacent threat on counterattack, DON'T freeze it!
     const strongest = locals[locals.length - 1];
-    const threat = threatInfoByProv.get(provId);
-    if (locals.length === 1 && threat && helpers.getArmyPower(strongest, nation) >= threat.maxEnemyPow * 1.35) {
+    if (locals.length === 1 && getArmyPower(strongest, nation) >= threat * 1.35) {
       continue; // Let it counterattack or invade instead of sitting passively!
     }
 
@@ -480,7 +429,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
       // Never lock our Pretender into passive garrison when we have other troops or can counterattack!
       if (locals[i].isPretender && locals.length > 1) continue;
       garrisonArmyIds.add(locals[i].id);
-      covered += helpers.getArmyPower(locals[i], nation);
+      covered += getArmyPower(locals[i], nation);
     }
   }
 
@@ -491,19 +440,19 @@ export function runAiTurn(state, nationId, rng, helpers) {
   const assignedArmyIds = new Set();
   for (const troops of stranded) {
     const [leader] = myArmies
-      .filter((a) => !a.isPretender && !assignedArmyIds.has(a.id) && a.provinceId !== troops.provinceId && helpers.getArmyTotalCount(a) <= 2)
+      .filter((a) => !a.isPretender && !assignedArmyIds.has(a.id) && a.provinceId !== troops.provinceId && getArmyTotalCount(a) <= 2)
       .map((a) => ({ a, hops: getHopsBetween(state, a.provinceId, troops.provinceId, nationId) }))
       .filter((x) => x.hops <= 12)
       .sort((x, y) => x.hops - y.hops);
     if (!leader) continue;
-    helpers.setArmyStance(state, leader.a.id, 'manual');
-    helpers.setArmyMove(state, leader.a.id, troops.provinceId);
+    setArmyStance(state, leader.a.id, 'manual');
+    setArmyMove(state, leader.a.id, troops.provinceId);
     assignedArmyIds.add(leader.a.id);
   }
   for (const tp of unclaimedOwnedThrones) {
     const standing = myArmies.find((a) => a.provinceId === tp.id);
     if (standing) {
-      helpers.claimThrone(state, tp.id, standing.id);
+      claimThrone(state, tp.id, standing.id);
     } else {
       // Send the nearest claimant (preferring Path 2+ mage or Pretender, else any army)
       const claimant = myArmies
@@ -514,8 +463,8 @@ export function runAiTurn(state, nationId, rng, helpers) {
           return hopA - hopB;
         })[0];
       if (claimant) {
-        helpers.setArmyStance(state, claimant.id, 'manual');
-        helpers.setArmyMove(state, claimant.id, tp.id);
+        setArmyStance(state, claimant.id, 'manual');
+        setArmyMove(state, claimant.id, tp.id);
         assignedArmyIds.add(claimant.id);
       }
     }
@@ -523,12 +472,8 @@ export function runAiTurn(state, nationId, rng, helpers) {
 
   // 6. Mid/Late-Game Coordinated Multi-Army Convergence on Heavily Guarded Thrones & Rival Capitals (Turn 8+)!
   const assignedTargets = new Set();
-  const freeCombatArmies = myArmies.filter((a) => {
-    if (assignedArmyIds.has(a.id) || garrisonArmyIds.has(a.id)) return false;
-    const cd = getUnitDef(a.commanderUnitId);
-    const isSoloMage = !a.isPretender && helpers.getArmyTotalCount(a) <= 2 && cd && Object.keys(cd.paths || {}).length > 0;
-    return !isSoloMage && helpers.getArmyPower(a, nation) >= 110;
-  });
+  const freeCombatArmies = myArmies.filter((a) =>
+    !assignedArmyIds.has(a.id) && !garrisonArmyIds.has(a.id) && !isSoloMage(a) && getArmyPower(a, nation) >= 110);
 
   if (state.turn >= 8 && freeCombatArmies.length >= 2) {
     // Rank major objectives: enemy/unclaimed Ascension Thrones first, then rival Capitals!
@@ -540,24 +485,23 @@ export function runAiTurn(state, nationId, rng, helpers) {
         return false;
       })
       .map((p) => {
-        const defPow = helpers.getProvinceDefensePower(state, p.id, nationId);
+        const defPow = getProvinceDefensePower(state, p.id, nationId);
         // Find our combat armies sorted by hops to this objective
         const near = freeCombatArmies
           .map((a) => ({
             army: a,
             hops: getHopsBetween(state, a.provinceId, p.id, nationId),
-            pow: helpers.getArmyPower(a, nation),
+            pow: getArmyPower(a, nation),
           }))
           .filter((e) => e.hops <= 4)
           .sort((a, b) => a.hops - b.hops || b.pow - a.pow);
 
         const maxSingle = near.length > 0 ? Math.max(...near.map((e) => e.pow)) : 0;
         const combined = near.slice(0, 3).reduce((s, e) => s + e.pow, 0);
-        const ownerAscending = Boolean(p.ownerId && state.nations[p.ownerId]?.ascensionCountdown !== null && state.nations[p.ownerId]?.ascensionCountdown !== undefined);
         const priority =
           (isThroneSpire(p.spire) ? 500 : 260) +
           (p.throneClaimedBy && p.throneClaimedBy !== nationId ? 150 : 0) +
-          (ownerAscending && isThroneSpire(p.spire) ? 350 : 0) -
+          (isThroneSpire(p.spire) && isAscending(state.nations[p.ownerId]) ? 350 : 0) -
           (near[0]?.hops || 4) * 35;
         return { prov: p, defPow, near, maxSingle, combined, priority };
       })
@@ -581,8 +525,8 @@ export function runAiTurn(state, nationId, rng, helpers) {
         if (allAdjacent) {
           // Launch synchronized WeGo assault directly onto the Throne/Capital together!
           for (const e of strikeGroup) {
-            helpers.setArmyStance(state, e.army.id, 'manual');
-            helpers.setArmyMove(state, e.army.id, obj.prov.id);
+            setArmyStance(state, e.army.id, 'manual');
+            setArmyMove(state, e.army.id, obj.prov.id);
             assignedArmyIds.add(e.army.id);
           }
           assignedTargets.add(obj.prov.id);
@@ -596,12 +540,12 @@ export function runAiTurn(state, nationId, rng, helpers) {
             state.map.provinces[strikeGroup[0].army.provinceId];
           if (stagingProv) {
             for (const e of strikeGroup) {
-              helpers.setArmyStance(state, e.army.id, 'manual');
+              setArmyStance(state, e.army.id, 'manual');
               if (e.army.provinceId !== stagingProv.id) {
-                helpers.setArmyMove(state, e.army.id, stagingProv.id);
+                setArmyMove(state, e.army.id, stagingProv.id);
               } else {
-                helpers.clearArmyMove(state, e.army.id);
-                helpers.setArmyStance(state, e.army.id, 'guard');
+                clearArmyMove(state, e.army.id);
+                setArmyStance(state, e.army.id, 'guard');
               }
               assignedArmyIds.add(e.army.id);
             }
@@ -614,7 +558,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
   // 7. Individual Army Orders (Strongest First)
   const sortedArmies = myArmies
     .slice()
-    .sort((a, b) => helpers.getArmyPower(b, nation) - helpers.getArmyPower(a, nation));
+    .sort((a, b) => getArmyPower(b, nation) - getArmyPower(a, nation));
 
   // Identify leading rival (holding Thrones or most provinces) for strategic pressure
   let leadingRivalId = null;
@@ -643,8 +587,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
     }));
 
   // Half the lone mages search for sites, and the rest study.
-  const isScholar = (a) => !a.isPretender && helpers.getArmyTotalCount(a) <= 2 && Object.keys(getUnitDef(a.commanderUnitId)?.paths || {}).length > 0;
-  const scholars = sortedArmies.filter(isScholar)
+  const scholars = sortedArmies.filter(isSoloMage)
     .sort((a, b) => (b.stance === 'auto_search') - (a.stance === 'auto_search'));
   const searchers = new Set(scholars.slice(0, Math.ceil(scholars.length / 2)).map((a) => a.id));
 
@@ -654,8 +597,8 @@ export function runAiTurn(state, nationId, rng, helpers) {
 
     // Update formation & mage doctrine
     const cmdDef = getUnitDef(army.commanderUnitId);
-    helpers.setArmyFormation(state, army.id, pickFormationForArmy(army));
-    helpers.setCommanderDoctrine(
+    setArmyFormation(state, army.id, pickFormationForArmy(army));
+    setCommanderDoctrine(
       state,
       army.id,
       pickDoctrineForCommander(cmdDef),
@@ -665,40 +608,40 @@ export function runAiTurn(state, nationId, rng, helpers) {
 
     if (assignedArmyIds.has(army.id)) continue;
 
-    const armyPower = helpers.getArmyPower(army, nation);
+    const armyPower = getArmyPower(army, nation);
 
     // 7a. Solo mages search for magic sites, then settle where they study best
-    if (isScholar(army)) {
+    if (isSoloMage(army)) {
       const canBuild = isFortSpire(curProv.spire) && curProv.ownerId === nationId && !curProv.library &&
         state.turn >= 8 && nation.gold >= LIBRARY_FUND;
-      if (canBuild && helpers.constructStructure(state, army.id, 'library', curProv.id)?.ok !== false) continue;
+      if (canBuild && constructStructure(state, army.id, 'library', curProv.id)?.ok !== false) continue;
       if (unsearchedOwnedCount > 0 && searchers.has(army.id)) {
-        helpers.setArmyStance(state, army.id, 'auto_search');
+        setArmyStance(state, army.id, 'auto_search');
         continue;
       }
       const away = (p) => Math.abs(p.x - curProv.x) + Math.abs(p.y - curProv.y);
       const study = ownedProvs.filter((p) => isFortSpire(p.spire))
         .sort((a, b) => Boolean(b.library) - Boolean(a.library) || away(a) - away(b))[0];
       if (!study || study.id === curProv.id) {
-        helpers.setArmyStance(state, army.id, 'hold');
+        setArmyStance(state, army.id, 'hold');
       } else {
-        helpers.setArmyStance(state, army.id, 'manual');
-        helpers.setArmyMove(state, army.id, study.id);
+        setArmyStance(state, army.id, 'manual');
+        setArmyMove(state, army.id, study.id);
       }
       continue;
     }
 
     // 7b. Hold proportional garrison if this specific army was assigned to garrison duty
     if (garrisonArmyIds.has(army.id)) {
-      helpers.clearArmyMove(state, army.id);
-      helpers.setArmyStance(state, army.id, 'guard');
+      clearArmyMove(state, army.id);
+      setArmyStance(state, army.id, 'guard');
       continue;
     }
 
     // 7c. Tiny freshly raised army at a Citadel: wait briefly to bulk up (unless already Turn 18+ or can grab weak neutral)
     if (!army.isPretender && armyPower < 115 && isFortSpire(curProv.spire) && state.turn < 18) {
-      helpers.clearArmyMove(state, army.id);
-      helpers.setArmyStance(state, army.id, 'guard');
+      clearArmyMove(state, army.id);
+      setArmyStance(state, army.id, 'guard');
       continue;
     }
 
@@ -710,8 +653,8 @@ export function runAiTurn(state, nationId, rng, helpers) {
         .sort((a, b) => b.capital - a.capital || reach[a.id] - reach[b.id] || a.id - b.id)[0];
       if (prey) {
         prey.hunters++;
-        helpers.setArmyStance(state, army.id, 'manual');
-        helpers.setArmyMove(state, army.id, prey.id);
+        setArmyStance(state, army.id, 'manual');
+        setArmyMove(state, army.id, prey.id);
         continue;
       }
     }
@@ -724,7 +667,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
       const target = state.map.provinces[nId];
       if (!target || target.ownerId === nationId) continue;
 
-      const defPower = helpers.getProvinceDefensePower(state, nId, nationId);
+      const defPower = getProvinceDefensePower(state, nId, nationId);
       const rawRatio = armyPower / Math.max(1, defPower);
       const baseMinRatio =
         isThroneSpire(target.spire)
@@ -741,15 +684,10 @@ export function runAiTurn(state, nationId, rng, helpers) {
       const cappedRatio = Math.min(2.2, rawRatio);
       let score = cappedRatio * 24 + target.goldIncome * 0.14 + target.ironIncome * 0.35;
 
-      const targetAscending = Boolean(
-        target.ownerId &&
-        state.nations[target.ownerId]?.ascensionCountdown !== null &&
-        state.nations[target.ownerId]?.ascensionCountdown !== undefined
-      );
       if (isThroneSpire(target.spire)) {
         score += 500;
         if (target.throneClaimedBy && target.throneClaimedBy !== nationId) score += 140;
-        if (targetAscending) score += 350;
+        if (isAscending(state.nations[target.ownerId])) score += 350;
       }
       if (!target.ownerId) {
         score += state.turn <= 6 ? 35 : 8;
@@ -772,8 +710,8 @@ export function runAiTurn(state, nationId, rng, helpers) {
     }
 
     if (bestTargetId !== null && (state.map.provinces[bestTargetId].poi || bestScore >= 145)) {
-      helpers.setArmyStance(state, army.id, 'manual');
-      helpers.setArmyMove(state, army.id, bestTargetId);
+      setArmyStance(state, army.id, 'manual');
+      setArmyMove(state, army.id, bestTargetId);
       assignedTargets.add(bestTargetId);
       continue;
     }
@@ -784,7 +722,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
     let bestRemoteScore = -Infinity;
     for (const p of state.map.provinces) {
       if (!p.passable || p.ownerId === nationId || (!p.poi && cost[p.id] > 4)) continue;
-      const defPower = helpers.getProvinceDefensePower(state, p.id, nationId);
+      const defPower = getProvinceDefensePower(state, p.id, nationId);
       const rawRatio = armyPower / Math.max(1, defPower);
       const minRemoteRatio = Math.max(0.95, (isThroneSpire(p.spire) ? 1.12 : 1.15) + diffRatioOffset);
       if (rawRatio < minRemoteRatio) continue;
@@ -793,7 +731,7 @@ export function runAiTurn(state, nationId, rng, helpers) {
       if (hops >= 90) continue;
       let blocked = false;
       for (let i = prev[p.id]; i >= 0 && i !== curProv.id; i = prev[i]) {
-        if (helpers.getProvinceDefensePower(state, i, nationId) * minRemoteRatio > armyPower) {
+        if (getProvinceDefensePower(state, i, nationId) * minRemoteRatio > armyPower) {
           blocked = true;
           break;
         }
@@ -803,15 +741,10 @@ export function runAiTurn(state, nationId, rng, helpers) {
       const cappedRatio = Math.min(2.2, rawRatio);
       let sc = 140 + cappedRatio * 18 - hops * 21 + (p.poi ? 68 : 0) +
         Math.min(36, p.goldIncome * .25 + p.ironIncome);
-      const pAscending = Boolean(
-        p.ownerId &&
-        state.nations[p.ownerId]?.ascensionCountdown !== null &&
-        state.nations[p.ownerId]?.ascensionCountdown !== undefined
-      );
       if (isThroneSpire(p.spire)) {
         sc += state.turn < 5 ? 30 : 260;
         if (p.throneClaimedBy && p.throneClaimedBy !== nationId) sc += 120;
-        if (pAscending) sc += 350;
+        if (isAscending(state.nations[p.ownerId])) sc += 350;
       } else if (p.ownerId && state.nations[p.ownerId]?.capitalProvinceId === p.id) {
         sc += 180;
       } else if (isFortSpire(p.spire)) {
@@ -830,20 +763,20 @@ export function runAiTurn(state, nationId, rng, helpers) {
     }
 
     if (bestRemoteId !== null) {
-      helpers.setArmyStance(state, army.id, 'manual');
-      helpers.setArmyMove(state, army.id, bestRemoteId);
+      setArmyStance(state, army.id, 'manual');
+      setArmyMove(state, army.id, bestRemoteId);
       assignedTargets.add(bestRemoteId);
     } else {
       // Otherwise march to reinforce the strongest friendly field army so armies combine into a decisive War Host!
       const strongestAlly = sortedArmies.find(
-        (other) => other.id !== army.id && other.provinceId !== army.provinceId && helpers.getArmyPower(other, nation) > armyPower
+        (other) => other.id !== army.id && other.provinceId !== army.provinceId && getArmyPower(other, nation) > armyPower
       );
       if (strongestAlly) {
-        helpers.setArmyStance(state, army.id, 'manual');
-        helpers.setArmyMove(state, army.id, strongestAlly.provinceId);
+        setArmyStance(state, army.id, 'manual');
+        setArmyMove(state, army.id, strongestAlly.provinceId);
       } else {
-        helpers.clearArmyMove(state, army.id);
-        helpers.setArmyStance(state, army.id, 'guard');
+        clearArmyMove(state, army.id);
+        setArmyStance(state, army.id, 'guard');
       }
     }
   }

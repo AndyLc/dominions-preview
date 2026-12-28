@@ -115,7 +115,7 @@ uniform vec3 uEye, uSoil, uRock, uFog, uLight;
 uniform vec4 uBounds, uClimate;
 uniform vec2 uSize;
 uniform sampler2D uNoise;
-uniform float uDistance, uScale, uTile;
+uniform float uDistance, uScale;
 out vec4 color;
 void main() {
   vec2 p=P.xz/uScale;
@@ -160,14 +160,6 @@ void main() {
   lit+=uLight*pow(max(0.,dot(n,normalize(sun+view))),32.)*(.026+.28*pool+.11*snow);
   lit+=vec3(.97,.26,.042)*seam*smoothstep(.44,.8,broad.g);
   lit+=uFog*.12*rim*pow(1.-max(0.,dot(view,n)),2.);
-  if(uTile>0.) {
-    vec2 tile=(P.xz-uBounds.xy*uScale)/uTile;
-    vec2 pixel=max(fwidth(tile),vec2(.0001));
-    vec2 grid=abs(fract(tile-.5)-.5)/pixel;
-    float line=1.-smoothstep(.12,.92,min(grid.x,grid.y));
-    float clarity=1.-smoothstep(.08,.36,max(pixel.x,pixel.y));
-    lit=mix(lit,vec3(.92,.85,.69),line*clarity*.26*(1.-smoothstep(0.,.35,edge)));
-  }
   float dist=distance(uEye,P)/uScale;
   float mist=smoothstep(uDistance*.74,uDistance+209.,dist);
   float veil=.42*mist+.11*rim+.12*rim*(1.-smoothstep(2.,14.,P.y/uScale));
@@ -410,9 +402,9 @@ export class Battle3D {
     ctx.closePath();
   }
 
-  render(ctx, dpr, time, moving, gridSpacing = 0) {
+  render(ctx, dpr, time, moving) {
     if (!this.ready) {
-      this._software(ctx, gridSpacing);
+      this._software(ctx);
       return;
     }
     const { gl, canvas, width, height, focalLen } = this;
@@ -420,7 +412,7 @@ export class Battle3D {
     const res = Math.min(dpr, Math.sqrt((moving ? 680000 : 1900000) / (width * height)));
     const w = Math.max(1, Math.round(width * res)), h = Math.max(1, Math.round(height * res));
     const skyTick = this.forward[1] > -.36 ? Math.floor(time * 12) : 0;
-    const key = `${w}:${h}:${skyTick}:${gridSpacing}:${this.viewProj}`;
+    const key = `${w}:${h}:${skyTick}:${this.viewProj}`;
     if (key !== this.lastFrame) {
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
@@ -443,7 +435,6 @@ export class Battle3D {
       gl.uniformMatrix4fv(land.uVP, false, this.viewProj);
       gl.uniform3fv(land.uEye, this.eye);
       gl.uniform1f(land.uDistance, this.distance / this.scale);
-      gl.uniform1f(land.uTile, gridSpacing);
       gl.uniform2f(land.uSize, w, h);
       gl.bindVertexArray(this.mesh);
       gl.drawElements(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_INT, 0);
@@ -453,33 +444,7 @@ export class Battle3D {
     ctx.drawImage(canvas, 0, 0, width, height);
   }
 
-  drawGrid(ctx, spacing = 12) {
-    const { minX, maxX, minY, maxY } = this.bounds;
-    ctx.save();
-    ctx.strokeStyle = 'rgba(250,225,166,.21)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (const across of [false, true]) {
-      const start = across ? minY : minX, end = across ? maxY : maxX;
-      const from = across ? minX : minY, to = across ? maxX : maxY;
-      const count = Math.ceil((end - start) / spacing);
-      for (let k = 0; k <= count; k++) {
-        const fixed = mix(start, end, k / count);
-        let move = true;
-        for (let t = from; t < to + 4; t += 4) {
-          const p = across ? this.ground(Math.min(t, to), fixed) : this.ground(fixed, Math.min(t, to));
-          if (p.depth < 1) { move = true; continue; }
-          if (move) ctx.moveTo(p.sx, p.sy);
-          else ctx.lineTo(p.sx, p.sy);
-          move = false;
-        }
-      }
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  _software(ctx, gridSpacing) {
+  _software(ctx) {
     const { width, height, biome } = this;
     const horizon = height / 2 + this.focalLen * this.forward[1] / this.up[1];
     const g = ctx.createLinearGradient(0, horizon - height * .22, 0, height);
@@ -490,7 +455,6 @@ export class Battle3D {
     g.addColorStop(1, biome.rock);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, width, height);
-    if (gridSpacing) this.drawGrid(ctx, gridSpacing);
   }
 
   destroy() {

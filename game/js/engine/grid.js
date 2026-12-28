@@ -1,3 +1,5 @@
+import { packTable, unpackTable } from './pack.js';
+
 // Row-major ids are stable across saves. All movement (including overlays and AI)
 // follows this graph, never a straight line between screen-space markers.
 export function tileAt(map, col, row) {
@@ -27,12 +29,12 @@ export function tileCorners(tile, size) {
 
 // Bits 0–3 follow the top/right/bottom/left edges. Bits 4–7 fill the
 // inside elbows where both adjacent tiles belong to us but the diagonal doesn't.
-export function frontierMask(map, tile, key = 'ownerId') {
-  const owner = tile[key];
+export function frontierMask(map, tile) {
+  const owner = tile.ownerId;
   if (!owner || !tile.passable) return 0;
   const same = (dx, dy) => {
     const other = tileAt(map, tile.col + dx, tile.row + dy);
-    return other?.passable && other[key] === owner;
+    return other?.passable && other.ownerId === owner;
   };
   const n = same(0,-1), e = same(1,0), s = same(0,1), w = same(-1,0);
   let mask = (n ? 0 : 1) | (e ? 0 : 2) | (s ? 0 : 4) | (w ? 0 : 8);
@@ -194,24 +196,20 @@ export function turnPath(map, army, stops, caps = null) {
   return path;
 }
 
-// Store per-tile values with a single shared header. Coordinates, adjacency and
-// grid lookup are derived, not saved. No dependence on a particular map seed algorithm.
-export function packGrid(map) {
-  const { grid, provinces, ...settings } = map;
-  const derived = new Set(['id', 'col', 'row', 'x', 'y', 'neighbors', 'wallHp', 'maxWallHp']);
-  const fields = [...new Set(provinces.flatMap(Object.keys))].filter(k => !derived.has(k));
-  return { ...settings, fields, cells: provinces.map(p => fields.map(k => p[k])) };
+// Coordinates, adjacency and grid lookup are derived, not saved.
+export function packGrid({ grid, provinces, ...settings }) {
+  return { ...settings, tiles: packTable(provinces.map(({ id, col, row, x, y, neighbors, ...tile }) => tile)) };
 }
 
-export function unpackGrid({ fields, cells, ...map }) {
+export function unpackGrid({ tiles, fields, cells, ...map }) {
   const { cols, rows, tileSize } = map;
   map.grid = Array.from({ length: rows }, () => []);
-  map.provinces = cells.map((cell, id) => {
+  // Older saves list every value of every tile.
+  const saved = tiles ? unpackTable(tiles) : cells.map((cell) => Object.fromEntries(fields.map((k, i) => [k, cell[i]])));
+  map.provinces = saved.map((tile, id) => {
     const col = id % cols, row = Math.floor(id / cols);
     map.grid[row].push(id);
-    const tile = { id, col, row, x: (col + .5) * tileSize, y: (row + .5) * tileSize };
-    fields.forEach((k, i) => { tile[k] = cell[i]; });
-    return tile;
+    return { id, col, row, x: (col + .5) * tileSize, y: (row + .5) * tileSize, ...tile };
   });
   connectGrid(map);
   return map;

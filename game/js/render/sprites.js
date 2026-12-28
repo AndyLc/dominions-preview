@@ -8,31 +8,17 @@ import { POI_TYPES } from '../data/constants.js';
 export { SPRITE_BASELINE } from './paintKit.js';
 
 const roster = Object.values(UNITS);
-// Keep the synchronous catalogue available even before the manifest arrives.
-export const SPRITE_ARCHETYPES = [...new Set(roster.map(u => u.spriteArchetype))];
 const highlighted = new Set(roster.filter(u => u.isCommander || u.size >= 4).map(u => u.spriteArchetype));
-const aliases = new Map([
-  ['mage', 'elf_mage'], ['infantry', 'halberd'], ['cavalry', 'knight'],
-  ['dragon', 'wyrm'], ['zombie', 'thrall'], ['gargoyle', 'demon'],
-  ['arbalest', 'crossbow'], ['musket', 'musketeer'],
-]);
+const aliases = new Map([['infantry', 'halberd'], ['dragon', 'wyrm']]);
 const poses = new Set([
   'idle',
   'walk_0', 'walk_1', 'walk_2',
-  'attack', 'attack_0',
+  'attack',
   'shoot', 'shoot_0',
   'cast', 'cast_0',
   'hit',
 ]);
-const poseAliases = new Map([
-  ['walk', 'walk_0'],
-  ['attack_1', 'attack'],
-  ['attack_2', 'attack'],
-  ['ranged', 'shoot'],
-  ['shoot_1', 'shoot'],
-  ['cast_1', 'cast'],
-  ['dead', 'dead_0'],
-]);
+const poseAliases = new Map([['walk', 'walk_0'], ['dead', 'dead_0']]);
 const raisedWeapons = new Set([
   'lich', 'elf_mage', 'mind_flayer', 'druid', 'dryad', 'matriarch', 'hierophant',
   'knight', 'paladin', 'halberd', 'warboss', 'skink', 'vampire', 'elf_blade', 'mummy',
@@ -77,17 +63,16 @@ async function loadAtlases() {
   }
 
   const units = frames(manifest.units);
-  const attacks = manifest.attacks ? frames(manifest.attacks) : new Map();
+  const attacks = frames(manifest.attacks);
   for (const [name, unit] of units) {
-    unit.attackFrame = attacks.get(name) ?? null;
+    unit.attackFrame = attacks.get(name);
   }
   const spires = frames(manifest.spires);
   for (const name of Object.keys(POI_TYPES)) {
     if (!spires.has(name)) spires.set(name, { name, procedural: true, colors: new Map() });
   }
   if (!units.has('halberd') || !spires.has('citadel')) throw new Error('Missing fallback artwork');
-  SPRITE_ARCHETYPES.splice(0, SPRITE_ARCHETYPES.length, ...units.keys());
-  atlas = { units, attacks, spires };
+  atlas = { units, spires };
 }
 
 // An async wrapper would return a different promise on each call.
@@ -157,8 +142,7 @@ export function getUnitSprite(archetype, factionColor = '#8c2d2d', accentColor =
   const flip = typeof size === 'boolean' ? size : flipXArg;
   pose = poseAliases.get(pose) ?? pose;
   if (pose === 'dead_0' || pose === 'dead_1' || pose === 'dead_2') {
-    const name = archetype === 'cavalry' || archetype === 'zombie' ? archetype : aliases.get(archetype) ?? archetype;
-    return getCorpseSprite(name, factionColor, accentColor, Number(pose[5]), flip);
+    return getCorpseSprite(aliases.get(archetype) ?? archetype, factionColor, accentColor, Number(pose[5]), flip);
   }
   if (!atlas) return unitPlaceholder ??= silhouette(false);
   const frame = unitFrame(archetype);
@@ -234,19 +218,6 @@ export function getUnitArtDataURL(archetype, factionColor = '#8c2d2d', accentCol
   const sp = getUnitSprite(archetype, factionColor, accentColor, 'idle', 2, flipX);
   entry[key] = sp.toDataURL();
   return entry[key];
-}
-
-export function getSpireArtDataURL(spireType = 'citadel', ownerColor = neutral, secondaryColor = '#d4b26a') {
-  if (!atlas) return getSpireSprite(spireType).toDataURL();
-  const frame = atlas.spires.get(spireType) ?? atlas.spires.get('citadel');
-  const owned = ownerColor && ownerColor.toLowerCase() !== neutral && secondaryColor !== false;
-  const owner = owned ? ownerColor : null;
-  const trim = owned && typeof secondaryColor === 'string' ? secondaryColor : '#d4b26a';
-  const entry = variant(frame, owner, trim);
-  if (entry.spireArt) return entry.spireArt;
-  const sp = getSpireSprite(spireType, ownerColor, secondaryColor);
-  entry.spireArt = sp.toDataURL();
-  return entry.spireArt;
 }
 
 export function clearSpriteCache() {

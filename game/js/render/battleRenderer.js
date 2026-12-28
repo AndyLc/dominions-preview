@@ -6,10 +6,12 @@ import { sound } from '../audio.js';
 import { getUnitSprite, getSpireSprite, SPRITE_BASELINE } from './sprites.js';
 import { CAST_FOCUS, SHOT_FOCUS, getLocomotionMode } from './unitBodies.js';
 import { createRemains, drawRemains, drawDeathBurst } from './deathEffects.js';
-import { hexToRgb, rgba } from './paintKit.js';
+import { hashStr, hexToRgb, rgba } from './paintKit.js';
 import { Battle3D, RAD, clamp, random, SHADOW_SUN_DX, SHADOW_SUN_DZ } from './battle3d.js';
 
-const DEFAULT_BOUNDS = { minX: 0, maxX: FIELD_W, minY: 0, maxY: FIELD_H };
+const BOUNDS = { minX: 0, maxX: FIELD_W, minY: 0, maxY: FIELD_H };
+const UNIT_HEIGHT = TILE_SIZE * .84, FX_SCALE = TILE_SIZE / 6;
+const MIN_DIST = 42, MAX_DIST = 1680;
 const BASE_ROUND_MS = 1550;
 const CAMERA_KEYS = new Set(['w', 's', 'a', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright',
   'q', 'e', 'r', 'f', '+', '=', '-', '_', 'c']);
@@ -56,12 +58,6 @@ const now = () => globalThis.performance?.now() ?? Date.now();
 // Simulation coordinates and saved replay snapshots differ in precision.
 const positionKey = (x, z) => `${Math.round(x * 100) / 100},${Math.round(z * 100) / 100}`;
 
-function hashString(str) {
-  let h = 2166136261;
-  for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619);
-  return h >>> 0;
-}
-
 function factionRingColor(hex) {
   const rgb = hexToRgb(hex);
   const lift = clamp((195 - Math.max(...rgb)) / 180, .08, .45);
@@ -80,14 +76,12 @@ function isDead(unit) {
 
 function conditionOf(u, rout) {
   if (u.unconscious) return 'Unconscious';
-  if (u.stunTurns > 0 || u.stunned) return 'Stunned';
-  if (u.webTurns > 0 || u.webbed) return 'Webbed';
-  // Current frames encode control effects as modifiers and set AP to zero.
+  // Frames encode control effects as modifiers and set AP to zero.
   if (!u.ap && u.mods) {
     if (u.mods.some(m => m.startsWith('-Stunned'))) return 'Stunned';
     if (u.mods.some(m => m.startsWith('-Webbed'))) return 'Webbed';
   }
-  if (u.routing || u.routed || u.status === 'routing' || hasFled(u) || rout) return 'Fleeing';
+  if (u.routing || u.status === 'routing' || hasFled(u) || rout) return 'Fleeing';
   if (u.fatigue >= 50) return 'Fatigued';
   return u.blessed ? 'Blessed' : 'Fighting';
 }
@@ -183,19 +177,19 @@ function drawIncapacity(ctx, x, y, condition, scale) {
 }
 
 function normEffect(e) {
-  const x1 = e.x1 ?? e.x ?? 0, y1 = e.y1 ?? e.y ?? 0;
+  const x1 = e.x1 ?? 0, y1 = e.y1 ?? 0;
   const type = e.type || 'hit';
   const text = e.text != null ? String(e.text) : '';
-  const dmg = e.dmg ?? e.damage ?? (type === 'hit' ? Number(/-(\d+)/.exec(text)?.[1] || 0) : null);
-  const heal = type === 'heal' ? e.amount ?? e.heal ?? Number(/^\+(\d+)$/.exec(text)?.[1] || 0) : null;
+  const dmg = e.dmg ?? (type === 'hit' ? Number(/-(\d+)/.exec(text)?.[1] || 0) : null);
+  const heal = type === 'heal' ? Number(/^\+(\d+)$/.exec(text)?.[1] || 0) : null;
   return {
-    x1, y1, x2: e.x2 ?? e.tx ?? x1, y2: e.y2 ?? e.ty ?? y1,
+    x1, y1, x2: e.x2 ?? x1, y2: e.y2 ?? y1,
     type, text, dmg, heal,
     proj: e.proj || null,
     shooterId: e.shooterId ?? null,
     unitId: e.unitId ?? null,
     impact: e.impact ?? null,
-    heavy: Boolean(e.heavy || type === 'hit' && (e.crit || dmg >= 14 || /CRIT|DECAP|SOUL/i.test(text))),
+    heavy: Boolean(e.heavy || type === 'hit' && (dmg >= 14 || /CRIT|DECAP|SOUL/i.test(text))),
     path: e.path, aoe: e.aoe || 0,
     color: e.color || MAGIC_PATHS[e.path]?.color || '#e8c97a',
   };
@@ -213,7 +207,6 @@ function glow(ctx, x, y, radius, color, strength) {
 
 // Stagger volleys within one simulation round, keeping impacts and ground waves in sync.
 const effectDelay = idx => (idx * .618034 % 1) * .26;
-const flightTime = spell => spell ? .48 : .72;
 
 function isBeamSpell(e) {
   return e.type === 'spell' && !e.proj && ['A', 'D', 'S', 'B'].includes(e.path);
@@ -233,7 +226,7 @@ function flightTimeFor(e) {
   if (e.proj === 'cannonball') return .66;
   if (e.proj === 'mortar' || e.proj === 'boulder') return .74;
   if (e.proj === 'bolt') return .58;
-  return flightTime(false);
+  return .72;
 }
 
 function effectImpactTime(effects, idx) {
@@ -264,12 +257,12 @@ function unitBodyRadius(size) {
   return 1.12;
 }
 
-function relaxScenePositions(entries, tileSize, t) {
+function relaxScenePositions(entries, t) {
   if (!entries.length || t <= 0.001 || t >= 0.999) return;
   const envelope = Math.sin(Math.PI * clamp(t, 0, 1));
   if (envelope <= 0.002) return;
-  const cellSize = Math.max(2.6, (tileSize || TILE_SIZE) * 0.75);
-  const maxShift = (tileSize || TILE_SIZE) * 0.62 * envelope;
+  const cellSize = Math.max(2.6, TILE_SIZE * 0.75);
+  const maxShift = TILE_SIZE * 0.62 * envelope;
   const maxShiftSq = maxShift * maxShift;
 
   // Give moving units smooth C1 boundary weighting; stationary fighters stay anchored.
@@ -449,16 +442,14 @@ export class BattleRenderer {
   constructor(canvas, callbacks = {}) {
     this.canvas = canvas;
     this.ctx = canvas?.getContext?.('2d') || null;
-    this.callbacks = callbacks || {};
+    this.callbacks = callbacks;
     this.replay = null;
-    this.bounds = { ...DEFAULT_BOUNDS };
     this.battle3d = new Battle3D();
     this.terrainKey = 'plains';
     this.roundIdx = 0;
     this.subProgress = 1;
     this.isPlaying = false;
     this.speed = 1;
-    this.showGrid = false;
     this._ended = false;
     this.width = 960;
     this.height = 540;
@@ -519,27 +510,12 @@ export class BattleRenderer {
       return;
     }
 
-    const b = replay.bounds;
-    this.bounds = {
-      minX: b?.minX ?? 0, minY: b?.minY ?? 0,
-      maxX: replay.fieldWidth ?? b?.maxX ?? b?.width ?? replay.gridW ?? FIELD_W,
-      maxY: replay.fieldHeight ?? b?.maxY ?? b?.height ?? replay.gridH ?? FIELD_H,
-    };
-    if (this.bounds.maxX - this.bounds.minX < 10 || this.bounds.maxY - this.bounds.minY < 6) {
-      this.bounds = { ...DEFAULT_BOUNDS };
-    }
-    this.tileSize = replay.tileSize || (this.bounds.maxX - this.bounds.minX === FIELD_W ? TILE_SIZE : 0);
-    this._fxScale = this.tileSize ? this.tileSize / 6 : 1;
-    this.armyDensityCount = Math.max(16, ...replay.frames.map(f => f.units?.length || 0));
-    const density = clamp((this.armyDensityCount - 36) / 230, 0, 1);
-    this._unitHeight = this.tileSize ? this.tileSize * .84 :
-      mix(9.2, 6.6, density) * Math.min(1, Math.sqrt(this._fieldRatio() * 3));
     this._ringColors = {
       attacker: factionRingColor(replay.attacker?.color || '#4c6b8a'),
       defender: factionRingColor(replay.defender?.color || '#8c2d2d'),
     };
-    this.battleSeed = hashString([replay.id, replay.provinceId, replay.provinceName, replay.terrain, replay.turn].join('|'));
-    this.battle3d.load(this.bounds, replay.terrain, this.battleSeed, replay.spire);
+    this.battleSeed = hashStr([replay.id, replay.provinceId, replay.provinceName, replay.terrain, replay.turn].join('|'));
+    this.battle3d.load(BOUNDS, replay.terrain, this.battleSeed, replay.spire);
     this.terrainKey = this.battle3d.terrain;
     this.resetView(false);
     if (view) {
@@ -625,16 +601,16 @@ export class BattleRenderer {
     const file = tx => attacking ? tx : width - 1 - tx;
     const front = Math.max(...at.map(a => file(a[2])));
     const rows = at.map(a => a[3]), centre = (Math.min(...rows) + Math.max(...rows)) / 2;
-    const ahead = Math.round((to.x - from.x) / this.tileSize) * (attacking ? 1 : -1);
+    const ahead = Math.round((to.x - from.x) / TILE_SIZE) * (attacking ? 1 : -1);
     const dx = (clamp(front + ahead, frontX + 6 - depth, frontX + 6) - front) * (attacking ? 1 : -1);
-    const dy = clamp(centre + (to.z - from.z) / this.tileSize, midY - breadth / 2, midY + breadth / 2) - centre;
+    const dy = clamp(centre + (to.z - from.z) / TILE_SIZE, midY - breadth / 2, midY + breadth / 2) - centre;
     this._carry.moved = true;
     units.forEach((u, i) => {
       const [x, y, tx, ty] = at[i];
       u.tx = tx + dx;
       u.ty = ty + dy;
-      u.x = x + dx * this.tileSize;
-      u.y = y + dy * this.tileSize;
+      u.x = x + dx * TILE_SIZE;
+      u.y = y + dy * TILE_SIZE;
     });
     this._facingById.clear();
     this._headingById.clear();
@@ -649,7 +625,7 @@ export class BattleRenderer {
   /** The ground this host may draw up on. */
   _drawZone(ctx) {
     const zone = this.replay[this.deploy.side].zone;
-    const { frontX, depth, breadth, midY } = zone, tile = this.tileSize;
+    const { frontX, depth, breadth, midY } = zone, tile = TILE_SIZE;
     const wx = file => (this.deploy.side === 'attacker' ? file + .5 : this.replay.tilesW - .5 - file) * tile;
     const x0 = wx(frontX + 6.5 - depth), x1 = wx(frontX + 6.5);
     const z0 = (midY + .5 - breadth / 2) * tile, z1 = (midY + .5 + breadth / 2) * tile;
@@ -747,26 +723,15 @@ export class BattleRenderer {
       this._emitRoundChange();
     }
     this._ended = false;
-    if (!this.isPlaying) {
-      this.isPlaying = true;
-      this._emitPlaybackChange();
-    }
+    this.isPlaying = true;
     this._lastTs = now();
     this._ensureLoop();
   }
 
   pause() {
-    const wasPlaying = this.isPlaying;
     this.isPlaying = false;
     this._shakeAmp = 0;
-    if (wasPlaying) this._emitPlaybackChange();
     this.render();
-  }
-
-  togglePlay() {
-    if (this.isPlaying) this.pause();
-    else this.play();
-    return this.isPlaying;
   }
 
   setSpeed(speed) {
@@ -794,19 +759,12 @@ export class BattleRenderer {
   stepForward() { this.stepRound(1); }
   stepBackward() { this.stepRound(-1); }
 
-  setShowGrid(enabled) {
-    this.showGrid = Boolean(enabled);
-    this.render();
-  }
-
-  skipToEnd() {
+  jumpToEnd() {
     if (!this.replay?.frames?.length) return;
     this.pause();
     this.seekRound(this.replay.frames.length - 1);
     this._fireBattleEndOnce();
   }
-
-  jumpToEnd() { this.skipToEnd(); }
 
   getForceCounts(roundIdx = this.roundIdx) {
     const frames = this.replay?.frames;
@@ -871,18 +829,12 @@ export class BattleRenderer {
 
   _emitRoundChange() {
     const frames = this.replay.frames;
-    this.callbacks.onRoundChange?.(this.roundIdx, frames.length, frames[this.roundIdx]);
     this.callbacks.onFrameChange?.(this.roundIdx, frames.length, frames[this.roundIdx]);
-  }
-
-  _emitPlaybackChange() {
-    this.callbacks.onPlaybackChange?.(this.isPlaying);
   }
 
   _fireBattleEndOnce() {
     if (this._ended || !this.replay) return;
     this._ended = true;
-    this.callbacks.onBattleEnd?.(this.replay);
     this.callbacks.onComplete?.(this.replay);
   }
 
@@ -959,7 +911,6 @@ export class BattleRenderer {
           } else {
             this.subProgress = 1;
             this.isPlaying = false;
-            this._emitPlaybackChange();
             this._fireBattleEndOnce();
           }
         }
@@ -970,27 +921,16 @@ export class BattleRenderer {
     this._rafId = requestAnimationFrame(tick);
   }
 
-  _fieldRatio() {
-    const b = this.bounds;
-    return Math.max(b.maxX - b.minX, b.maxY - b.minY) / Math.max(FIELD_W, FIELD_H);
-  }
-
-  get minDist() { return 42 * Math.sqrt(this._fieldRatio()); }
-  get maxDist() { return 1680 * this._fieldRatio(); }
-
   _defaultCamera() {
-    const { minX, maxX, minY, maxY } = this.bounds;
-    const ratio = this._fieldRatio();
-    const legacy = !this.tileSize && ratio < 1;
-    const fov = (legacy ? 41 : 48) * RAD;
-    const widest = (legacy ? 585 : 560) * ratio;
-    const field = { targetX: (minX + maxX) / 2, targetZ: mix(minY, maxY, legacy ? .5 : .55), yaw: 0, pitch: 42 * RAD, distance: widest, fov };
+    const { minX, maxX, minY, maxY } = BOUNDS;
+    const fov = 48 * RAD, widest = 560;
+    const field = { targetX: (minX + maxX) / 2, targetZ: mix(minY, maxY, .55), yaw: 0, pitch: 42 * RAD, distance: widest, fov };
     const units = this.replay?.frames?.[0]?.units?.filter((u) => Number.isFinite(u.x) && Number.isFinite(u.y));
     if (!units?.length) return field;
     const zone = this.replay.deployOnly && !this.replay.defender.startCount && this.replay.attacker.zone;
     if (zone) {
       // The planner opens on the soldiers, with room around them to move into.
-      const tile = this.tileSize, { frontX, midY } = zone, tan = Math.tan(fov / 2), pitch = 36 * RAD;
+      const tile = TILE_SIZE, { frontX, midY } = zone, tan = Math.tan(fov / 2), pitch = 36 * RAD;
       const back = Math.min(...units.map(u => u.x)), front = (frontX + 7) * tile;
       const halfW = (front - back) / 2 + tile * 5;
       const halfD = Math.max(tile * 13, ...units.map(u => Math.abs(u.y - midY * tile) + tile * 5));
@@ -1006,7 +946,7 @@ export class BattleRenderer {
     }
     const small = clamp(1 - units.length / 160, 0, 1);
     const pitch = mix(42, 33, small) * RAD, tan = Math.tan(fov / 2);
-    const pad = this._unitHeight * mix(2.5, 1.1, small);
+    const pad = UNIT_HEIGHT * mix(2.5, 1.1, small);
     const halfW = (x1 - x0) / 2 + pad, halfD = (z1 - z0) / 2 + pad;
     const near = halfD * Math.cos(pitch);
     const distance = Math.max(
@@ -1014,7 +954,7 @@ export class BattleRenderer {
       halfD * Math.sin(pitch) / tan + near,
     );
     if (distance >= widest) return field;
-    return { ...field, pitch, targetX: (x0 + x1) / 2, targetZ: (z0 + z1) / 2, distance: Math.max(distance, this.minDist * 1.5) };
+    return { ...field, pitch, targetX: (x0 + x1) / 2, targetZ: (z0 + z1) / 2, distance: Math.max(distance, MIN_DIST * 1.5) };
   }
 
   // Angles (including FOV) are radians. Use immediate for deterministic replay captures.
@@ -1023,10 +963,10 @@ export class BattleRenderer {
     for (const key of Object.keys(cam)) {
       if (Number.isFinite(changes[key])) cam[key] = changes[key];
     }
-    const b = this.bounds;
+    const b = BOUNDS;
     cam.targetX = clamp(cam.targetX, b.minX, b.maxX);
     cam.targetZ = clamp(cam.targetZ, b.minY, b.maxY);
-    cam.distance = clamp(cam.distance, this.minDist, this.maxDist);
+    cam.distance = clamp(cam.distance, MIN_DIST, MAX_DIST);
     cam.pitch = clamp(cam.pitch, 12 * RAD, 78 * RAD);
     cam.fov = clamp(cam.fov, 36 * RAD, 62 * RAD);
     cam.yaw = angle(cam.yaw);
@@ -1039,16 +979,9 @@ export class BattleRenderer {
     }
   }
 
-  getCamera3D() { return { ...this._camera }; }
   get zoom() { return this._defaultCamera().distance / this._camera.distance; }
   getTerrainHeight(x, z) { return this.battle3d.getTerrainHeight(x, z); }
   project(x, y, z) { return this.battle3d.project(x, y, z); }
-
-  worldToScreen(wx, wy) {
-    const p = this.battle3d.ground(wx, wy);
-    const depthT = clamp(.5 + (this._camera.distance - p.depth) / (this.bounds.maxY - this.bounds.minY), 0, 1);
-    return { ...p, x: p.sx, y: p.sy, depthT };
-  }
 
   resetView(redraw = true) {
     this._keys.clear();
@@ -1068,7 +1001,7 @@ export class BattleRenderer {
 
   _preset(name) {
     const base = this._defaultCamera();
-    const targetZ = (this.bounds.maxY + this.bounds.minY) / 2;
+    const targetZ = (BOUNDS.maxY + BOUNDS.minY) / 2;
     if (name === 'Low 3D') this.setCamera3D({ ...base, targetZ, pitch: 13 * RAD, distance: base.distance * .42 });
     else if (name === 'Flank') this.setCamera3D({ ...base, targetZ, yaw: 55 * RAD, pitch: 16 * RAD, distance: base.distance * .56 });
     else if (name === 'Top') this.setCamera3D({ ...base, targetZ, pitch: 70 * RAD, distance: base.distance * 1.22 });
@@ -1086,7 +1019,7 @@ export class BattleRenderer {
     const dx = down('d', 'arrowright') - down('a', 'arrowleft');
     const dz = down('w', 'arrowup') - down('s', 'arrowdown');
     const yaw = cam.yaw + (down('e') - down('q')) * dt * .00143;
-    const step = dt * (cam.distance + this.minDist) * .00079 / Math.max(1, Math.hypot(dx, dz));
+    const step = dt * (cam.distance + MIN_DIST) * .00079 / Math.max(1, Math.hypot(dx, dz));
     this.setCamera3D({
       ...this._pan({ ...cam, yaw }, dx * step, dz * step),
       yaw,
@@ -1168,7 +1101,7 @@ export class BattleRenderer {
       const delta = e.deltaY * (e.deltaMode === 1 ? 25 : e.deltaMode === 2 ? this.height : 1);
       const dolly = e.ctrlKey
         ? 0.0045
-        : mix(.0014, .0019, clamp(this._fieldRatio(), 0, 1));
+        : .0019;
       const clamped = e.ctrlKey ? clamp(delta, -40, 40) : clamp(delta, -160, 160);
       this.setCamera3D({ distance: this._goal.distance * Math.exp(clamped * dolly) });
     }, { passive: false });
@@ -1333,7 +1266,7 @@ export class BattleRenderer {
       }
       const u = this._pickUnitAtScreen(pos.x, pos.y, drag.isTouch)?.unit;
       this.selectedUnitId = u?.id ?? null;
-      this.callbacks.onSelectUnit?.(u ? { ...u, routed: Boolean(u.routing || u.routed) } : null);
+      this.callbacks.onSelectUnit?.(u ? { ...u } : null);
       this.render();
     };
     for (const event of ['pointerup', 'pointercancel', 'lostpointercapture']) this._on(canvas, event, endDrag);
@@ -1402,7 +1335,7 @@ export class BattleRenderer {
   _prepareScenery() {
     const rand = random(this.battleSeed ^ 4921), paint = random(this.battleSeed ^ 5141);
     const { biome, fort, scale } = this.battle3d;
-    const { minX, maxX, minY, maxY } = this.bounds;
+    const { minX, maxX, minY, maxY } = BOUNDS;
     const types = new Map();
     const add = (kind, x, z, height) => {
       if (fort && Math.hypot(x - fort.x, z - fort.z) < 15 * scale) return;
@@ -1443,7 +1376,6 @@ export class BattleRenderer {
   }
 
   _prepareEffects() {
-    const fs = this._fxScale || 1;
     for (const frame of this.replay.frames) {
       const effects = (frame.effects || []).map(normEffect);
       const fatalHits = new Set();
@@ -1480,7 +1412,7 @@ export class BattleRenderer {
           const len = Math.hypot(dx, dz) || 1;
           impacts.push({
             x: e.x2, z: e.y2,
-            radius: Math.max(5, (e.aoe || 0) * 6.5 * fs),
+            radius: Math.max(5, (e.aoe || 0) * 6.5 * FX_SCALE),
             at, dx: dx / len, dz: dz / len, heavy: heavyProj,
           });
 
@@ -1510,16 +1442,16 @@ export class BattleRenderer {
             scars.push({
               x: e.x2, z: e.y2, color: craterColor,
               rimColor: isAether ? '#5a809c' : '#5f4c38',
-              radius: clamp(3.3 + Math.max(1, e.aoe || 1) * 1.65, 4.2, 9.6) * fs,
+              radius: clamp(3.3 + Math.max(1, e.aoe || 1) * 1.65, 4.2, 9.6) * FX_SCALE,
               at, crater: true,
             });
           } else if (e.type === 'spell') {
             const color = ({ W: '#8dd8f8', N: '#344927', D: '#191427', B: '#460f1a' })[e.path] || '#160e0a';
-            scars.push({ x: e.x2, z: e.y2, color, radius: clamp(2.6 + e.aoe, 3, 9) * fs, at });
+            scars.push({ x: e.x2, z: e.y2, color, radius: clamp(2.6 + e.aoe, 3, 9) * FX_SCALE, at });
           }
         } else if (e.type === 'summon') {
           e.at = .22;
-          scars.push({ x: e.x2, z: e.y2, color: e.color, radius: 4 * fs, sigil: true, at: .22 });
+          scars.push({ x: e.x2, z: e.y2, color: e.color, radius: 4 * FX_SCALE, sigil: true, at: .22 });
         } else if (e.type === 'hit' || e.type === 'shield' || e.type === 'repel') {
           const shot = e.impact != null ? effects[e.impact] : null;
           const at = shot ? effectImpactTime(effects, e.impact) : clamp(delay + (1 - delay) * .34, .12, .85);
@@ -1620,7 +1552,7 @@ export class BattleRenderer {
       if (escaping && (!pu || hasFled(pu) || t >= 1)) continue;
       const def = getUnitDef(u.unitId);
       const size = Math.max(u.isPretender ? 4 : 1, u.size ?? def?.size ?? (u.isPretender ? 5 : u.role === 'cavalry' ? 3 : 2));
-      const height = this._unitHeight * (UNIT_HEIGHTS[size] || 2.24) *
+      const height = UNIT_HEIGHT * (UNIT_HEIGHTS[size] || 2.24) *
         (u.isCommander && !u.isPretender ? 1.1 : 1);
       const phase = u.animSeed || 0;
       const isFlying = Boolean(u.flying || u.role === 'flyer' || def?.traits?.includes('flying'));
@@ -1646,7 +1578,7 @@ export class BattleRenderer {
           const faction = this.replay[u.side];
           const primary = faction?.color || (u.side === 'attacker' ? '#4c6b8a' : '#8c2d2d');
           remains = createRemains(u, def, primary, faction?.secondaryColor || '#d4aa58',
-            u.deathKind ?? death?.kind, hashString(String(u.id)));
+            u.deathKind ?? death?.kind, hashStr(u.id));
           this._remains.set(u.id, remains);
         }
         const haze = clamp((p.depth - distance * .83) / (210 * landscape), 0, 1);
@@ -1826,22 +1758,16 @@ export class BattleRenderer {
         x += hx * exit * 14;
         z += hz * exit * 14;
         visibility = 1 - exit * exit;
-      } else if (died) {
-        pose = 'idle';
-      } else if (u.unconscious) {
+      } else if (died || u.unconscious) {
         pose = 'idle';
       } else if (u.action === 'attack' && t >= stagger && t < stagger + .72) {
         const at = clamp((t - stagger) / .72, 0, 1);
-        if (at < .12) {
-          pose = 'idle';
-        } else if (at < .86) {
+        if (at >= .12 && at < .86) {
           pose = 'attack';
           const step = Math.sin(((at - .12) / .74) * Math.PI);
           const dist = height * (u.role === 'cavalry' ? .14 : .09) * step;
           x += hx * dist;
           z += hz * dist;
-        } else {
-          pose = 'idle';
         }
       } else if (u.action === 'cast' && t >= shootLaunchT * .6 && t < shootLaunchT * .6 + .80) {
         const ct = clamp((t - shootLaunchT * .6) / .80, 0, 1);
@@ -1883,7 +1809,7 @@ export class BattleRenderer {
         const stepProgress = movedThisRound
           ? (interp * stepCount + unitStepOffset * 2 + (this.roundIdx % 2))
           : (phase * 3.1 + this._animTime * strideSpeed * 0.55);
-        applyWalkStep(stepProgress, u.routing || u.routed);
+        applyWalkStep(stepProgress, u.routing);
       } else {
         breathe = 1 + .013 * Math.sin(this._animTime * 2.2 + phase);
         if (loco === 'glide') lift = height * (0.035 + 0.02 * Math.sin(this._animTime * 2.6 + phase));
@@ -1927,9 +1853,7 @@ export class BattleRenderer {
     }
 
     // Smoothly bow crossing marchers around blockers while keeping stationary fighters planted.
-    if (this.tileSize && activeSteer.length > 1) {
-      relaxScenePositions(activeSteer, this.tileSize, t);
-    }
+    if (activeSteer.length > 1) relaxScenePositions(activeSteer, t);
 
     for (const entry of pendingUnits) {
       const { unit: u, x, z, hx, hz, height, lift, facing, pose, size } = entry;
@@ -2274,7 +2198,6 @@ export class BattleRenderer {
   }
 
   _drawGroundEffects(ctx, effects, progress) {
-    const fs = this._fxScale || 1;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     for (const [idx, e] of effects.entries()) {
@@ -2282,7 +2205,7 @@ export class BattleRenderer {
       if (t <= 0) continue;
       const { x2: x, y2: z, color } = e;
       if (e.type === 'summon') {
-        const pulse = Math.sin(t * Math.PI), r = (3.9 + 1.25 * pulse) * fs;
+        const pulse = Math.sin(t * Math.PI), r = (3.9 + 1.25 * pulse) * FX_SCALE;
         this.battle3d.groundPath(ctx, x, z, r, 36);
         ctx.fillStyle = rgba(color, .105 * pulse);
         ctx.fill();
@@ -2298,7 +2221,7 @@ export class BattleRenderer {
         const ft = isBeamSpell(e) ? .26 : flightTimeFor(e);
         if (t >= ft) {
           const k = clamp((t - ft) / Math.max(.2, 1 - ft), 0, 1);
-          const blast = clamp(4.6 + Math.max(1, e.aoe || 1) * 3.1, 5.5, 16) * fs;
+          const blast = clamp(4.6 + Math.max(1, e.aoe || 1) * 3.1, 5.5, 16) * FX_SCALE;
           const r = (1.6 + easeOut(k) * blast);
           const isAether = e.proj === 'aether_cannon';
           const waveColor = isAether ? '#7ce0ff' : e.type === 'spell' ? color : '#ffb15a';
@@ -2316,7 +2239,7 @@ export class BattleRenderer {
         }
       } else if (e.type === 'spell' && t > .36 && !isBeamSpell(e)) {
         const k = clamp((t - .36) / .62, 0, 1);
-        const r = (1.8 + easeOut(k) * clamp(3.7 + e.aoe * 2.8, 4, 15)) * fs;
+        const r = (1.8 + easeOut(k) * clamp(3.7 + e.aoe * 2.8, 4, 15)) * FX_SCALE;
         this.battle3d.groundPath(ctx, x, z, r, 36);
         ctx.strokeStyle = rgba(e.path === 'W' ? '#9ae6ff' : color, .8 * (1 - k));
         ctx.lineWidth = 2.5 - k;
@@ -2336,8 +2259,8 @@ export class BattleRenderer {
     const target = this._targetOf(e);
     const x = source?.x ?? e.x1, z = source?.z ?? e.y1;
     const x2 = target?.x ?? e.x2, z2 = target?.z ?? e.y2;
-    let y = (source?.y ?? this.getTerrainHeight(x, z)) + (source?.height ?? this._unitHeight) * .58;
-    const y2 = (target?.y ?? this.getTerrainHeight(x2, z2)) + (target?.height ?? this._unitHeight) * .43;
+    let y = (source?.y ?? this.getTerrainHeight(x, z)) + (source?.height ?? UNIT_HEIGHT) * .58;
+    const y2 = (target?.y ?? this.getTerrainHeight(x2, z2)) + (target?.height ?? UNIT_HEIGHT) * .43;
     const d = Math.hypot(x2 - x, z2 - z);
     const proj = e.proj || (e.type === 'stone' || (e.type === 'arrow' && (source?.role === 'siege' || e.aoe > 0)) ? 'boulder' : e.type);
     const stone = e.type === 'stone' || proj === 'cannonball' || proj === 'mortar' || proj === 'boulder';
@@ -2715,7 +2638,7 @@ export class BattleRenderer {
     if (k < 0 || k >= 1 || e.type === 'hit' && !e.dmg) return;
     const target = this._targetOf(e);
     const p = target ? this.project(target.x, target.y, target.z) : this.battle3d.ground(e.x2, e.y2);
-    const h = (target?.height || this._unitHeight) * p.scale;
+    const h = (target?.height || UNIT_HEIGHT) * p.scale;
     if (p.depth < 2 || !this._inView(p, h * 1.6, h * 1.6)) return;
     let x = p.sx, y = p.sy - h * .47;
     const from = shot || e;
@@ -2730,7 +2653,7 @@ export class BattleRenderer {
         const q = guard ? this.project(guard.x, guard.y, guard.z) : this.battle3d.ground(e.x1, e.y1);
         if (q.visible) {
           x = mix(q.sx, x, .56);
-          y = mix(q.sy - (guard?.height || this._unitHeight) * q.scale * .51, y, .56);
+          y = mix(q.sy - (guard?.height || UNIT_HEIGHT) * q.scale * .51, y, .56);
         }
       } else x -= dir * h * .16;
       const r = clamp(h * .14, 3, 16);
@@ -3086,7 +3009,7 @@ export class BattleRenderer {
       targetZ: this._camera.targetZ + Math.cos(this._shakePhase * 2.3) * this._shakeAmp * .75,
     } : this._camera;
     this.battle3d.setCamera(cam, this.width, this.height);
-    this.battle3d.render(ctx, this.dpr, this._animTime, this._moving, this.showGrid ? this.tileSize || 12 : 0);
+    this.battle3d.render(ctx, this.dpr, this._animTime, this._moving);
     this._drawScars(ctx);
     if (this.deploy) this._drawZone(ctx);
     const scene = this._buildScene();

@@ -1,10 +1,9 @@
 // Seeded terrain, kingdoms, landmarks and independent warbands.
 import { SeededRNG } from '../rng.js';
-import { MAP_PRESETS, TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, POI_FOOTPRINTS, TILE_SIZE, SITE_MAX_LEVEL } from '../data/constants.js';
-import { FACTIONS_BY_ID } from '../data/factions.js';
+import { TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, POI_FOOTPRINTS, TILE_SIZE, SITE_MAX_LEVEL } from '../data/constants.js';
 import { connectGrid, gridPath, tileAt, getStructureTiles } from './grid.js';
 import { getUnitDef } from '../data/units.js';
-import { strikeValue } from '../data/arms.js';
+import { getSingleUnitPower, getUnitPower } from './gameState.js';
 import { settlePeoples } from '../data/peoples.js';
 import { describePeople } from '../data/independents.js';
 
@@ -84,23 +83,6 @@ const THRONE_INDIE_IDS = new Set([
   'ind_throne_archmage',
 ]);
 
-function computeIndieUnitPower(unitDef) {
-  if (!unitDef) return 12;
-  const pathSum = Object.values(unitDef.paths || {}).reduce((s, v) => s + v, 0);
-  let pow =
-    (unitDef.hp || 10) * 0.55 +
-    (unitDef.prot || 6) * 0.85 +
-    (unitDef.att || 9) * 0.9 +
-    (unitDef.def || 9) * 0.75 +
-    strikeValue(unitDef) * 0.65 +
-    pathSum * 14;
-  if (unitDef.isPretender) pow *= 1.35;
-  if (unitDef.traits?.includes('ethereal')) pow *= 1.25;
-  if (unitDef.traits?.includes('regen')) pow *= 1.15;
-  if (unitDef.traits?.includes('flying')) pow *= 1.1;
-  return pow;
-}
-
 function getShortUnitName(unitId, unitDef) {
   if (INDIE_SHORT_LABELS[unitId]) return INDIE_SHORT_LABELS[unitId];
   const raw = unitDef?.name || unitId || 'Defenders';
@@ -150,7 +132,7 @@ export function getProvinceIndieInfo(prov) {
 
   for (const [unitId, count] of merged.entries()) {
     const ud = getUnitDef(unitId);
-    const unitPow = computeIndieUnitPower(ud);
+    const unitPow = getSingleUnitPower(ud);
     const squadPow = unitPow * count;
     totalCount += count;
     totalPower += squadPow;
@@ -164,7 +146,6 @@ export function getProvinceIndieInfo(prov) {
       count,
       isCommander: Boolean(ud?.isCommander),
       _squadPow: squadPow,
-      _unitPow: unitPow,
     });
   }
 
@@ -197,7 +178,7 @@ export function getProvinceIndieInfo(prov) {
   const publicUnits = units
     .slice()
     .sort((a, b) => Number(b.isCommander) - Number(a.isCommander) || b._squadPow - a._squadPow)
-    .map(({ _squadPow, _unitPow, ...rest }) => rest);
+    .map(({ _squadPow, ...rest }) => rest);
 
   return {
     hasIndies: true,
@@ -285,38 +266,6 @@ function hiddenSiteLevel(tileId, salt) {
 // Main Map Generation Entry Point
 // ---------------------------------------------------------------------------
 
-/**
- * Generates a complete strategic realm map.
- * Supports both:
- *   generateMap(presetId, nationIds, factionMap, seed)
- *   generateMap(presetId, factionsInGame, seed)
- */
-export function generateMap(presetId = 'standard', nationIdsOrFactions = [], factionMapOrSeed = FACTIONS_BY_ID, seedArg) {
-  let nationIds = [];
-  let factionMap = FACTIONS_BY_ID;
-  let seed = seedArg;
-
-  if (Array.isArray(nationIdsOrFactions) && nationIdsOrFactions.length > 0 && typeof nationIdsOrFactions[0] === 'object') {
-    // 3-arg signature: (presetId, factionsInGame, seed)
-    nationIds = nationIdsOrFactions.map((f) => f.id);
-    factionMap = {};
-    for (const f of nationIdsOrFactions) factionMap[f.id] = f;
-    seed = typeof factionMapOrSeed === 'number' ? factionMapOrSeed : seedArg;
-  } else {
-    nationIds = Array.isArray(nationIdsOrFactions) ? nationIdsOrFactions.slice() : [];
-    if (typeof factionMapOrSeed === 'number') {
-      seed = factionMapOrSeed;
-      factionMap = FACTIONS_BY_ID;
-    } else if (factionMapOrSeed && typeof factionMapOrSeed === 'object') {
-      factionMap = factionMapOrSeed;
-    }
-  }
-
-  const finalSeed = ((seed ?? Date.now()) >>> 0) || 0xA54E7091;
-  const preset = MAP_PRESETS[presetId] || MAP_PRESETS.standard;
-  return generateInterestingMap(preset, nationIds, factionMap, finalSeed);
-}
-
 function evaluateMapInterest(map, capitals, preset) {
   const land = map.provinces.filter(p => !p.isSea);
   const passable = land.filter(p => p.passable);
@@ -376,12 +325,12 @@ function evaluateMapInterest(map, capitals, preset) {
       chokepoints,
       biomes: biomes.size,
       defendedCapitals,
-      totalCapitals: capitals.length,
     },
   };
 }
 
-function generateInterestingMap(preset, nationIds, factionMap, finalSeed) {
+/** Generates a complete strategic realm map. */
+export function generateMap(preset, nationIds, factionMap, finalSeed) {
   let bestMap = null;
   let bestScore = -Infinity;
   let bestMetrics = null;
@@ -809,8 +758,6 @@ function place(map, anchor, type) {
 
 function settle(map, land, ids, factions, rng) {
   const capitals = [], candidates = rng.shuffle(land);
-  const { w: capW, h: capH } = POI_FOOTPRINTS.great_spire;
-  const { w: mineW, h: mineH } = POI_FOOTPRINTS.iron_mine;
 
   const opening = p => {
     for (const [dx, dy] of [[0, -1], [-1, 0], [1, 0], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
@@ -1041,6 +988,7 @@ function partitionZones(map, rng) {
     zone.centerX = x / tiles.length;
     zone.centerY = y / tiles.length;
     for (const t of tiles) t.zoneName = zone.name;
+    delete zone.tileIds;
   }
 }
 
@@ -1067,7 +1015,7 @@ function buildGrid(preset, nationIds, factions, seed, rng) {
       p.elevation = Math.round(cells.reduce((sum,t) => sum + elevation[t.terrain],0) / cells.length);
     }
     const def = POI_TYPES[p.poi];
-    p.fortHp = p.wallHp = p.fortMaxHp = p.maxWallHp = p.isStructureAnchor ? (def?.fortLevel || 0) * 100 : 0;
+    p.fortHp = p.fortMaxHp = p.isStructureAnchor ? (def?.fortLevel || 0) * 100 : 0;
     if (!p.passable) {
       p.name = biome.name;
       p.moveCost = null;
@@ -1103,7 +1051,7 @@ function buildGrid(preset, nationIds, factions, seed, rng) {
     }
   }
   settlePeoples(map, new SeededRNG((seed ^ 0x5F0C1A) >>> 0), {
-    powerOf: id => computeIndieUnitPower(getUnitDef(id)), isCommander: id => Boolean(getUnitDef(id)?.isCommander), poiTypes: POI_TYPES,
+    powerOf: getUnitPower, isCommander: id => Boolean(getUnitDef(id)?.isCommander), poiTypes: POI_TYPES,
   });
   return { map, capitals };
 }

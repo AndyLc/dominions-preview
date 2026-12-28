@@ -223,7 +223,7 @@ function knownTile(state, v, p) {
     ...LAND_MARKS,
     ...memory.land[p.id],
     ...(changed && { poi, spire: poi === null ? null : p.spire }),
-    ownerId, garrison: report.garrison || [], people: report.people || null, fortHp: report.fortHp || 0, wallHp: report.fortHp || 0,
+    ownerId, garrison: report.garrison || [], people: report.people || null, fortHp: report.fortHp || 0,
     dominantNationId: ownerId, estimated: true, recruitQueue: [], recruitLoop: false, training: [],
   });
 }

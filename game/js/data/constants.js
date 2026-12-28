@@ -1,14 +1,14 @@
 // Core Constants for Thrones of Ash (Dominions 6 & Conquest of Elysium inspired)
 
 export const MAGIC_PATHS = {
-  F: { id: 'F', name: 'Fire', short: 'F', color: '#e85d2a', glow: '#ff9044', icon: '🔥', gemName: 'Fire Gems' },
-  A: { id: 'A', name: 'Air', short: 'A', color: '#7cc4e8', glow: '#b6e6ff', icon: '⚡', gemName: 'Air Gems' },
-  W: { id: 'W', name: 'Water', short: 'W', color: '#3b82c4', glow: '#6eb8f5', icon: '❄', gemName: 'Water Gems' },
-  E: { id: 'E', name: 'Earth', short: 'E', color: '#b88b4a', glow: '#e0b872', icon: '◆', gemName: 'Earth Gems' },
-  S: { id: 'S', name: 'Astral', short: 'S', color: '#a87be8', glow: '#d2b0ff', icon: '✦', gemName: 'Astral Pearls' },
-  D: { id: 'D', name: 'Death', short: 'D', color: '#7d8a74', glow: '#a9c79b', icon: '☠', gemName: 'Death Gems' },
-  N: { id: 'N', name: 'Nature', short: 'N', color: '#58a852', glow: '#89db7f', icon: '✿', gemName: 'Nature Gems' },
-  B: { id: 'B', name: 'Blood', short: 'B', color: '#c42b3b', glow: '#ff5265', icon: '🩸', gemName: 'Blood Slaves' },
+  F: { id: 'F', name: 'Fire', color: '#e85d2a', glow: '#ff9044', icon: '🔥', gemName: 'Fire Gems' },
+  A: { id: 'A', name: 'Air', color: '#7cc4e8', glow: '#b6e6ff', icon: '⚡', gemName: 'Air Gems' },
+  W: { id: 'W', name: 'Water', color: '#3b82c4', glow: '#6eb8f5', icon: '❄', gemName: 'Water Gems' },
+  E: { id: 'E', name: 'Earth', color: '#b88b4a', glow: '#e0b872', icon: '◆', gemName: 'Earth Gems' },
+  S: { id: 'S', name: 'Astral', color: '#a87be8', glow: '#d2b0ff', icon: '✦', gemName: 'Astral Pearls' },
+  D: { id: 'D', name: 'Death', color: '#7d8a74', glow: '#a9c79b', icon: '☠', gemName: 'Death Gems' },
+  N: { id: 'N', name: 'Nature', color: '#58a852', glow: '#89db7f', icon: '✿', gemName: 'Nature Gems' },
+  B: { id: 'B', name: 'Blood', color: '#c42b3b', glow: '#ff5265', icon: '🩸', gemName: 'Blood Slaves' },
 };
 
 export const PATH_LIST = ['F', 'A', 'W', 'E', 'S', 'D', 'N', 'B'];
@@ -25,43 +25,31 @@ export const RESEARCH_SCHOOLS = {
   conjuration: {
     id: 'conjuration',
     name: 'Conjuration',
-    short: 'Conj',
-    color: '#6ec498',
     desc: 'Summon elementals, undead hordes, demons, and ancient beasts.',
   },
   alteration: {
     id: 'alteration',
     name: 'Alteration',
-    short: 'Alt',
-    color: '#d4a656',
     desc: 'Armor hardening, fog, ethereal form, and battlefield transmutations.',
   },
   evocation: {
     id: 'evocation',
     name: 'Evocation',
-    short: 'Evo',
-    color: '#e85d2a',
     desc: 'Devastating elemental blasts, chain lightning, meteors, and banefire.',
   },
   construction: {
     id: 'construction',
     name: 'Construction',
-    short: 'Const',
-    color: '#b89468',
     desc: 'Forge powerful weapons, armor, and arcane artifacts for your champions.',
   },
   enchantment: {
     id: 'enchantment',
     name: 'Enchantment',
-    short: 'Ench',
-    color: '#7cc4e8',
     desc: 'Army-wide buffs, necrotic raising, healing, and global enchantments.',
   },
   thaumaturgy: {
     id: 'thaumaturgy',
     name: 'Thaumaturgy',
-    short: 'Thau',
-    color: '#a87be8',
     desc: 'Mind blasts, soul slaying, fear, communions, and astral teleportation.',
   },
 };
@@ -106,10 +94,6 @@ export const TERRAIN_TYPES = {
     ironBase: 1,
     defenseBonus: 0,
     moveCost: 1,
-    color: '#5a533e',
-    accent: '#766d50',
-    battleGround: '#4a4332',
-    battleSky: '#1c1816',
     gemBias: ['E', 'F', 'A'],
   },
   forest: {
@@ -119,10 +103,6 @@ export const TERRAIN_TYPES = {
     ironBase: 1,
     defenseBonus: 1,
     moveCost: 2,
-    color: '#2f4530',
-    accent: '#426142',
-    battleGround: '#273826',
-    battleSky: '#121a16',
     gemBias: ['N', 'W', 'A'],
   },
   highlands: {
@@ -132,10 +112,6 @@ export const TERRAIN_TYPES = {
     ironBase: 3,
     defenseBonus: 2,
     moveCost: 2,
-    color: '#4e4948',
-    accent: '#6c6562',
-    battleGround: '#3d3938',
-    battleSky: '#18181c',
     gemBias: ['E', 'A', 'F'],
   },
   swamp: {
@@ -145,10 +121,6 @@ export const TERRAIN_TYPES = {
     ironBase: 1,
     defenseBonus: 1,
     moveCost: 2,
-    color: '#343f35',
-    accent: '#4c5c4a',
-    battleGround: '#2b3329',
-    battleSky: '#131814',
     gemBias: ['D', 'W', 'N'],
   },
   wastes: {
@@ -158,10 +130,6 @@ export const TERRAIN_TYPES = {
     ironBase: 2,
     defenseBonus: 1,
     moveCost: 2,
-    color: '#4a352c',
-    accent: '#6d4735',
-    battleGround: '#3c2a22',
-    battleSky: '#1f1210',
     gemBias: ['F', 'D', 'B'],
   },
   tundra: {
@@ -171,10 +139,6 @@ export const TERRAIN_TYPES = {
     ironBase: 1,
     defenseBonus: 1,
     moveCost: 2,
-    color: '#48545c',
-    accent: '#697c88',
-    battleGround: '#434f57',
-    battleSky: '#121922',
     gemBias: ['W', 'A', 'D'],
   },
   desert: {
@@ -184,10 +148,6 @@ export const TERRAIN_TYPES = {
     ironBase: 1,
     defenseBonus: 0,
     moveCost: 1,
-    color: '#6e5c3c',
-    accent: '#8f7950',
-    battleGround: '#5c4c30',
-    battleSky: '#211812',
     gemBias: ['F', 'S', 'D'],
   },
   coast: {
@@ -197,18 +157,14 @@ export const TERRAIN_TYPES = {
     ironBase: 1,
     defenseBonus: 0,
     moveCost: 1,
-    color: '#354b58',
-    accent: '#4a6b7d',
-    battleGround: '#37484f',
-    battleSky: '#111921',
     gemBias: ['W', 'A', 'S'],
   },
-  ocean: { id: 'ocean', name: 'Sunless Sea', color: '#21444c', passable: false },
-  peak: { id: 'peak', name: 'Jagged Peaks', color: '#888784', passable: false },
-  river: { id: 'river', name: 'Deep River', color: '#245266', passable: false, isRiver: true,
-    moveCost: 1, defenseBonus: 0, goldBase: 2, ironBase: 0, battleGround: '#2c4147', battleSky: '#131d24', gemBias: ['W', 'A', 'N'] },
-  ford: { id: 'ford', name: 'Bridge & Ford', color: '#585c52', passable: true, isBridge: true,
-    moveCost: 1, defenseBonus: 1, goldBase: 6, ironBase: 1, battleGround: '#434a3e', battleSky: '#171c1f', gemBias: ['W', 'E', 'A'] },
+  ocean: { id: 'ocean', name: 'Sunless Sea', passable: false },
+  peak: { id: 'peak', name: 'Jagged Peaks', passable: false },
+  river: { id: 'river', name: 'Deep River', passable: false, isRiver: true,
+    moveCost: 1, defenseBonus: 0, goldBase: 2, ironBase: 0, gemBias: ['W', 'A', 'N'] },
+  ford: { id: 'ford', name: 'Bridge & Ford', passable: true, isBridge: true,
+    moveCost: 1, defenseBonus: 1, goldBase: 6, ironBase: 1, gemBias: ['W', 'E', 'A'] },
 };
 
 export const SPIRE_TYPES = {
@@ -360,7 +316,7 @@ export const POI_TYPES = {
   deep_quarry: landmark('deep_quarry', 'Deep Quarry', 30, 17, 'Stonecutters and ore haulers supply your citadels.'),
   gold_mine: landmark('gold_mine', 'Gold Mine', 86, 6, 'Rich seams beneath the rock fund a standing army.'),
   ancient_library: landmark('ancient_library', 'Ancient Library', 15, 1, 'Scribes decipher star charts and forgotten grimoires.', { researchBonus: 19, path: 'S', gemYield: { S: 1 } }),
-  temple_shrine: landmark('temple_shrine', 'Consecrated Shrine', 18, 0, 'A sacred shrine erected by a priest; spreads Dominion (+1/t) and permits sacred recruitment.', { dominionBonus: 1 }),
+  temple_shrine: landmark('temple_shrine', 'Consecrated Shrine', 18, 0, 'A sacred shrine erected by a priest; spreads Dominion (+1/t) and permits sacred recruitment.'),
   fire_forge: shrine('fire_forge', 'Fire Forge', 'F', 'An undying flame beneath the old foundry.'),
   storm_cairn: shrine('storm_cairn', 'Storm Cairn', 'A', 'Forked lightning strikes these stones each solstice.'),
   tidal_shrine: shrine('tidal_shrine', 'Tidal Shrine', 'W', 'A stone font that rises and falls with the sea.'),
@@ -386,7 +342,6 @@ export const MAP_PRESETS = {
     cols: 52, rows: 36,
     aiCount: 4,
     throneCount: 5,
-    targetTurns: '18–28 turns (~30 min)',
   },
   standard: {
     id: 'standard',
@@ -394,7 +349,6 @@ export const MAP_PRESETS = {
     cols: 62, rows: 42,
     aiCount: 6,
     throneCount: 7,
-    targetTurns: '25–40 turns (~60 min)',
   },
   grand: {
     id: 'grand',
@@ -402,7 +356,6 @@ export const MAP_PRESETS = {
     cols: 72, rows: 48,
     aiCount: 8,
     throneCount: 9,
-    targetTurns: '30–40 turns (Grand Epic)',
   },
 };
 
@@ -436,24 +389,6 @@ export const ARMY_STANCES = {
   auto_search: { id: 'auto_search', name: 'Site Search', icon: '✦', desc: 'Mage roams friendly territory discovering hidden Magic Sites & gems.' },
   auto_expand: { id: 'auto_expand', name: 'Auto-Expand', icon: '🏴', desc: 'Automatically marches into weaker independent or rival territories.' },
   guard: { id: 'guard', name: 'Hold Ground', icon: '🛡', desc: 'Holds current position ready to defend (+1 Defence).' },
-};
-
-export const MAGE_DOCTRINES = {
-  balanced: { id: 'balanced', name: 'Tactical AI (Smart)', desc: 'Casts buffs early, then evocations & summons according to battlefield state.' },
-  evocation: { id: 'evocation', name: 'Fire & Brimstone', desc: 'Prioritizes direct damage spells, lightning, fireballs, and soul slays.' },
-  buff: { id: 'buff', name: 'Iron Bulwark', desc: 'Prioritizes army-wide protection, strength, regeneration, and bless buffs.' },
-  summon: { id: 'summon', name: 'Horde Caller', desc: 'Continuously summons skeletons, elementals, beasts, or demons onto the field.' },
-  control: { id: 'control', name: 'Hex & Ruin', desc: 'Focuses on fear, fatigue, earth meld, poison clouds, and morale breaking.' },
-  communion: { id: 'communion', name: 'Communion Circle', desc: 'Channels arcane power to boost friendly mages +1 path level and lower fatigue.' },
-  custom: { id: 'custom', name: 'Custom 5-Turn Script', desc: 'Execute your exact 5-round spell sequence, then switch to Smart AI.' },
-};
-
-export const FORMATIONS = {
-  line: { id: 'line', name: 'Battle Line', desc: 'Balanced front line, archers & mages protected behind.' },
-  phalanx: { id: 'phalanx', name: 'Iron Box', desc: 'Dense defensive block (+2 Repel & +1 Def vs flanking, tighter vs AoE).' },
-  skirmish: { id: 'skirmish', name: 'Loose Skirmish', desc: 'Spread wide (-40% AoE spell casualties, faster advance).' },
-  wedge: { id: 'wedge', name: 'Shock Wedge', desc: 'Heavy charge spearhead (+2 Att on first clash, breaks lines fast).' },
-  guard_cmd: { id: 'guard_cmd', name: 'Guard Casters', desc: 'Ring defense around mages and Pretender God.' },
 };
 
 export const SEASONS = [

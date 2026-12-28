@@ -82,7 +82,7 @@ export class TilePanel {
     const scroll = moved ? 0 : this.body.scrollTop;
     this.body.innerHTML = [
       this._tileOrdersHtml(state, tile),
-      this._threatsHtml(state, tile),
+      this._threatsHtml(),
       own
         ? this._holdingHtml(state, tile, here.find((a) => a.nationId === playerId && GameState.isGarrisonArmy(a)))
         : this._foreignHtml(state, tile, here.filter((a) => a.nationId !== playerId)),
@@ -183,7 +183,7 @@ export class TilePanel {
     const units = info.canRecruit ? info.units.map(getUnitDef).filter(Boolean) : [];
     if (!units.length && !guards) return '';
     return `
-      <section class="tile-section holding">
+      <section class="tile-section">
         <div class="holding-line num">
           <span>${guards ? `Garrison of ${guards}` : 'No garrison'}</span>
           ${inTraining ? `<span>${inTraining} in training</span>` : ''}
@@ -282,14 +282,14 @@ export class TilePanel {
       <footer class="land-note">
         ${crossing ? `<div class="crossing-note">${icon('warning', 13)}<span>${crossing}</span></div>` : ''}
         ${sites.map((s) => `<div class="site-line" style="--path:${MAGIC_PATHS[s.path]?.color}">${pathIcon(s.path, 13)}<strong>${escapeHtml(s.name)}</strong><span class="num">+${s.gemIncome || 1} each turn</span></div>`).join('')}
-        ${tileDetails(tile, state)}
+        ${tileDetails(tile)}
       </footer>
     `;
   }
 
   _crossingNote(tile) {
     if (tile.isRiver) return 'Impassable river. Cross at a ford, or with a flying or amphibious host.';
-    if (tile.terrain === 'peak' || tile.terrain === 'mountain') return 'Impassable peak. Only flying or mountaineer hosts can cross.';
+    if (tile.terrain === 'peak') return 'Impassable peak. Only flying or mountaineer hosts can cross.';
     return 'Impassable. Only flying or amphibious hosts can cross.';
   }
 }

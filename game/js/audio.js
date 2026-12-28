@@ -110,28 +110,6 @@ class SoundEngine {
     osc2.stop(t + 0.98);
   }
 
-  playSwordHit() {
-    const ctx = this._ensure();
-    if (!ctx) return;
-    const t = ctx.currentTime;
-    const bufSize = Math.floor(ctx.sampleRate * 0.08);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufSize * 0.25));
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 1800 + Math.random() * 900;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(this.volume * 0.35, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.08);
-    src.connect(filter).connect(gain).connect(ctx.destination);
-    src.start(t);
-  }
-
   playSpellCast(path = 'F', gainScale = 1) {
     if (!this._allow(`spell_${path}`, 95)) return;
     const ctx = this._ensure();

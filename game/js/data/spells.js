@@ -1,4 +1,4 @@
-// Spells (80 Combat Spells, Strategic Rituals & Global Enchantments) & Artifacts (32 Forgeable Items)
+// Spells (86 Combat Spells, Strategic Rituals & Global Enchantments) & Artifacts (40 Forgeable Items)
 // Inspired by Dominions 6 across 6 Research Schools, 8 Magic Paths, and Tiers 0-5.
 
 export const SPELLS = [
@@ -22,7 +22,6 @@ export const SPELLS = [
     dmgType: 'fire',
     ap: true,
     effect: 'evocation',
-    nationalFor: ['moloch'],
     desc: 'Hurls a searing bolt of furnace flame at a single enemy combatant, piercing light armor.',
   },
   {
@@ -77,7 +76,6 @@ export const SPELLS = [
     aoe: 3,
     power: 5,
     effect: 'prot_buff',
-    nationalFor: ['valen', 'khaz', 'brass'],
     desc: 'Hardens the flesh and armor of nearby allies with metallic resilience (+5 Protection).',
   },
   {
@@ -98,7 +96,6 @@ export const SPELLS = [
     an: true,
     mrNegates: true,
     effect: 'evocation',
-    nationalFor: ['abyss'],
     desc: 'Sears an enemy’s mind with astral force, completely bypassing physical armor unless resisted by MR.',
   },
   {
@@ -118,7 +115,6 @@ export const SPELLS = [
     summonUnitId: 'summon_skeleton',
     summonCount: 2,
     effect: 'raise_dead',
-    nationalFor: ['shroud', 'khem'],
     desc: 'Raises two mindless Risen Skeletons onto the battlefield to screen mages and tie down knights.',
   },
   {
@@ -173,7 +169,6 @@ export const SPELLS = [
     aoe: 5,
     power: 2,
     effect: 'att_buff',
-    nationalFor: ['valen'],
     desc: 'Invokes the Pretender’s radiance upon nearby troops, boosting Attack, Morale, and sacred fervor.',
   },
   {
@@ -213,7 +208,6 @@ export const SPELLS = [
     power: 8,
     dmgType: 'fire',
     effect: 'fire_shield',
-    nationalFor: ['brass'],
     desc: 'Wraps nearby troops in roaring embers that scorch every melee attacker who strikes them.',
   },
   {
@@ -231,7 +225,6 @@ export const SPELLS = [
     aoe: 6,
     power: 4,
     effect: 'att_buff',
-    nationalFor: ['aethel'],
     desc: 'Bends tailwinds behind friendly volleys, dramatically increasing archer Precision and ranged lethality.',
   },
   {
@@ -250,7 +243,6 @@ export const SPELLS = [
     power: 10,
     dmgType: 'cold',
     effect: 'fatigue_debuff',
-    nationalFor: ['nifl'],
     desc: 'Blankets enemy formations in bone-numbing frost that saps stamina and inflicts Cold damage.',
   },
   {
@@ -268,7 +260,6 @@ export const SPELLS = [
     aoe: 3,
     power: 5,
     effect: 'prot_buff',
-    nationalFor: ['nifl'],
     desc: 'Encases friendly warriors in glacial ice (+5 Protection and Cold resistance).',
   },
   {
@@ -305,7 +296,6 @@ export const SPELLS = [
     aoe: 4,
     power: 4,
     effect: 'att_buff',
-    nationalFor: ['krag'],
     desc: 'Infuses an entire squad with titanic might (+4 Strength and Attack in melee).',
   },
   {
@@ -323,7 +313,6 @@ export const SPELLS = [
     aoe: 6,
     power: 1,
     effect: 'commune',
-    nationalFor: ['abyss', 'vael'],
     desc: 'Links allied spellcasters into an arcane circle, boosting effective magic paths (+1) and lowering fatigue.',
   },
   {
@@ -341,7 +330,6 @@ export const SPELLS = [
     aoe: 3,
     power: 4,
     effect: 'prot_buff',
-    nationalFor: ['vael'],
     desc: 'Surrounds allies with flickering glamour illusions that turn away strikes and arrows (+4 Defence).',
   },
   {
@@ -377,7 +365,6 @@ export const SPELLS = [
     aoe: 2,
     power: 3,
     effect: 'web',
-    nationalFor: ['blight'],
     desc: 'Snares charging cavalry and elites in sticky silk strands, slashing Defence and movement speed.',
   },
   {
@@ -395,7 +382,6 @@ export const SPELLS = [
     aoe: 3,
     power: 14,
     effect: 'heal',
-    nationalFor: ['solis'],
     desc: 'Bathes wounded friendly troops in warm restorative energy, mending injuries mid-battle.',
   },
   {
@@ -415,7 +401,6 @@ export const SPELLS = [
     summonUnitId: 'summon_imp',
     summonCount: 3,
     effect: 'summon',
-    nationalFor: ['moloch'],
     desc: 'Tears a small rift to summon 3 flying Bound Imps directly behind enemy lines.',
   },
   {
@@ -452,7 +437,6 @@ export const SPELLS = [
     summonUnitId: 'summon_wolf',
     summonCount: 6,
     effect: 'ritual_summon',
-    nationalFor: ['thorn'],
     desc: 'Strategic Ritual: Calls 6 fierce Pack Wolves out of the wilds to bolster the caster’s army.',
   },
 
@@ -476,7 +460,6 @@ export const SPELLS = [
     dmgType: 'fire',
     ap: true,
     effect: 'evocation',
-    nationalFor: ['solis'],
     desc: 'Detonates a roaring sphere of flame amid enemy ranks, incinerating clustered infantry.',
   },
   {
@@ -496,7 +479,6 @@ export const SPELLS = [
     dmgType: 'fire',
     an: true,
     effect: 'evocation',
-    nationalFor: ['solis', 'xibalba'],
     desc: 'Calls down a blinding solar flash that sears enemies (doubled lethality vs Undead & Demons).',
   },
   {
@@ -516,7 +498,6 @@ export const SPELLS = [
     dmgType: 'shock',
     ap: true,
     effect: 'evocation',
-    nationalFor: ['nifl', 'aethel'],
     desc: 'Smites a target zone with a deafening sky-bolt that shatters plate armor and stuns survivors.',
   },
   {
@@ -552,7 +533,6 @@ export const SPELLS = [
     aoe: 5,
     power: 4,
     effect: 'web',
-    nationalFor: ['brass'],
     desc: 'Turns the battlefield into sucking mud, bogging down charging cavalry and heavy giants.',
   },
   {
@@ -570,7 +550,6 @@ export const SPELLS = [
     aoe: 3,
     power: 4,
     effect: 'web',
-    nationalFor: ['khaz'],
     desc: 'Sinks enemy troops knee-deep into solid stone, crippling their Defence and movement.',
   },
   {
@@ -589,7 +568,6 @@ export const SPELLS = [
     power: 12,
     dmgType: 'blunt',
     effect: 'fatigue_debuff',
-    nationalFor: ['khem'],
     desc: 'Whips choking desert grit across rival legions, blinding bowmen and draining stamina.',
   },
   {
@@ -627,7 +605,6 @@ export const SPELLS = [
     dmgType: 'death',
     an: true,
     effect: 'evocation',
-    nationalFor: ['chalice'],
     desc: 'Hurls sickly green necromantic flame that rots living flesh right through heavy steel.',
   },
   {
@@ -648,7 +625,6 @@ export const SPELLS = [
     an: true,
     mrNegates: true,
     effect: 'evocation',
-    nationalFor: ['khem'],
     desc: 'Unmakes bone and sinew into dry ash, inflicting devastating armor-ignoring necrotic decay.',
   },
   {
@@ -668,7 +644,6 @@ export const SPELLS = [
     dmgType: 'poison',
     an: true,
     effect: 'evocation',
-    nationalFor: ['blight', 'xibalba'],
     desc: 'Releases a rolling green cloud of toxic spores that suffocates armored infantry.',
   },
   {
@@ -686,7 +661,6 @@ export const SPELLS = [
     aoe: 5,
     power: 10,
     effect: 'regen_buff',
-    nationalFor: ['thorn', 'krag'],
     desc: 'Grants nearby squads rapid natural healing (10% max HP restored every round).',
   },
   {
@@ -706,7 +680,6 @@ export const SPELLS = [
     summonUnitId: 'summon_wolf',
     summonCount: 3,
     effect: 'summon',
-    nationalFor: ['thorn', 'krag'],
     desc: 'Summons a howling pack of 3 wolves onto the flanks to ambush rival archers.',
   },
   {
@@ -724,7 +697,6 @@ export const SPELLS = [
     aoe: 4,
     power: 5,
     effect: 'att_buff',
-    nationalFor: ['moloch'],
     desc: 'Infuses friendly warriors with demonic fury (+5 Strength & Attack) at the cost of dark blood.',
   },
   {
@@ -745,7 +717,6 @@ export const SPELLS = [
     an: true,
     mrNegates: true,
     effect: 'life_drain',
-    nationalFor: ['chalice'],
     desc: 'Rips lifeblood from enemy champions, bypassing armor and restoring the caster’s vitality.',
   },
   {
@@ -845,7 +816,6 @@ export const SPELLS = [
     dmgType: 'shock',
     ap: true,
     effect: 'evocation',
-    nationalFor: ['vael', 'aethel'],
     desc: 'Unleashes leaping forks of sky-lightning that arc from soldier to soldier through steel plate.',
   },
   {
@@ -937,7 +907,6 @@ export const SPELLS = [
     aoe: 10,
     power: 6,
     effect: 'prot_buff',
-    nationalFor: ['valen'],
     desc: 'Encases your entire army in living marble skin (+6 Protection army-wide).',
   },
   {
@@ -1014,7 +983,6 @@ export const SPELLS = [
     an: true,
     mrNegates: true,
     effect: 'soul_slay',
-    nationalFor: ['abyss'],
     desc: 'Tears the soul cleanly from an enemy giant, hero, or commander unless resisted by high MR.',
   },
   {
@@ -1034,7 +1002,6 @@ export const SPELLS = [
     summonUnitId: 'summon_skeleton',
     summonCount: 6,
     effect: 'raise_dead',
-    nationalFor: ['shroud'],
     desc: 'Raises 6 Risen Skeletons in a single casting, burying rival hosts under relentless bone.',
   },
   {
@@ -1074,7 +1041,6 @@ export const SPELLS = [
     dmgType: 'poison',
     an: true,
     effect: 'fatigue_debuff',
-    nationalFor: ['blight'],
     desc: 'Battlefield Enchantment (non-stacking): Blankets the enemy side in lethal miasma, poisoning and exhausting living armies each round.',
   },
   {
@@ -1110,7 +1076,6 @@ export const SPELLS = [
     aoe: 8,
     power: 6,
     effect: 'blood_vengeance',
-    nationalFor: ['chalice', 'xibalba'],
     desc: 'Curses the battlefield so enemies who wound your soldiers suffer echoing crimson backlash.',
   },
   {
@@ -1245,7 +1210,6 @@ export const SPELLS = [
     aoe: 12,
     power: 10,
     effect: 'prot_buff',
-    nationalFor: ['khaz'],
     desc: 'Transmutes the armor and hide of your entire army into gleaming living gold (+10 Protection army-wide).',
   },
   {
@@ -1303,7 +1267,6 @@ export const SPELLS = [
     power: 24,
     fatigueOnly: true,
     effect: 'fatigue_debuff',
-    nationalFor: ['shroud'],
     desc: 'Battlefield Enchantment (non-stacking): Locks the limbs of living soldiers in grave-stiffness each round, steadily exhausting mortal hosts without direct damage while sparing undead and constructs.',
   },
   {
@@ -1653,7 +1616,7 @@ export const EQUIPMENT_SLOTS = [
   { id: 'misc2', label: 'Misc 2', short: 'Misc 2', filter: 'misc' },
 ];
 
-export const EQUIPMENT_SLOT_IDS = EQUIPMENT_SLOTS.map((s) => s.id);
+const EQUIPMENT_SLOT_IDS = EQUIPMENT_SLOTS.map((s) => s.id);
 
 export const FORGE_FILTER_SLOTS = [
   { id: 'all', label: 'All' },

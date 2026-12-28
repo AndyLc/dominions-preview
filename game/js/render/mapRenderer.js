@@ -208,33 +208,6 @@ function paintSprite(ctx, sprite, x, y, height, flip = false, yaw = 0, roll = 0,
   ctx.restore();
 }
 
-function inferArchetypeFromId(idStr) {
-  if (!idStr || typeof idStr !== 'string') return 'knight';
-  const def = getUnitDef(idStr);
-  if (def?.spriteArchetype) return def.spriteArchetype;
-  const s = idStr.toLowerCase();
-  const keys = [
-    'pit_lord', 'bone_giant', 'frost_giant', 'mind_flayer', 'deep_one', 'sun_guard',
-    'elf_mage', 'elf_archer', 'elf_blade', 'plague_monk', 'sky_knight', 'bat_swarm',
-    'elemental_fire', 'elemental_air', 'elemental_water', 'elemental_earth',
-    'trebuchet', 'hierophant', 'abomination', 'automaton', 'musketeer', 'alchemist',
-    'berserker', 'runesmith', 'matriarch', 'monolith', 'colossus', 'crossbow',
-    'paladin', 'halberd', 'skeleton', 'hellhound', 'centaur', 'vampire', 'ushabti',
-    'chariot', 'warboss', 'griffin', 'serpent', 'spearman', 'militia', 'kraken',
-    'wraith', 'treant', 'knight', 'priest', 'goblin', 'ratman', 'jaguar', 'seraph',
-    'archer', 'bandit', 'horror', 'cannon', 'thrall', 'skink', 'skald', 'druid',
-    'dryad', 'dwarf', 'golem', 'mummy', 'troll', 'harpy', 'titan', 'demon',
-    'lich', 'wolf', 'wyrm', 'imp', 'orc', 'oak',
-  ];
-  for (const k of keys) {
-    if (s.includes(k)) return k;
-  }
-  if (s.includes('mage') || s.includes('wizard') || s.includes('necro')) return 'elf_mage';
-  if (s.includes('cav') || s.includes('rider') || s.includes('lancer')) return 'knight';
-  if (s.includes('bow') || s.includes('ranger') || s.includes('slinger')) return 'archer';
-  return 'spearman';
-}
-
 // ---------------------------------------------------------------------------
 // Indie Defender Metadata & Threat Classification
 // ---------------------------------------------------------------------------
@@ -340,16 +313,13 @@ export class MapRenderer {
   constructor(canvas, callbacks = {}) {
     this.canvas = canvas;
     this.ctx = canvas ? canvas.getContext('2d') : null;
-    this.callbacks = callbacks || {};
+    this.callbacks = callbacks;
 
     this.state = null;
     this.selectedProvinceId = null;
     this.selectedArmyId = null;
     this.selectedArmyIds = new Set();
-    this.moveModeArmyId = null;
-    this.rallyPreviewFromProvId = null;
     this.hoveredProvinceId = null;
-    this.lens = 'political';
     this.drawerInsets = { left: 0, right: 0 };
 
     this.width = 1000;
@@ -412,39 +382,13 @@ export class MapRenderer {
     this._lastRenderedHoverLandmarkId = null;
 
     // Mount sibling WebGL2 3D canvas directly behind this.canvas
-    this.glCanvas = null;
     this.map3d = null;
     this._mountWebGLCanvas();
 
     // Animation loop
-    this._rafId = null;
     this._lastTime = performance.now();
     this._startTime = this._lastTime;
-    this._destroyed = false;
-    this._movingScale = 1;
-    this._frameCost = 16;
-    this._motionSamples = 0;
-    this._resolutionScale = 1;
     this._lastTerrainFrame = -Infinity;
-
-    // Bind listeners
-    this._onPointerDown = this._handlePointerDown.bind(this);
-    this._onPointerMove = this._handlePointerMove.bind(this);
-    this._onPointerUp = this._handlePointerUp.bind(this);
-    this._onPointerLeave = this._handlePointerLeave.bind(this);
-    this._onGesture = (e) => e.preventDefault();
-    this._onWheel = this._handleWheel.bind(this);
-    this._onContextMenu = this._handleContextMenu.bind(this);
-    this._onKeyDown = this._handleKeyDown.bind(this);
-    this._onKeyUp = this._handleKeyUp.bind(this);
-    this._onBlur = () => {
-      this.keysDown.clear();
-      this._pointers.clear();
-      this._pinch = null;
-      this.isDragging = false;
-      this._activePointerId = null;
-    };
-    this._onResize = () => this.resize();
 
     this._bindEvents();
     this.resize();
@@ -470,29 +414,35 @@ export class MapRenderer {
       'position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;z-index:0;';
     parent.insertBefore(glCanvas, this.canvas);
     // A positioned WebGL sibling paints over a static canvas regardless of DOM order.
-    this._oldPosition = this.canvas.style.position;
     this.canvas.style.position = 'relative';
 
-    this.glCanvas = glCanvas;
     this.map3d = new Map3D(glCanvas);
   }
 
   _bindEvents() {
     if (!this.canvas) return;
     if (this.canvas.style) this.canvas.style.touchAction = 'none';
-    this.canvas.addEventListener('pointerdown', this._onPointerDown);
-    window.addEventListener('pointermove', this._onPointerMove);
-    window.addEventListener('pointerup', this._onPointerUp);
-    window.addEventListener('pointercancel', this._onPointerUp);
-    this.canvas.addEventListener('pointerleave', this._onPointerLeave);
-    this.canvas.addEventListener('gesturestart', this._onGesture, { passive: false });
-    this.canvas.addEventListener('gesturechange', this._onGesture, { passive: false });
-    this.canvas.addEventListener('wheel', this._onWheel, { passive: false });
-    this.canvas.addEventListener('contextmenu', this._onContextMenu);
-    window.addEventListener('keydown', this._onKeyDown);
-    window.addEventListener('keyup', this._onKeyUp);
-    window.addEventListener('blur', this._onBlur);
-    window.addEventListener('resize', this._onResize);
+    const keepPage = (e) => e.preventDefault();
+    const onPointerUp = (e) => this._handlePointerUp(e);
+    this.canvas.addEventListener('pointerdown', (e) => this._handlePointerDown(e));
+    window.addEventListener('pointermove', (e) => this._handlePointerMove(e));
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    this.canvas.addEventListener('pointerleave', () => this._handlePointerLeave());
+    this.canvas.addEventListener('gesturestart', keepPage, { passive: false });
+    this.canvas.addEventListener('gesturechange', keepPage, { passive: false });
+    this.canvas.addEventListener('wheel', (e) => this._handleWheel(e), { passive: false });
+    this.canvas.addEventListener('contextmenu', (e) => this._handleContextMenu(e));
+    window.addEventListener('keydown', (e) => this._handleKeyDown(e));
+    window.addEventListener('keyup', (e) => this._handleKeyUp(e));
+    window.addEventListener('blur', () => {
+      this.keysDown.clear();
+      this._pointers.clear();
+      this._pinch = null;
+      this.isDragging = false;
+      this._activePointerId = null;
+    });
+    window.addEventListener('resize', () => this.resize());
   }
 
   // -------------------------------------------------------------------------
@@ -543,7 +493,7 @@ export class MapRenderer {
     }
     this._pillaged = map.provinces.filter(p => p.pillagedUntil > state.turn && this._sight[p.id] === VISIBLE);
     this._inspectorCacheAt = 0;
-    this.map3d?.syncMap(state, this.lens, this._cohorts);
+    this.map3d?.syncMap(state, this._cohorts);
     if (this.map3d?.syncFog(this._sight, map.cols, map.rows)) this._lastTerrainFrame = -Infinity;
     if ((!this._camInitialized || newMap) && map.width && map.height) {
       this._camInitialized = true;
@@ -606,30 +556,6 @@ export class MapRenderer {
     this.selectedArmyId = id ?? null;
     this.selectedArmyIds = new Set(ids);
     this._inspectorCacheAt = 0;
-  }
-
-  setMoveMode(armyId) {
-    this.moveModeArmyId = armyId ?? null;
-    if (this.canvas) {
-      this.canvas.style.cursor = this.rallyPreviewFromProvId !== null ? 'crosshair' : 'grab';
-    }
-  }
-
-  setRallyPreview(fromProvId) {
-    this.rallyPreviewFromProvId = fromProvId ?? null;
-    if (this.canvas) {
-      this.canvas.style.cursor = this.rallyPreviewFromProvId !== null ? 'crosshair' : 'grab';
-    }
-  }
-
-  setLens(lens) {
-    const next = lens || 'political';
-    if (this.lens !== next) {
-      this.lens = next;
-      if (this.state && this.map3d) {
-        this.map3d.syncMap(this.state, this.lens);
-      }
-    }
   }
 
   setDrawerInsets(insets = {}) {
@@ -727,16 +653,6 @@ export class MapRenderer {
     this._cam.targetPitchDeg = enabled ? TILTED_PITCH : STRATEGIC_PITCH;
   }
 
-  isTilted() {
-    return this._cam.targetPitchDeg < STRATEGIC_PITCH;
-  }
-
-  tiltBy(deltaDeg) {
-    if (!Number.isFinite(deltaDeg)) return;
-    // The HUD expresses positive tilt toward the horizon, not elevation.
-    this._cam.targetPitchDeg = clamp(this._cam.targetPitchDeg - deltaDeg, TILTED_PITCH, STRATEGIC_PITCH);
-  }
-
   rotateBy(deltaDeg) {
     if (!Number.isFinite(deltaDeg)) return;
     this._cam.targetYawDeg += deltaDeg;
@@ -775,41 +691,7 @@ export class MapRenderer {
     }
     if (this.map3d) {
       this.map3d.resize(w, h, dpr);
-      this._resolutionScale = 1;
       this._lastTerrainFrame = -Infinity;
-    }
-  }
-
-  destroy() {
-    this._destroyed = true;
-    if (this._rafId !== null) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-    if (this.canvas) {
-      this.canvas.style.position = this._oldPosition || '';
-      this.canvas.removeEventListener('pointerdown', this._onPointerDown);
-      this.canvas.removeEventListener('pointerleave', this._onPointerLeave);
-      this.canvas.removeEventListener('gesturestart', this._onGesture);
-      this.canvas.removeEventListener('gesturechange', this._onGesture);
-      this.canvas.removeEventListener('wheel', this._onWheel);
-      this.canvas.removeEventListener('contextmenu', this._onContextMenu);
-    }
-    window.removeEventListener('pointermove', this._onPointerMove);
-    window.removeEventListener('pointerup', this._onPointerUp);
-    window.removeEventListener('pointercancel', this._onPointerUp);
-    window.removeEventListener('keydown', this._onKeyDown);
-    window.removeEventListener('keyup', this._onKeyUp);
-    window.removeEventListener('blur', this._onBlur);
-    window.removeEventListener('resize', this._onResize);
-
-    if (this.map3d) {
-      this.map3d.destroy();
-      this.map3d = null;
-    }
-    if (this.glCanvas) {
-      this.glCanvas.remove();
-      this.glCanvas = null;
     }
   }
 
@@ -835,7 +717,7 @@ export class MapRenderer {
   _getActivePlayerArmy() {
     if (!this.state) return null;
     const playerId = this.state.playerNationId;
-    const activeId = this.selectedArmyId ?? this.moveModeArmyId;
+    const activeId = this.selectedArmyId;
     if (activeId === null || activeId === undefined) return null;
     const a = (this.state.armies || []).find((x) => x.id === activeId);
     if (!a || a.alive === false || (a.nationId ?? a.ownerId) !== playerId) return null;
@@ -1123,7 +1005,6 @@ export class MapRenderer {
         this.hoveredProvinceId = null;
         this.hoveredArmyId = null;
         this.hoveredLandmarkId = null;
-        this.callbacks.onHoverProvince?.(null);
       }
       return;
     }
@@ -1163,16 +1044,9 @@ export class MapRenderer {
     }
     this.hoveredArmyId = nextArmyId;
     this.hoveredLandmarkId = nextLandmarkId;
-    if (nextId !== this.hoveredProvinceId) {
-      this.hoveredProvinceId = nextId;
-      this.callbacks.onHoverProvince?.(nextId);
-    }
+    this.hoveredProvinceId = nextId;
 
-    if (this.rallyPreviewFromProvId !== null) {
-      this.canvas.style.cursor = 'crosshair';
-    } else {
-      this.canvas.style.cursor = hoveredArmy || nextLandmarkId != null || prov?.passable ? 'pointer' : 'grab';
-    }
+    this.canvas.style.cursor = hoveredArmy || nextLandmarkId != null || prov?.passable ? 'pointer' : 'grab';
   }
 
   _handlePointerUp(e) {
@@ -1201,10 +1075,7 @@ export class MapRenderer {
         this.dragLastWorld = this._unprojectDragPlane(rem.x, rem.y);
         return;
       }
-      if (this.canvas) {
-        this.canvas.style.cursor =
-          this.rallyPreviewFromProvId !== null ? 'crosshair' : 'grab';
-      }
+      if (this.canvas) this.canvas.style.cursor = 'grab';
       return;
     }
 
@@ -1220,24 +1091,20 @@ export class MapRenderer {
     this.dragLastScreen = null;
     this.dragLastWorld = null;
 
-    if (this.canvas) {
-      this.canvas.style.cursor =
-        this.rallyPreviewFromProvId !== null ? 'crosshair' : 'grab';
-    }
+    if (this.canvas) this.canvas.style.cursor = 'grab';
 
     if (wasMoved || e.type === 'pointercancel' || (!wasTouch && e.button !== 0)) return;
     const { x, y } = this._getCanvasCoords(e);
     if (x < 0 || x > this.width || y < 0 || y > this.height) return;
 
     const clickedArmy = this._pickArmyAtScreen(x, y);
-    if (clickedArmy && this.rallyPreviewFromProvId === null) {
+    if (clickedArmy) {
       if (clickedArmy.nationId === this.state.playerNationId) {
         this.callbacks.onSelectArmy?.(clickedArmy.id, clickedArmy.provinceId);
       } else this.callbacks.onSelectProvince?.(clickedArmy.provinceId);
       return;
     }
     const prov = this._pickProvinceAtScreen(x, y);
-    if (this.rallyPreviewFromProvId !== null && !prov?.passable) return;
     this.callbacks.onSelectProvince?.(prov?.passable || this._homes.has(prov?.id) ? prov.id : null);
   }
 
@@ -1248,7 +1115,6 @@ export class MapRenderer {
     this.hoveredLandmarkId = null;
     if (!this.isDragging && this.hoveredProvinceId !== null) {
       this.hoveredProvinceId = null;
-      this.callbacks.onHoverProvince?.(null);
     }
   }
 
@@ -1323,10 +1189,6 @@ export class MapRenderer {
       }
     }
 
-    if (!this.callbacks.onRightClickProvince && this.callbacks.onIssueMove) {
-      if (activeArmy) this.callbacks.onIssueMove(activeArmy.id, prov.id);
-      return;
-    }
     this.callbacks.onRightClickProvince?.(prov.id);
   }
 
@@ -1362,7 +1224,6 @@ export class MapRenderer {
   // -------------------------------------------------------------------------
 
   _loop(now) {
-    if (this._destroyed) return;
     const dt = clamp((now - this._lastTime) / 1000, 0.001, 0.08);
     this._lastTime = now;
     const timeSec = (now - this._startTime) / 1000;
@@ -1375,16 +1236,10 @@ export class MapRenderer {
         Math.abs(c.zoom - c.targetZoom) > .001 || Math.abs(c.pitchDeg - c.targetPitchDeg) > .04 ||
         Math.abs(c.yawDeg - c.targetYawDeg) > .04;
       this._moving = moving;
-      if (this.map3d?.ready && this._resolutionScale !== 1) {
-        // Always keep crisp full resolution — never blur or reallocate WebGL buffers while zooming/panning!
-        this.map3d.resize(this.width, this.height, Math.min(this.dpr, 2));
-        this._resolutionScale = 1;
-        this._lastTerrainFrame = -Infinity;
-      }
       this._renderFrame(timeSec);
     }
 
-    this._rafId = requestAnimationFrame((t) => this._loop(t));
+    requestAnimationFrame((t) => this._loop(t));
   }
 
   _updateCamera(dt) {
@@ -1463,7 +1318,7 @@ export class MapRenderer {
       this._lastRenderedHoverArmyId !== this.hoveredArmyId ||
       this._lastRenderedHoverLandmarkId !== this.hoveredLandmarkId;
     const hoverAnimated = Boolean(hoveredArmyForm || this.hoveredLandmarkId != null);
-    const camSig = `${this._cam.x.toFixed(2)}|${this._cam.y.toFixed(2)}|${this._cam.zoom.toFixed(4)}|${this._cam.pitchDeg.toFixed(2)}|${this._cam.yawDeg.toFixed(2)}|${[...this.selectedArmyIds]}|${this.moveModeArmyId ?? ''}`;
+    const camSig = `${this._cam.x.toFixed(2)}|${this._cam.y.toFixed(2)}|${this._cam.zoom.toFixed(4)}|${this._cam.pitchDeg.toFixed(2)}|${this._cam.yawDeg.toFixed(2)}|${[...this.selectedArmyIds]}`;
     const camChanged = camSig !== this._lastRenderedCamSig;
     if (this.map3d && this.map3d.ready && provinces.length > 0) {
       this.map3d.updateCamera(this._cam.x, this._cam.y, this._cam.zoom, this._cam.pitchDeg, this._cam.yawDeg);
@@ -1478,7 +1333,7 @@ export class MapRenderer {
       } else {
         rendered3D = this.map3d.render(
           timeSec,
-          this._formations.get(this.selectedArmyId ?? this.moveModeArmyId),
+          this._formations.get(this.selectedArmyId),
           hoverTile,
           hoveredArmyForm,
           this.hoveredLandmarkId
@@ -1557,7 +1412,6 @@ export class MapRenderer {
       desert: '#89734f', coast: '#525b52', peak: '#555966', river:'#245266', ford:'#245266',
     };
 
-    const key = this.lens === 'dominion' ? 'dominantNationId' : 'ownerId';
     for (const p of provinces) {
       if (p.isSea) continue;
       const pts = tileCorners(p, map.tileSize).map((pt) => this._project(pt.x, pt.y, 0));
@@ -1567,7 +1421,7 @@ export class MapRenderer {
       ctx.fillStyle = terrainColors[p.terrain] || '#55523e';
       ctx.fill();
 
-      const owner = this._getNation(p[key]);
+      const owner = this._getNation(p.ownerId);
       if (owner) {
         ctx.fillStyle = rgba(owner.color, 0.16);
         ctx.fill();
@@ -1608,10 +1462,10 @@ export class MapRenderer {
     }
 
     for (const p of provinces) {
-      const owner = this._getNation(p[key]);
+      const owner = this._getNation(p.ownerId);
       if (!owner) continue;
-      const player = p[key] === this.state.playerNationId;
-      const edges = frontierMask(map, p, key);
+      const player = p.ownerId === this.state.playerNationId;
+      const edges = frontierMask(map, p);
       const corners = tileCorners(p, map.tileSize).map(pt => this._project(pt.x, pt.y));
       ctx.save();
       ctx.beginPath();
@@ -1653,42 +1507,6 @@ export class MapRenderer {
       ctx.lineWidth = 1.4;
       ctx.stroke();
     }
-  }
-
-  _drawRallyRoutes(ctx, provinces, byId, timeSec) {
-    const playerId = this.state?.playerNationId;
-    ctx.save();
-    for (const p of provinces) {
-      if (p.ownerId !== playerId || p.rallyTargetProvinceId === null || p.rallyTargetProvinceId === undefined) continue;
-      const target = byId.get(p.rallyTargetProvinceId);
-      if (!target) continue;
-      this._draw3DParabolicArc(ctx, p, target, {
-        color: '#d8b464',
-        glow: 'rgba(216, 180, 100, 0.35)',
-        dashed: true,
-        width: 2.2,
-        arcHeight: 46,
-        timeSec,
-      });
-    }
-
-    if (this.rallyPreviewFromProvId !== null && this.hoveredProvinceId !== null) {
-      const src = byId.get(this.rallyPreviewFromProvId);
-      const dst = byId.get(this.hoveredProvinceId);
-      if (src && dst && src.id !== dst.id) {
-        this._draw3DParabolicArc(ctx, src, dst, {
-          color: '#f0cf7b',
-          glow: 'rgba(240, 207, 123, 0.5)',
-          dashed: true,
-          width: 2.8,
-          arcHeight: 58,
-          timeSec,
-          pillText: 'Auto-Reinforce Rally',
-          pillColor: '#e2bd66',
-        });
-      }
-    }
-    ctx.restore();
   }
 
   // -------------------------------------------------------------------------
@@ -1906,7 +1724,6 @@ export class MapRenderer {
       const candidates = choices.map(([dx,dy]) => ({x: Math.round(p.x + dx - w/2), y: Math.round(p.y + dy - 11), w, h:22}));
       const room = candidates.filter(b => b.x > 0 && b.y > 0 && b.x + w < this.width && b.y + 22 < this.height);
       const box = room.find(b => !this._blockedGrid.overlaps(b, 2)) || room[0] || candidates[0];
-      this._blocked.push(box);
       this._blockedGrid.add(box);
       this.provinceHitboxes.push({...box, prov:tile});
       ctx.translate(box.x + w/2 - p.x, box.y + 11 - p.y);
@@ -1926,135 +1743,6 @@ export class MapRenderer {
       }
       ctx.restore();
     }
-  }
-
-  _draw3DParabolicArc(ctx, fromProv, toProv, opts) {
-    const steps = 22;
-    const elevA = this.map3d?.getElevation(fromProv.x, fromProv.y) ?? 18;
-    const elevB = this.map3d?.getElevation(toProv.x, toProv.y) ?? 18;
-    const dist = Math.hypot(toProv.x - fromProv.x, toProv.y - fromProv.y);
-    const arcH = Math.max(opts.arcHeight || 54, Math.min(110, dist * 0.24));
-
-    const groundPts = [];
-    const arcPts = [];
-    let anyVisible = false;
-
-    for (let i = 0; i <= steps; i++) {
-      const t = i / steps;
-      const wx = lerp(fromProv.x, toProv.x, t);
-      const wy = lerp(fromProv.y, toProv.y, t);
-      const gElev = this.map3d?.getElevation(wx, wy) ?? lerp(elevA, elevB, t);
-      const lift = 4 * t * (1 - t) * arcH + 6;
-      const extraY = Math.max(5, lerp(elevA, elevB, t) + lift - gElev);
-
-      const gp = this._project(wx, wy, 2);
-      const ap = this._project(wx, wy, extraY);
-      if (ap.visible) anyVisible = true;
-      groundPts.push(gp);
-      arcPts.push(ap);
-    }
-    if (!anyVisible) return;
-    // Stop the arrowhead short of its destination so it stays visible beside the defenders.
-    const tip = arcPts[steps];
-    const clearance = (toProv.spire ? 60 : 34) * clamp(tip.scale, .46, 2.35);
-    while (arcPts.length > 4 && Math.hypot(arcPts.at(-1).x - tip.x, arcPts.at(-1).y - tip.y) < clearance) {
-      arcPts.pop();
-    }
-    const end = arcPts.length - 1;
-
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    ctx.beginPath();
-    groundPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-    ctx.strokeStyle = 'rgba(6, 5, 4, 0.36)';
-    ctx.lineWidth = (opts.width || 2.8) + 2.5;
-    ctx.stroke();
-
-    ctx.beginPath();
-    arcPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-    ctx.strokeStyle = opts.glow || 'rgba(220, 180, 90, 0.35)';
-    ctx.lineWidth = (opts.width || 2.8) + 4.5;
-    ctx.stroke();
-
-    ctx.beginPath();
-    arcPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-    ctx.strokeStyle = opts.color || '#dfc070';
-    ctx.lineWidth = opts.width || 2.8;
-    if (opts.dashed) {
-      ctx.setLineDash([8, 6]);
-      ctx.lineDashOffset = -(opts.timeSec || 0) * 28;
-    }
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    if (opts.animatedFlow) {
-      const flowCount = 3;
-      for (let f = 0; f < flowCount; f++) {
-        const ft = ((opts.timeSec || 0) * 0.52 + f / flowCount) % 1;
-        const idx = Math.min(end - 1, Math.floor(ft * end));
-        const frac = ft * end - idx;
-        const px = lerp(arcPts[idx].x, arcPts[idx + 1].x, frac);
-        const py = lerp(arcPts[idx].y, arcPts[idx + 1].y, frac);
-        const ang = Math.atan2(arcPts[idx + 1].y - arcPts[idx].y, arcPts[idx + 1].x - arcPts[idx].x);
-        ctx.save();
-        ctx.translate(px, py);
-        ctx.rotate(ang);
-        ctx.strokeStyle = '#fff5dc';
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.moveTo(-5, -4);
-        ctx.lineTo(2, 0);
-        ctx.lineTo(-5, 4);
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    const pEnd = arcPts[end];
-    const pPrev = arcPts[end - 2];
-    const ang = Math.atan2(pEnd.y - pPrev.y, pEnd.x - pPrev.x);
-    const headLen = 12 * clamp(pEnd.scale, 0.72, 1.35);
-    ctx.save();
-    ctx.translate(pEnd.x, pEnd.y);
-    ctx.rotate(ang);
-    ctx.fillStyle = opts.color || '#dfc070';
-    ctx.strokeStyle = '#140f0c';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(4, 0);
-    ctx.lineTo(-headLen, -headLen * 0.56);
-    ctx.lineTo(-headLen * 0.68, 0);
-    ctx.lineTo(-headLen, headLen * 0.56);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-
-    if (opts.pillText && this.cam.zoom > .58) {
-      const mid = arcPts[Math.floor(end * 0.5)];
-      ctx.font = '600 11.5px "Alegreya Sans", system-ui, sans-serif';
-      const tw = ctx.measureText(opts.pillText).width;
-      const pw = tw + 18;
-      const ph = 21;
-      const bx = mid.x - pw * 0.5;
-      const by = mid.y - ph - 8;
-
-      roundedRectPath(ctx, bx, by, pw, ph, 2);
-      ctx.fillStyle = 'rgba(13, 16, 18, 0.94)';
-      ctx.fill();
-      ctx.strokeStyle = opts.pillColor || 'rgba(178, 154, 110, 0.48)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.fillStyle = opts.pillColor || '#ebe4d5';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(opts.pillText, mid.x, by + ph * 0.5 + 0.5);
-    }
-
-    ctx.restore();
   }
 
   // -------------------------------------------------------------------------
@@ -2133,8 +1821,7 @@ export class MapRenderer {
         left += width + gap*pack;
         const flip = p.x > map.width/2;
         const tokens = plan.figures.map(({unit,leader,x:dx,z:dz}) => {
-          const arch = unit.spriteArchetype || inferArchetypeFromId(unit.id);
-          const sprite = getUnitSprite(arch, pCol, sCol, 'idle', unit.size);
+          const sprite = getUnitSprite(unit.spriteArchetype, pCol, sCol, 'idle', unit.size);
           const size = leader ? (army?.isPretender ? 37 : 30 + plan.tier) : 22;
           return {x:x+dx*pack, z:z+dz*pack, sprite, flip, baseline:SPRITE_BASELINE,
             height:size*pack*(unit.size>=4 ? 1.19 : 1)};
@@ -2145,7 +1832,7 @@ export class MapRenderer {
             const sprite = document.createElement('canvas');
             sprite.width = 96;
             sprite.height = 100;
-            this._drawBanner(sprite.getContext('2d'),48,96,12,2.1,1,pCol,sCol,0);
+            this._drawBanner(sprite.getContext('2d'),48,96,12,pCol,sCol);
             banners.set(key, sprite);
           }
           const standard = (side, size) => tokens.push({x:x+side*width*.43, z,
@@ -2177,41 +1864,14 @@ export class MapRenderer {
     const bounds = rendered3D && this.map3d?.visibleBounds && map?.cols && map?.rows ? this.map3d.visibleBounds : null;
     // Iterate ONLY active entity tiles (POIs, armies, indies) — O(entities), not O(map tiles) —
     // so Warhammer 3-scale 10,000+ tile worlds render at constant cost per frame!
-    let iter = this._activeTiles;
-    let extraTiles = null;
-    if (this.lens !== 'political') {
-      // Lens overlays (dominion/sites) can display on non-POI visible tiles
-      extraTiles = [];
-      if (bounds) {
-        const { minCol, maxCol, minRow, maxRow } = bounds;
-        const cols = map.cols;
-        for (let r = minRow; r <= maxRow; r++) {
-          const rowOff = r * cols;
-          for (let c = minCol; c <= maxCol; c++) {
-            const t = provinces[rowOff + c];
-            if (!t || t.isSea || t.poi || this._cohorts.has(t.id) || this._indies.has(t.id)) continue;
-            if ((this.lens === 'dominion' && t.dominion?.[t.dominantNationId] > 0) ||
-                (this.lens === 'sites' && t.sites?.some(site => site.discoveredBy?.includes(this.state.playerNationId)))) {
-              extraTiles.push(t);
-            }
-          }
-        }
-      }
-    }
-    const pushExtra = (id) => {
-      if (id == null) return;
+    const active = this._activeTiles, extra = [];
+    for (const id of new Set([this.hoveredProvinceId, this.selectedProvinceId])) {
       const t = this._byId.get(id);
-      if (t && !t.poi && !this._cohorts.has(t.id) && !this._indies.has(t.id)) {
-        if (!extraTiles) extraTiles = [];
-        if (!extraTiles.includes(t)) extraTiles.push(t);
-      }
-    };
-    pushExtra(this.hoveredProvinceId);
-    pushExtra(this.selectedProvinceId);
+      if (t && !t.poi && !this._cohorts.has(t.id) && !this._indies.has(t.id)) extra.push(t);
+    }
 
-    const totalCount = iter.length + (extraTiles ? extraTiles.length : 0);
-    for (let i = 0; i < totalCount; i++) {
-      const p = i < iter.length ? iter[i] : extraTiles[i - iter.length];
+    for (let i = 0; i < active.length + extra.length; i++) {
+      const p = active[i] || extra[i - active.length];
       if (bounds && (p.col < bounds.minCol - 1 || p.col > bounds.maxCol + 1 || p.row < bounds.minRow - 1 || p.row > bounds.maxRow + 1)) {
         continue;
       }
@@ -2252,7 +1912,7 @@ export class MapRenderer {
         const proj = this._project(x,z);
         if (!proj.visible) continue;
         const s = proj.scale;
-        const isSelected = army && (this.selectedArmyIds.has(army.id) || army.id === this.moveModeArmyId);
+        const isSelected = army && this.selectedArmyIds.has(army.id);
         const isHoveredArmy = army && army.id === this.hoveredArmyId;
         if (!rendered3D && (isSelected || isHoveredArmy)) {
           ctx.beginPath();
@@ -2283,7 +1943,7 @@ export class MapRenderer {
       }
 
       const lblProj = { ...center, y: feet };
-      if (lblProj.visible && (hasArmies || hasSpire || indieInfo || this.lens !== 'political' || p.id === this.hoveredProvinceId || p.id === this.selectedProvinceId)) {
+      if (lblProj.visible && (hasArmies || hasSpire || indieInfo || p.id === this.hoveredProvinceId || p.id === this.selectedProvinceId)) {
         labelItems.push({
           priority: p.id === this.hoveredProvinceId || p.id === this.selectedProvinceId ? 4 :
             hasArmies || SPIRE_TYPES[p.spire]?.isThrone || p.spire === 'great_spire' ? 3 :
@@ -2312,10 +1972,9 @@ export class MapRenderer {
     for (const badge of armyBadges) this._drawArmyShield(ctx, badge);
     this._drawPillage(ctx, bounds);
 
-    this._blocked = [...this.armyHitboxes, ...this.provinceHitboxes];
     this._blockedGrid.clear();
     this._anchors = new Map();
-    for (const box of this._blocked) {
+    for (const box of [...this.armyHitboxes, ...this.provinceHitboxes]) {
       this._blockedGrid.add(box);
       const id = box.prov?.id ?? box.army.provinceId;
       const ext = this._anchors.get(id) || { left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity };
@@ -2325,17 +1984,9 @@ export class MapRenderer {
       ext.bottom = Math.max(ext.bottom, box.y + box.h);
       this._anchors.set(id, ext);
     }
-    if (this.cam.zoom >= .6) {
-      for (const c of this._provinceCenters) {
-        this._blocked.push(c);
-        this._blockedGrid.add(c);
-      }
-    }
+    if (this.cam.zoom >= .6) for (const c of this._provinceCenters) this._blockedGrid.add(c);
     this._inspectorBox = this._inspectorBounds();
-    if (this._inspectorBox) {
-      this._blocked.push(this._inspectorBox);
-      this._blockedGrid.add(this._inspectorBox);
-    }
+    if (this._inspectorBox) this._blockedGrid.add(this._inspectorBox);
     this._drawCrossings(ctx);
     this._drawTurnMarkers(ctx);
     this._mapLabels = [];
@@ -2366,7 +2017,6 @@ export class MapRenderer {
       const x = lerp(from.x,to.x,shift), y = lerp(from.y,to.y,shift);
       const special = step.special && step.special !== 'bridge';
       const marker = {x:x-size*10,y:y-size*10,w:size*20,h:size*20,prov:tile};
-      this._blocked.push(marker);
       this._blockedGrid.add(marker);
       this.provinceHitboxes.push(marker);
       ctx.save();
@@ -2423,7 +2073,6 @@ export class MapRenderer {
         if (this._blockedGrid.overlaps(box, 3, 6)) continue;
         ctx.strokeText(text,x,y,width-6);
         ctx.fillText(text,x,y,width-6);
-        this._blocked.push(box);
         this._blockedGrid.add(box);
         break;
       }
@@ -2642,14 +2291,10 @@ export class MapRenderer {
     ctx.fillRect(x - w/2, y, w * ratio, 3.5);
   }
 
-  _drawBanner(ctx, poleX, poleBaseY, poleTopY, s, bannerDir, pCol, sCol, timeSec) {
-    const wave = Math.sin(timeSec * 3.1) * 2.1 * s;
-    const bW = 18 * s * bannerDir;
-    const bH = 12 * s;
-
-    ctx.save();
+  _drawBanner(ctx, poleX, poleBaseY, poleTopY, pCol, sCol) {
+    const bW = 37.8, bH = 25.2;
     ctx.strokeStyle = '#2c2520';
-    ctx.lineWidth = Math.max(.92, 1.35 * s);
+    ctx.lineWidth = 2.835;
     ctx.beginPath();
     ctx.moveTo(poleX, poleBaseY);
     ctx.lineTo(poleX, poleTopY);
@@ -2657,13 +2302,13 @@ export class MapRenderer {
 
     ctx.fillStyle = sCol;
     ctx.beginPath();
-    ctx.moveTo(poleX, poleTopY - 4 * s);
-    ctx.lineTo(poleX + 2.2 * s, poleTopY);
-    ctx.lineTo(poleX - 2.2 * s, poleTopY);
+    ctx.moveTo(poleX, poleTopY - 8.4);
+    ctx.lineTo(poleX + 4.62, poleTopY);
+    ctx.lineTo(poleX - 4.62, poleTopY);
     ctx.closePath();
     ctx.fill();
 
-    const cloth = ctx.createLinearGradient(poleX, poleTopY, poleX + bW, poleTopY + wave);
+    const cloth = ctx.createLinearGradient(poleX, poleTopY, poleX + bW, poleTopY);
     cloth.addColorStop(0, '#332b26');
     cloth.addColorStop(.28, pCol);
     cloth.addColorStop(.59, '#302d2b');
@@ -2671,29 +2316,27 @@ export class MapRenderer {
     cloth.addColorStop(1, '#3b3431');
     ctx.fillStyle = cloth;
     ctx.strokeStyle = '#181310';
-    ctx.lineWidth = 1.0;
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(poleX, poleTopY + 1 * s);
-    ctx.quadraticCurveTo(poleX + bW * 0.55, poleTopY + 1 * s + wave * 0.5, poleX + bW, poleTopY + 2 * s + wave);
-    ctx.lineTo(poleX + bW * .78, poleTopY + bH * .38 + wave);
-    ctx.lineTo(poleX + bW * .88, poleTopY + bH * .47 + wave);
-    ctx.lineTo(poleX + bW * .65, poleTopY + bH * .66 + wave);
-    ctx.lineTo(poleX + bW * .91, poleTopY + bH * .73 + wave);
-    ctx.lineTo(poleX + bW, poleTopY + bH + wave * 0.9);
-    ctx.quadraticCurveTo(poleX + bW * 0.5, poleTopY + bH + wave * 0.3, poleX, poleTopY + bH);
+    ctx.moveTo(poleX, poleTopY + 2.1);
+    ctx.quadraticCurveTo(poleX + bW * 0.55, poleTopY + 2.1, poleX + bW, poleTopY + 4.2);
+    ctx.lineTo(poleX + bW * .78, poleTopY + bH * .38);
+    ctx.lineTo(poleX + bW * .88, poleTopY + bH * .47);
+    ctx.lineTo(poleX + bW * .65, poleTopY + bH * .66);
+    ctx.lineTo(poleX + bW * .91, poleTopY + bH * .73);
+    ctx.lineTo(poleX + bW, poleTopY + bH);
+    ctx.quadraticCurveTo(poleX + bW * 0.5, poleTopY + bH, poleX, poleTopY + bH);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
     ctx.strokeStyle = sCol;
     ctx.globalAlpha *= .69;
-    ctx.lineWidth = Math.max(.75, 1.15 * s);
+    ctx.lineWidth = 2.415;
     ctx.beginPath();
-    ctx.moveTo(poleX + 1.5 * s * bannerDir, poleTopY + bH * 0.5);
-    ctx.quadraticCurveTo(poleX + bW * 0.5, poleTopY + bH * 0.5 + wave * 0.5, poleX + bW * 0.76, poleTopY + bH * 0.54 + wave * 0.75);
+    ctx.moveTo(poleX + 3.15, poleTopY + bH * 0.5);
+    ctx.quadraticCurveTo(poleX + bW * 0.5, poleTopY + bH * 0.5, poleX + bW * 0.76, poleTopY + bH * 0.54);
     ctx.stroke();
-    ctx.restore();
-
   }
 
   _drawArmyShield(ctx, { army, band, proj, s, troops, isSelected, isHovered, pCol, poleTopY, width, site }) {
@@ -2778,29 +2421,26 @@ export class MapRenderer {
     const bFont = Math.round(clamp(10.5 * s, 10, 12));
     const badgeFont = `700 ${bFont}px "Alegreya Sans", system-ui, sans-serif`;
     const bh = bFont + 4;
-    const hasLens = (this.lens === 'dominion' && prov.dominion?.[prov.dominantNationId] > 0) ||
-      (this.lens === 'sites' && prov.sites?.some(site => site.discoveredBy?.includes(this.state.playerNationId)));
     const focused = priority === 4 || (this.pointerInside && Math.hypot(proj.x - this.mouseX, proj.y - this.mouseY) < 135);
     ctx.save();
     ctx.font = nameFont;
     const crownW = isThrone ? 14 : 0;
     const nameWidth = this._labelWidth(ctx, name) + 8 + crownW;
     ctx.font = badgeFont;
-    const compact = this.cam.zoom < .62 && !focused && priority < 3;
-    if (compact) { ctx.restore(); return; }
+    if (this.cam.zoom < .62 && !focused && priority < 3) { ctx.restore(); return; }
     const anchor = this._anchors.get(prov.id);
     const countTxt = indieInfo ? countLabel(indieInfo.totalCount, prov.estimated) : '';
     const subW = indieInfo ? 12 + this._labelWidth(ctx, countTxt) + 6 : 0;
     let plate;
     for (let mode = 0; mode < 5 && !plate; mode++) {
       if (mode === 1 && (priority >= 3 || !indieInfo || nameAlpha === 0)) continue;
-      if (mode === 3 && (!indieInfo || compact || focused)) continue;
+      if (mode === 3 && (!indieInfo || focused)) continue;
       if (mode === 4 && (priority < 3 || !indieInfo)) break;
       const showName = nameAlpha > 0 && (mode === 0 || !indieInfo || (priority >= 3 && mode < 4));
       const bw = indieInfo ? subW : 0;
       const nameW = mode >= 2 ? Math.ceil(nameWidth * .86) : nameWidth;
-      const w = Math.max(showName ? nameW : 0, bw, hasLens ? 60 : 0);
-      const h = (showName ? nameFontSize + 3 : 0) + (indieInfo && !prov.ownerId ? bh : 0) + (hasLens ? 18 : 0);
+      const w = Math.max(showName ? nameW : 0, bw);
+      const h = (showName ? nameFontSize + 3 : 0) + (indieInfo && !prov.ownerId ? bh : 0);
       if (!h || proj.x < 0 || proj.x > this.width || proj.y > this.height + 60) break;
       const y = Math.round(proj.y + 5);
       const x = Math.round(clamp(proj.x - w / 2, 3, this.width - w - 3));
@@ -2847,7 +2487,6 @@ export class MapRenderer {
       ctx.restore();
       return;
     }
-    this._blocked.push(plate);
     this._blockedGrid.add(plate);
     this.provinceHitboxes.push(plate);
     this._mapLabels.push(plate);
@@ -2946,47 +2585,6 @@ export class MapRenderer {
       ctx.strokeText(countTxt, rx, midY + 0.5);
       ctx.fillStyle = '#ebe4d5';
       ctx.fillText(countTxt, rx, midY + 0.5);
-      ctx.textAlign = 'center';
-      yCursor += bh + 2;
-    }
-
-    // Active Lens Badges
-    if (this.lens === 'dominion' && prov.dominantNationId) {
-      const domVal = prov.dominion?.[prov.dominantNationId] || 0;
-      if (domVal > 0) {
-        const dn = this._getNation(prov.dominantNationId);
-        const txt = `✦ ${domVal}`;
-        ctx.font = '700 10px "Alegreya Sans", system-ui, sans-serif';
-        const tw = ctx.measureText(txt).width + 10;
-        roundedRectPath(ctx, proj.x - tw * 0.5, yCursor, tw, 15, 2);
-        ctx.fillStyle = 'rgba(13, 16, 18, 0.90)';
-        ctx.fill();
-        ctx.strokeStyle = dn?.color || '#cfb57f';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#ebe4d5';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(txt, proj.x, yCursor + 8);
-      }
-    } else if (this.lens === 'sites') {
-      const playerId = this.state?.playerNationId;
-      const revealed = (prov.sites || []).filter(
-        (site) => Array.isArray(site.discoveredBy) && site.discoveredBy.includes(playerId)
-      );
-      if (revealed.length > 0) {
-        const gems = revealed.map((st) => `${MAGIC_PATHS[st.path]?.icon || '◆'}+${st.gemIncome || 1}`).join(' ');
-        ctx.font = '700 10px "Alegreya Sans", system-ui, sans-serif';
-        const tw = ctx.measureText(gems).width + 10;
-        roundedRectPath(ctx, proj.x - tw * 0.5, yCursor, tw, 15, 2);
-        ctx.fillStyle = 'rgba(13, 16, 18, 0.92)';
-        ctx.fill();
-        ctx.strokeStyle = 'rgba(139, 176, 194, 0.65)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-        ctx.fillStyle = '#d4e6f0';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(gems, proj.x, yCursor + 8);
-      }
     }
 
     ctx.restore();

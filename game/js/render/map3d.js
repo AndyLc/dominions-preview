@@ -1,6 +1,4 @@
 // Thrones of Ash — perspective relief, water and cartographic overlays.
-import { SPIRE_TYPES, MAGIC_PATHS } from '../data/constants.js';
-
 import { frontierMask, tileAt, tileCorners, getStructureAnchor, structureCenter } from '../engine/grid.js';
 import { buildLandmarks } from './landmarks.js';
 import { buildHomes, mapHomes } from './homes.js';
@@ -847,19 +845,16 @@ export class Map3D {
     this.borders = new Map();
     this.mvp = new Float32Array(16);
     this.tanHalfFov = Math.tan(17 * RAD);
-    this._onLost = e => {
+    element.addEventListener('webglcontextlost', e => {
       e.preventDefault();
       this.ready = this.hasMesh = false;
-    };
-    this._onRestore = () => {
+    });
+    element.addEventListener('webglcontextrestored', () => {
       const fog = this._fog;
       this._initWebGL();
-      if (this.state) this.syncMap(this.state, this.lens);
+      if (this.state) this.syncMap(this.state, this.cohorts);
       if (fog) this.syncFog(...fog);
-    };
-    if (!element) return;
-    element.addEventListener('webglcontextlost', this._onLost);
-    element.addEventListener('webglcontextrestored', this._onRestore);
+    });
     this._initWebGL();
   }
 
@@ -939,9 +934,8 @@ export class Map3D {
     if (this.canvas.height !== h) this.canvas.height = h;
   }
 
-  syncMap(state, lens = 'political', cohorts = this.cohorts) {
+  syncMap(state, cohorts) {
     this.state = state;
-    this.lens = lens;
     this.cohorts = cohorts;
     const map = state.map || state;
     const provinces = map.provinces;
@@ -989,9 +983,9 @@ export class Map3D {
       this.lastCohorts = cohorts;
       this.lastInk = null;
     }
-    const inkSig = lens + state.playerNationId + provinces.map(p => lens === 'dominion' ? p.dominantNationId : p.ownerId).join('|');
-    if (inkSig !== this.lastInk || lens === 'sites') {
-      this._bakeInk(map, state, lens);
+    const inkSig = state.playerNationId + provinces.map(p => p.ownerId).join('|');
+    if (inkSig !== this.lastInk) {
+      this._bakeInk(map, state);
       this.lastInk = inkSig;
     }
   }
@@ -1082,8 +1076,6 @@ export class Map3D {
     }
     this.sites = batch.sites;
     this.bridges = batch.bridges;
-    this.landmarkDraws = [...this.sites.values(), ...batch.bridges.values(),
-      ...Array.from(homes.sites.values(), site => ({...site, start:site.start+batch.indices.length}))];
     this.landmarkIndexCount = batch.indices.length + homes.indices.length;
     this.particleCount = (batch.particles.length + homes.particles.length) / 7;
     // Reserve space for discoveries. A cleared camp only replaces the small
@@ -1416,7 +1408,7 @@ export class Map3D {
     gl.bindVertexArray(null);
   }
 
-  _bakeInk(map, state, lens) {
+  _bakeInk(map, state) {
     const ctx = this.ink.getContext('2d');
     ctx.setTransform(INK_W / map.width, 0, 0, INK_H / map.height, 0, 0);
     ctx.clearRect(0, 0, map.width, map.height);
@@ -1444,7 +1436,7 @@ export class Map3D {
       trace(ctx, path, false);
       stroke('#503b29', 4.6, .32);
       stroke('#ac7748', 3.0, .77);
-      stroke('#f2d19a', lens === 'logistics' ? 2.5 : 1.45, lens === 'logistics' ? .96 : .74);
+      stroke('#f2d19a', 1.45, .74);
     }
     for (const {x,y,radius} of [...this.sites.values(), ...this.homeBatch.sites.values()]) {
       const r = radius * 1.36;
@@ -1473,10 +1465,9 @@ export class Map3D {
       }
     }
     const realms = new Uint16Array(map.cols * map.rows * 4);
-    const key = lens === 'dominion' ? 'dominantNationId' : 'ownerId';
     for (const p of map.provinces) {
       if (p.isSea) continue;
-      const nationId = p[key];
+      const nationId = p.ownerId;
       const owner = Array.isArray(state.nations) ? state.nations.find(n => n.id === nationId) : state.nations?.[nationId];
       const corners = this.borders.get(p.id);
       for (let i=0; i<4; i++) {
@@ -1489,21 +1480,8 @@ export class Map3D {
       }
       if (owner) {
         const rgb = parseInt((owner.color || '#945443').slice(1), 16);
-        const flags = frontierMask(map,p,key) | (nationId === state.playerNationId ? 512 : 256);
+        const flags = frontierMask(map,p) | (nationId === state.playerNationId ? 512 : 256);
         realms.set([rgb >> 16, rgb >> 8 & 255, rgb & 255, flags], (p.row * map.cols + p.col)*4);
-      }
-      if (lens === 'sites') {
-        const spire = SPIRE_TYPES[p.spire];
-        const site = p.sites?.find(s => s.discoveredBy?.includes(state.playerNationId));
-        const tint = spire?.isThrone ? spire.color : site && MAGIC_PATHS[site.path]?.color;
-        if (!tint) continue;
-        const halo = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 80);
-        halo.addColorStop(0, tint);
-        halo.addColorStop(1, 'transparent');
-        ctx.fillStyle = halo;
-        ctx.globalAlpha = .48;
-        ctx.fillRect(p.x - 80, p.y - 80, 160, 160);
-        ctx.globalAlpha = 1;
       }
     }
     this._upload(1, this.ink);
@@ -1647,7 +1625,7 @@ export class Map3D {
     const right = this.right = [cy, 0, -sy];
     const up = this.up = [-sy * sp, cp, -cy * sp];
     const forward = this.forward = [-sy * cp, -sp, -cy * cp];
-    const target = this.targetPos = [x, 29, z];
+    const target = [x, 29, z];
     this.camPos = target.map((value, i) => value - forward[i] * dist);
     const near = Math.max(2, dist * .03), far = Math.max(9000, dist * 8);
     const sx = this.height / (this.width * this.tanHalfFov), sz = (far + near) / (far - near);
@@ -1718,7 +1696,7 @@ export class Map3D {
     const sx = (1 + (m[0] * x + m[4] * elev + m[8] * z + m[12]) / depth) * this.width * .5;
     const sy = (1 - (m[1] * x + m[5] * elev + m[9] * z + m[13]) / depth) * this.height * .5;
     const ndcZ = (m[2] * x + m[6] * elev + m[10] * z + m[14]) / depth;
-    return { x: sx, y: sy, elev, depth, w: depth, ndcZ, scale: this.height * .5 / (depth * this.tanHalfFov),
+    return { x: sx, y: sy, elev, depth, scale: this.height * .5 / (depth * this.tanHalfFov),
       visible: ndcZ >= -1 && ndcZ <= 1 && sx > -180 && sx < this.width + 180 && sy > -160 && sy < this.height + 260 };
   }
 
@@ -1771,7 +1749,7 @@ export class Map3D {
       prev = diff;
       t = next;
     }
-    return { x: x + vx * seaT, y: z + vz * seaT, elev: SEA, water: true };
+    return { x: x + vx * seaT, y: z + vz * seaT, elev: SEA };
   }
 
   render(timeSec, selected, hoverTile = null, hoveredArmyForm = null, hoveredLandmarkId = null) {
@@ -1884,22 +1862,5 @@ export class Map3D {
     }
     gl.bindVertexArray(null);
     return true;
-  }
-
-  destroy() {
-    this.canvas?.removeEventListener('webglcontextlost', this._onLost);
-    this.canvas?.removeEventListener('webglcontextrestored', this._onRestore);
-    const gl = this.gl;
-    if (gl) {
-      for (const item of [this.terrain, this.water, this.pines, this.landmarks, this.sun, this.effects, this.tokens]) if (item) gl.deleteProgram(item.prog);
-      for (const buffer of [this.vertices, this.treeData, this.treeIndices, this.landIndices, this.waterIndices,
-        this.buildingData, this.buildingIndices, this.emitterData, this.tokenVertices, this.tokenIndices]) if (buffer) gl.deleteBuffer(buffer);
-      for (const vao of [this.mesh, this.trees, this.buildings, this.emitters, this.tokenVAO]) if (vao) gl.deleteVertexArray(vao);
-      if (this.sunBuffer) gl.deleteFramebuffer(this.sunBuffer);
-      for (const texture of this.textures || []) gl.deleteTexture(texture);
-    }
-    this.gl = this.state = this.cohorts = this.lastCohorts = null;
-    this.poiBatch = this.homeBatch = this.hiddenTrees = null;
-    this.ready = this.hasMesh = false;
   }
 }

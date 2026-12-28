@@ -55,7 +55,7 @@ export function heraldicFrame(frame, primary) {
   const [left, top, right, bottom] = bounds;
   let xStart = Math.floor(left * w), xEnd = Math.ceil(right * w);
   let yStart = Math.floor(top * h), yEnd = Math.ceil(bottom * h);
-  if (frame.baseW && frame.baseH && typeof frame.anchorX === 'number' && typeof frame.anchorY === 'number') {
+  if (frame.baseW) {
     const ox = frame.anchorX - frame.baseW * 0.5;
     const oy = frame.anchorY - frame.baseH * 0.96;
     xStart = Math.max(0, Math.floor(ox + left * frame.baseW));
@@ -95,13 +95,6 @@ export const SHOT_FOCUS = {
   lich: [.85, .15], elf_mage: [.83, .2], matriarch: [.81, .15],
   priest: [.79, .16], hierophant: [.79, .17], druid: [.82, .2], plague_monk: [.84, .45],
 };
-const BEAST_FOCUS = {
-  wyrm: [.9, .52], hellhound: [.85, .5], wolf: [.89, .52], griffin: [.9, .45],
-  jaguar: [.86, .5], serpent: [.84, .3], kraken: [.84, .48], oak: [.72, .59],
-  bear: [.8, .56], boar: [.87, .68], stag: [.86, .33], spider: [.7, .52],
-  ant: [.9, .49], crab: [.9, .56], hydra: [.9, .39], sea_serpent: [.89, .34],
-};
-
 const FLYERS = new Set(['wyrm', 'griffin', 'harpy', 'bat_swarm', 'seraph', 'sky_knight', 'imp']);
 const GLIDERS = new Set([
   'wraith', 'elemental_air', 'elemental_water', 'elemental_fire', 'monolith', 'serpent', 'kraken',
@@ -128,66 +121,19 @@ export function getLocomotionMode(name) {
   return 'biped';
 }
 
-function attackBurst(ctx, name, w, h, accent, ranged, strength = 1) {
-  const shot = SHOT_FOCUS[name] || (ranged && [.86, .42]);
-  const [u, v] = shot || BEAST_FOCUS[name] || [.84, .54];
+// The first glimmer of a shot before the release artwork takes over.
+function aimGlow(ctx, name, w, h, strength) {
+  const [u, v] = SHOT_FOCUS[name] || [.86, .42];
   const fire = name === 'wyrm' || name === 'hellhound' || name === 'elemental_fire';
-  const color = fire ? '#ff8b32' : shot ? '#ffcb72' : accent;
-  const rand = makeSeededRng(name);
   ctx.save();
   ctx.translate((u - .5) * w, (v - .5) * h);
   ctx.globalCompositeOperation = 'screen';
-  glow(ctx, 0, 0, (shot ? 12 : 23) * strength, (shot ? 9 : 18) * strength, color, .55 * strength);
+  glow(ctx, 0, 0, 12 * strength, 9 * strength, fire ? '#ff8b32' : '#ffcb72', .55 * strength);
   glow(ctx, 0, 0, 5 * strength, 5 * strength, '#fff2c9', .9 * strength);
-  if (strength >= 0.6) {
-    ctx.fillStyle = lighten(color, .42);
-    for (let i = 0; i < 7; i++) {
-      const a = (rand() - .5) * (shot ? 4.5 : 2.7);
-      const length = ((shot ? 7 : 14) + rand() * (shot ? 8 : 13)) * strength;
-      ctx.save();
-      ctx.rotate(a);
-      ctx.globalAlpha = (.46 + .42 * rand()) * strength;
-      ctx.beginPath();
-      ctx.moveTo(shot ? 0 : 5, -1);
-      if (shot) ctx.lineTo(length, 0);
-      else ctx.quadraticCurveTo(length * .7, -1, length, -6);
-      ctx.lineTo(length * .4, 1.5);
-      ctx.fill();
-      ctx.restore();
-    }
-  }
   ctx.restore();
 }
 
-function slash(ctx, width, height, variant = 1) {
-  ctx.save();
-  const x = width - 6;
-  if (variant === 0) {
-    // Wind-up weapon glint near the raised blade before the strike lands
-    ctx.globalCompositeOperation = 'screen';
-    glow(ctx, width * 0.64, height * 0.24, 14, 11, '#f7e5b4', 0.38);
-    glow(ctx, width * 0.64, height * 0.24, 4.5, 4.5, '#fffaf0', 0.68);
-    ctx.restore();
-    return;
-  }
-  const alpha = variant === 2 ? 0.34 : 1;
-  const shiftY = variant === 2 ? 12 : 0;
-  ctx.globalAlpha = alpha;
-  const glint = ctx.createLinearGradient(0, 30 + shiftY, 0, height - 20);
-  glint.addColorStop(0, 'rgba(255,209,119,0)');
-  glint.addColorStop(0.42, '#fce7af');
-  glint.addColorStop(0.54, '#f7fcff');
-  glint.addColorStop(1, 'rgba(156,192,218,0)');
-  ctx.fillStyle = glint;
-  ctx.beginPath();
-  ctx.moveTo(x - 48, 30 + shiftY);
-  ctx.bezierCurveTo(x + 6, 58 + shiftY, x + 12, 121 + shiftY * 0.4, x - 28, height - 22);
-  ctx.bezierCurveTo(x + 4, 116 + shiftY * 0.4, x - 1, 60 + shiftY, x - 48, 30 + shiftY);
-  ctx.fill();
-  ctx.restore();
-}
-
-function spellLight(ctx, frame, cx, accent, phase = 1) {
+function spellLight(ctx, frame, cx, accent, phase) {
   ctx.save();
   const rand = makeSeededRng(frame.name);
   const x = cx + CAST_FOCUS.x * ctx.canvas.height * (phase === 0 ? 0.72 : 1);
@@ -245,7 +191,7 @@ function poseMotion(name, pose) {
       lift: step ? .3 : 3, scaleY: step ? 1 : .99,
     };
   }
-  if (pose === 'walk' || pose === 'walk_0') {
+  if (pose === 'walk_0') {
     if (siege) return { ...base, lowerDx: -0.7, upperTilt: 0.45, lift: 0.25 };
     if (flyer) return { ...base, upperTilt: 3.2, scaleX: 0.96, scaleY: 1.04, lift: 3.2 };
     if (glider) return { ...base, upperTilt: 3.4, scaleX: 0.99, scaleY: 1.01, lift: 1.2 };
@@ -317,34 +263,12 @@ function poseMotion(name, pose) {
       lowerDx: -0.5, upperTilt: 2.3, upperDx: 0.4, upperScaleX: 0.985, scaleY: 0.992, lift: 0,
     };
   }
-  if (pose === 'attack_0') {
-    if (siege) return { ...base, lowerDx: -2, upperTilt: -2.2, scaleX: 0.98, scaleY: 1.02 };
-    if (flyer) return { ...base, upperTilt: -7.5, upperDx: -5, scaleX: 0.95, scaleY: 1.05, lift: 5 };
-    return { ...base, lowerDx: -3.5, lowerShear: -0.06, upperTilt: -8.5, upperScaleX: 0.98, upperScaleY: 0.98, lift: 0.5 };
-  }
-  if (pose === 'attack' || pose === 'attack_1') {
-    if (siege) return { ...base, lowerDx: 3.5, upperTilt: 3.2, scaleX: 1.03, scaleY: 0.97, lift: 1.5 };
-    if (flyer) return { ...base, upperTilt: 12, upperDx: 8, scaleX: 1.06, scaleY: 0.95, lift: 2 };
-    return { ...base, lowerDx: 5.5, lowerShear: 0.085, upperTilt: 13.5, upperScaleX: 1.03, upperScaleY: 0.99, lift: 1.5 };
-  }
-  if (pose === 'attack_2') {
-    if (siege) return { ...base, lowerDx: 1, upperTilt: 1.2 };
-    if (flyer) return { ...base, upperTilt: 5, upperDx: 3, lift: 3 };
-    return { ...base, lowerDx: 2.5, lowerShear: 0.03, upperTilt: 5.5, lift: 0.5 };
-  }
   if (pose === 'shoot_0') {
     if (siege) return { ...base, lowerDx: -1, upperTilt: -1.5 };
     return { ...base, lowerDx: 1, lowerShear: -0.03, upperTilt: 2.5, upperScaleX: 0.98, upperScaleY: 1.02 };
   }
-  if (pose === 'shoot' || pose === 'shoot_1') {
-    if (siege) return { ...base, lowerDx: -4.5, upperTilt: -3.5, lift: 1 };
-    return { ...base, lowerDx: -3.5, lowerShear: -0.05, upperTilt: -5.5, upperScaleX: 1.02, upperScaleY: 0.98, lift: 0.5 };
-  }
   if (pose === 'cast_0') {
     return { ...base, lowerShear: -0.02, upperTilt: -2.5, upperScaleY: 1.035, lift: 2.5 };
-  }
-  if (pose === 'cast' || pose === 'cast_1') {
-    return { ...base, lowerDx: 2.5, lowerShear: 0.04, upperTilt: 6.5, upperScaleX: 1.02, upperScaleY: 1.02, lift: 4 };
   }
   if (pose === 'hit') {
     return { ...base, lowerDx: -4, lowerShear: -0.05, upperTilt: -9.5, upperScaleY: 0.97, lift: 0.5 };
@@ -352,7 +276,7 @@ function poseMotion(name, pose) {
   return base;
 }
 
-export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
+export function paintUnit(frame, primary, accent, pose, flip, palette) {
   const art = palette.art ??= heraldicFrame(frame, primary);
   const baseWidth = WIDE.has(frame.name) || frame.w > frame.h ? 224 : 192;
   const height = 192;
@@ -360,16 +284,12 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
   const ratio = frame.w / frame.h;
   const idleH = Math.min(180, (baseWidth - 8) / (0.92 * ratio));
 
-  const useDedicatedAttack = Boolean(
-    frame.attackFrame && (pose === 'attack' || pose === 'attack_1' || pose === 'attack_2' ||
-      pose === 'shoot' || pose === 'shoot_1' || pose === 'cast' || pose === 'cast_1')
-  );
-  if (useDedicatedAttack) {
+  if (frame.attackFrame && (pose === 'attack' || pose === 'shoot' || pose === 'cast')) {
     const atkFrame = frame.attackFrame;
     const atkArt = palette.attackArt ??= heraldicFrame(atkFrame, primary);
-    const pxScale = idleH / (atkFrame.baseH || frame.h);
-    const leftExt = (atkFrame.anchorX ?? atkFrame.w * 0.5) * pxScale;
-    const rightExt = (atkFrame.w - (atkFrame.anchorX ?? atkFrame.w * 0.5)) * pxScale;
+    const pxScale = idleH / atkFrame.baseH;
+    const leftExt = atkFrame.anchorX * pxScale;
+    const rightExt = (atkFrame.w - atkFrame.anchorX) * pxScale;
     const width = Math.max(baseWidth, Math.ceil(Math.max(leftExt, rightExt) * 2 + 8));
     const canvas = createCanvas(width, height);
     canvas.baseWidth = baseWidth;
@@ -386,10 +306,10 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
     }
     const dw = atkArt.w * pxScale;
     const dh = atkArt.h * pxScale;
-    const dx = cx - (atkFrame.anchorX ?? atkFrame.w * 0.5) * pxScale;
-    const dy = (floor - 0.01 * idleH) - (atkFrame.anchorY ?? atkFrame.h * 0.96) * pxScale;
+    const dx = cx - leftExt;
+    const dy = (floor - 0.01 * idleH) - atkFrame.anchorY * pxScale;
     ctx.drawImage(atkArt.image, atkArt.x, atkArt.y, atkArt.w, atkArt.h, dx, dy, dw, dh);
-    if (pose === 'cast' || pose === 'cast_1') {
+    if (pose === 'cast') {
       ctx.shadowBlur = 0;
       spellLight(ctx, frame, cx, accent, 1);
     }
@@ -414,15 +334,6 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
   // Packed frames have ~3% transparent padding below the feet and ~5% at the sides.
   const h = Math.min(180, (width - 8 - 2 * maxShift) /
     (0.92 * ratio * Math.cos(upperAngle) + Math.abs(Math.sin(upperAngle)) * 0.92));
-
-  const isAttackStrike = pose === 'attack' || pose === 'attack_1';
-  const isAttackWindup = pose === 'attack_0';
-  const isAttackFollow = pose === 'attack_2';
-  const isShootRelease = pose === 'shoot' || pose === 'shoot_1';
-  const isShootAim = pose === 'shoot_0';
-  const isCastChannel = pose === 'cast_0';
-  const isCastRelease = pose === 'cast' || pose === 'cast_1';
-  const usesBurst = Boolean(SHOT_FOCUS[frame.name] || NON_HUMANOID_ARCHETYPES.has(frame.name));
 
   const applyHighlight = () => {
     if (frame.highlight && pose !== 'hit') {
@@ -481,13 +392,7 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
     ctx.scale(m.scaleX * m.upperScaleX, m.scaleY * m.upperScaleY);
     applyHighlight();
     drawFrame(ctx, art, 0, -h / 2, h);
-    if (isShootRelease || (isAttackStrike && usesBurst)) {
-      attackBurst(ctx, frame.name, h * ratio, h, accent, isShootRelease, 1);
-    } else if (isShootAim) {
-      attackBurst(ctx, frame.name, h * ratio, h, accent, true, 0.42);
-    } else if (isAttackFollow && usesBurst) {
-      attackBurst(ctx, frame.name, h * ratio, h, accent, false, 0.45);
-    }
+    if (pose === 'shoot_0') aimGlow(ctx, frame.name, h * ratio, h, 0.42);
     ctx.restore();
   } else {
     const footY = floor - m.lift;
@@ -517,28 +422,19 @@ export function paintUnit(frame, primary, accent, pose, flip, palette = {}) {
     drawFrame(ctx, art, 0, -m.split * h, h);
     ctx.restore();
 
-    // Weapon / beast bursts aligned to the pivoted upper torso
-    if (isShootRelease || isShootAim || ((isAttackStrike || isAttackFollow) && usesBurst)) {
+    if (pose === 'shoot_0') {
       ctx.save();
       ctx.translate(cx + m.lowerDx + hipShiftX + m.upperDx, footY + hipY * m.scaleY);
       ctx.rotate(upperAngle);
       ctx.scale(m.scaleX * m.upperScaleX, m.scaleY * m.upperScaleY);
       ctx.translate(0, (0.5 - m.split) * h);
-      const strength = isShootRelease || isAttackStrike ? 1 : 0.44;
-      attackBurst(ctx, frame.name, h * ratio, h, accent, isShootRelease || isShootAim, strength);
+      aimGlow(ctx, frame.name, h * ratio, h, 0.44);
       ctx.restore();
     }
   }
 
-  if (!usesBurst) {
-    if (isAttackWindup) slash(ctx, width, height, 0);
-    else if (isAttackStrike) slash(ctx, width, height, 1);
-    else if (isAttackFollow) slash(ctx, width, height, 2);
-  }
-  if (isCastChannel) {
+  if (pose === 'cast_0') {
     spellLight(ctx, frame, cx, accent, 0);
-  } else if (isCastRelease) {
-    spellLight(ctx, frame, cx, accent, 1);
   } else if (pose === 'hit') {
     ctx.globalCompositeOperation = 'source-atop';
     ctx.fillStyle = 'rgba(209, 30, 25, 0.24)';

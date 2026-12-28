@@ -75,5 +75,3 @@ export class SeededRNG {
     return min + this.next() * (max - min);
   }
 }
-
-export const defaultRng = new SeededRNG(0xA54E7091);

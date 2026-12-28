@@ -1,19 +1,13 @@
-// ============================================================================
-// THRONES OF ASH — Streamlined Dark-Iron Modal Manager
-// Recruit (Batch 1-Click) • Magic (Research/Rituals/Forge) • Realm • Menu • Victory • Codex
-// Zero Unicode Emojis — Crisp SVG Icons Only
-// ============================================================================
+// The windows over the map: Manage, Magic, Realm, the game menu, the end of the war, and the rules guide.
 
 import { tileReport } from '../engine/vision.js';
 import * as GameState from '../engine/gameState.js';
-import { FACTIONS_BY_ID } from '../data/factions.js';
 import {
   MAGIC_PATHS,
   PATH_LIST,
   SPIRE_TYPES,
 } from '../data/constants.js';
 import {
-  SPELLS,
   ARTIFACTS,
   ARTIFACTS_BY_ID,
   EQUIPMENT_SLOTS,
@@ -25,20 +19,12 @@ import {
 import { getUnitDef } from '../data/units.js';
 import { PEOPLES } from '../data/peoples.js';
 import { INDEPENDENTS, MOOD_LABEL } from '../data/independents.js';
-import { unitArt } from './format.js';
+import { escapeHtml, unitArt } from './format.js';
 import { icon, pathIcon } from './icons.js';
 import { getArmyMagePaths, getCommanderPaths } from './commandPanel.js';
 import { renderManage } from './managePanel.js';
 import { renderResearch } from './researchPanel.js';
 import { sound } from '../audio.js';
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 const pendingConfirmations = new WeakMap();
 
@@ -123,114 +109,87 @@ export class ModalManager {
     this.elTabs = document.getElementById('modal-tabs');
     this.elBtnClose = document.getElementById('btn-modal-close');
     this.elBody = document.getElementById('modal-body');
-    this.elFooter = document.getElementById('modal-footer');
   }
 
   _bindEvents() {
-    if (this.elBtnClose) {
-      this.elBtnClose.addEventListener('click', () => this.close());
-    }
+    this.elBtnClose.addEventListener('click', () => this.close());
 
-    if (this.elBackdrop) {
-      this.elBackdrop.addEventListener('click', (e) => {
-        if (e.target === this.elBackdrop && this.currentType !== 'victory') {
-          this.close();
-        }
-      });
-    }
+    this.elBackdrop.addEventListener('click', (e) => {
+      if (e.target === this.elBackdrop && this.currentType !== 'victory') {
+        this.close();
+      }
+    });
 
-    if (this.elTabs) {
-      this.elTabs.addEventListener('keydown', (e) => {
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-        const tabs = [...this.elTabs.querySelectorAll('[role="tab"]')];
-        const step = e.key === 'ArrowLeft' ? -1 : 1;
-        e.preventDefault();
-        tabs[(tabs.indexOf(e.target) + step + tabs.length) % tabs.length].click();
-      });
-      this.elTabs.addEventListener('click', (e) => {
-        const tabBtn = e.target.closest('.modal-tab');
-        if (!tabBtn) return;
-        this.activeTab = tabBtn.dataset.tab;
-        sound.playClick();
-        this.render();
-        this.elBody.scrollTop = 0;
-        this.elTabs.querySelector('.active')?.focus({ preventScroll: true });
-      });
-    }
+    this.elTabs.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const tabs = [...this.elTabs.querySelectorAll('[role="tab"]')];
+      const step = e.key === 'ArrowLeft' ? -1 : 1;
+      e.preventDefault();
+      tabs[(tabs.indexOf(e.target) + step + tabs.length) % tabs.length].click();
+    });
+    this.elTabs.addEventListener('click', (e) => {
+      const tabBtn = e.target.closest('.modal-tab');
+      if (!tabBtn) return;
+      this.activeTab = tabBtn.dataset.tab;
+      sound.playClick();
+      this.render();
+      this.elBody.scrollTop = 0;
+      this.elTabs.querySelector('.active')?.focus({ preventScroll: true });
+    });
 
-    if (this.elBody) {
-      this.elBody.addEventListener('click', (e) => this._handleBodyClick(e));
-      this.elBody.addEventListener('change', (e) => this._handleBodyChange(e));
-      this.elBody.addEventListener('input', (e) => this._handleBodyInput(e));
-    }
-
-    if (this.elFooter) {
-      this.elFooter.addEventListener('click', (e) => this._handleBodyClick(e));
-    }
+    this.elBody.addEventListener('click', (e) => this._handleBodyClick(e));
+    this.elBody.addEventListener('change', (e) => this._handleBodyChange(e));
+    this.elBody.addEventListener('input', (e) => this._handleBodyInput(e));
   }
 
   isOpen() {
-    return Boolean(this.currentType && this.elBackdrop && !this.elBackdrop.classList.contains('hidden'));
+    return Boolean(this.currentType && !this.elBackdrop.classList.contains('hidden'));
   }
 
-  open(type, state, context = {}) {
-    // Normalize legacy modal names cleanly
-    let resolvedType = type;
-    const ctx = { ...context };
-    if (type === 'armory') {
-      resolvedType = 'grimoire';
-      ctx.tab = 'forge';
-    } else if (type === 'history') {
-      resolvedType = 'pantheon';
-      ctx.tab = 'chronicle';
-    }
-
+  open(type, state, ctx = {}) {
     if (!this.isOpen()) {
       this.returnFocus = document.activeElement;
       document.querySelectorAll('.screen').forEach(screen => { screen.inert = true; });
     }
     this.state = state;
-    this.currentType = resolvedType;
+    this.currentType = type;
     this.context = ctx;
 
-    if (resolvedType === 'grimoire') {
+    if (type === 'grimoire') {
       this.activeTab = ctx.tab || 'research';
       this.selectedCasterArmyId = ctx.casterArmyId || ctx.armyId || null;
       this.selectedTargetProvId = ctx.provinceId ?? null;
       this.selectedEquipArmyId = ctx.armyId || null;
-      const validFilters = new Set(FORGE_FILTER_SLOTS.map((f) => f.id));
-      const mappedSlot =
-        ctx.slot === 'weapon' ? 'one_hand' : ctx.slot === 'armor' ? 'body' : ctx.slot === 'relic' ? 'misc' : ctx.slot;
-      this.forgeSlotFilter = validFilters.has(mappedSlot) ? mappedSlot : 'all';
+      this.forgeSlotFilter = ctx.slot || 'all';
       this.showLockedGear = false;
-    } else if (resolvedType === 'pantheon') {
+    } else if (type === 'pantheon') {
       this.activeTab = ctx.tab || 'standings';
     } else {
       this.activeTab = ctx.tab || null;
     }
 
     // Unhide BEFORE resetting scrollTop so layout is live
-    if (this.elBackdrop) this.elBackdrop.classList.remove('hidden');
+    this.elBackdrop.classList.remove('hidden');
     this.render();
-    if (this.elBody) this.elBody.scrollTop = 0;
-    const focus = resolvedType === 'victory' ? this.elBody.querySelector('button') : this.elBtnClose;
+    this.elBody.scrollTop = 0;
+    const focus = type === 'victory' ? this.elBody.querySelector('button') : this.elBtnClose;
     focus?.focus({ preventScroll: true });
 
-    this.callbacks.onModalChange?.(resolvedType);
+    this.callbacks.onModalChange?.(type);
   }
 
   refresh(state = this.state) {
     if (!this.isOpen()) return;
     this.state = state;
-    const scrollPos = this.elBody ? this.elBody.scrollTop : 0;
+    const scrollPos = this.elBody.scrollTop;
     const focused = document.activeElement;
     const restoreFocus = this.elBody.contains(focused) && focused.matches('button:focus-visible');
     this.render();
-    if (this.elBody) this.elBody.scrollTop = scrollPos;
+    this.elBody.scrollTop = scrollPos;
     if (restoreFocus) {
       const replacement = [...this.elBody.querySelectorAll('button:enabled')].find(btn =>
         Object.entries(focused.dataset).every(([key, value]) => btn.dataset[key] === value));
-      (replacement || this.elBtnClose)?.focus({ preventScroll: true });
+      (replacement || this.elBtnClose).focus({ preventScroll: true });
     }
   }
 
@@ -238,7 +197,7 @@ export class ModalManager {
     if (!this.currentType) return;
     this.currentType = null;
     this.context = {};
-    if (this.elBackdrop) this.elBackdrop.classList.add('hidden');
+    this.elBackdrop.classList.add('hidden');
     document.querySelectorAll('.screen').forEach(screen => { screen.inert = false; });
     this.returnFocus?.focus({ preventScroll: true });
     this.callbacks.onModalChange?.(null);
@@ -247,53 +206,46 @@ export class ModalManager {
   render() {
     if (!this.currentType) return;
 
-    this.elContainer?.classList.remove('modal-sm', 'modal-md', 'modal-lg');
+    this.elContainer.classList.remove('modal-md', 'modal-lg');
     this.elTabs.innerHTML = '';
     this.elTabs.classList.add('hidden');
-    this.elFooter.innerHTML = '';
-    this.elFooter.classList.add('hidden');
-    if (this.elBtnClose) {
-      this.elBtnClose.classList.toggle('hidden', this.currentType === 'victory');
-    }
+    this.elBtnClose.classList.toggle('hidden', this.currentType === 'victory');
 
     switch (this.currentType) {
       case 'manage':
-        this.elContainer?.classList.add('modal-lg');
+        this.elContainer.classList.add('modal-lg');
         this._setHeader('castle', 'Manage', 'Select a holding or a commander to go there');
         renderManage(this.elBody, this.state);
         break;
       case 'grimoire':
-        this.elContainer?.classList.add('modal-lg');
+        this.elContainer.classList.add('modal-lg');
         this._renderGrimoire();
         break;
       case 'pantheon':
-        this.elContainer?.classList.add('modal-lg');
+        this.elContainer.classList.add('modal-lg');
         this._renderPantheon();
         break;
       case 'menu':
-        this.elContainer?.classList.add('modal-md');
+        this.elContainer.classList.add('modal-md');
         this._renderMenu();
         break;
       case 'victory':
-        this.elContainer?.classList.add('modal-md');
+        this.elContainer.classList.add('modal-md');
         this._renderVictory();
         break;
       case 'codex':
-        this.elContainer?.classList.add('modal-md');
+        this.elContainer.classList.add('modal-md');
         this._renderCodex();
-        break;
-      default:
-        this.close();
         break;
     }
   }
 
   _setHeader(iconName, title, subtitle = '', tabs = null) {
-    if (this.elIcon) this.elIcon.innerHTML = icon(iconName, 16);
-    if (this.elTitle) this.elTitle.textContent = title;
-    if (this.elSubtitle) this.elSubtitle.textContent = subtitle;
+    this.elIcon.innerHTML = icon(iconName, 16);
+    this.elTitle.textContent = title;
+    this.elSubtitle.textContent = subtitle;
 
-    if (tabs && tabs.length > 0 && this.elTabs) {
+    if (tabs) {
       this.elTabs.classList.remove('hidden');
       this.elTabs.innerHTML = tabs
         .map(
@@ -313,7 +265,7 @@ export class ModalManager {
   }
 
   // ==========================================================================
-  // 2. MAGIC (Research | Rituals | Forge)
+  // MAGIC (Research | Rituals | Forge)
   // ==========================================================================
 
   _renderGrimoire() {
@@ -656,7 +608,7 @@ export class ModalManager {
   }
 
   // ==========================================================================
-  // 3. REALM (Standings & Thrones | Battle Chronicle)
+  // REALM (Standings & Thrones | Battle Chronicle)
   // ==========================================================================
 
   _renderPantheon() {
@@ -790,10 +742,10 @@ export class ModalManager {
         const defId = b.defender?.nationId ?? b.defenderNationId;
         const attName = b.attacker?.nationName || b.attackerName || 'Attacker';
         const defName = b.defender?.nationName || b.defenderName || 'Defender';
-        const attStart = b.attacker?.startCount ?? b.attackerStartCount ?? '?';
-        const attLeft = b.attacker?.survivedCount ?? b.attackerSurvivors ?? '?';
-        const defStart = b.defender?.startCount ?? b.defenderStartCount ?? '?';
-        const defLeft = b.defender?.survivedCount ?? b.defenderSurvivors ?? '?';
+        const attStart = b.attacker?.startCount ?? '?';
+        const attLeft = b.attacker?.survivedCount ?? '?';
+        const defStart = b.defender?.startCount ?? '?';
+        const defLeft = b.defender?.survivedCount ?? '?';
         const winnerNationId = b.winner === 'attacker' ? attId : b.winner === 'defender' ? defId : b.winnerNationId;
         const winnerName = b.winner === 'attacker' ? attName : b.winner === 'defender' ? defName : (b.winnerName || 'Resolved');
         const winnerIsPlayer = winnerNationId === player.id;
@@ -834,7 +786,7 @@ export class ModalManager {
   }
 
   // ==========================================================================
-  // 4. GAME MENU (Audio, Settings, Save/Load Slots, Codex, New Campaign)
+  // GAME MENU
   // ==========================================================================
 
   _renderMenu() {
@@ -852,11 +804,7 @@ export class ModalManager {
             <div class="dim" style="font-size:11px">${s.meta ? escapeHtml(s.meta) : 'Empty slot'}</div>
           </div>
           <div class="slot-actions">
-            ${
-              s.canSave
-                ? `<button class="btn btn-xs btn-bronze" data-action="save-slot" data-slot-key="${escapeHtml(s.key)}" ${s.exists ? 'data-confirm="Confirm Overwrite?"' : ''} type="button">Save</button>`
-                : ''
-            }
+            <button class="btn btn-xs btn-bronze" data-action="save-slot" data-slot-key="${escapeHtml(s.key)}" ${s.exists ? 'data-confirm="Confirm Overwrite?"' : ''} type="button">Save</button>
             ${
               s.exists
                 ? `<button class="btn btn-xs btn-iron" data-action="load-slot" data-slot-key="${escapeHtml(s.key)}" type="button">Load</button>
@@ -924,7 +872,7 @@ export class ModalManager {
   }
 
   // ==========================================================================
-  // 5. VICTORY / DEFEAT MODAL (With Sandbox Continuation!)
+  // VICTORY / DEFEAT
   // ==========================================================================
 
   _renderVictory() {
@@ -948,8 +896,8 @@ export class ModalManager {
         fought++;
         if (b.winner === (attacking ? 'attacker' : 'defender') || b.winnerNationId === player.id) wins++;
         const enemy = attacking ? 'defender' : 'attacker';
-        const start = b[enemy]?.startCount ?? b[`${enemy}StartCount`] ?? 0;
-        const left = b[enemy]?.survivedCount ?? b[`${enemy}Survivors`] ?? start;
+        const start = b[enemy]?.startCount ?? 0;
+        const left = b[enemy]?.survivedCount ?? start;
         slain += b[enemy]?.losses ?? Math.max(0, start - left);
       }
     }
@@ -976,7 +924,7 @@ export class ModalManager {
   }
 
   // ==========================================================================
-  // 6. RULES GUIDE (CODEX)
+  // RULES GUIDE
   // ==========================================================================
 
   _renderCodex() {
@@ -1079,7 +1027,7 @@ export class ModalManager {
         );
         break;
       case 'filter-forge':
-        this.forgeSlotFilter = btn.dataset.slot || 'all';
+        this.forgeSlotFilter = btn.dataset.slot;
         sound.playClick();
         this.refresh();
         break;
@@ -1154,8 +1102,6 @@ export class ModalManager {
         this.close();
         this.callbacks.onReturnToSetup?.();
         break;
-      default:
-        break;
     }
   }
 
@@ -1174,11 +1120,9 @@ export class ModalManager {
   _handleBodyInput(e) {
     const rng = e.target.closest('input[data-control="volume-slider"]');
     if (!rng) return;
-    const pct = Math.max(0, Math.min(100, Number(rng.value) || 0));
+    const pct = Number(rng.value);
     sound.volume = pct / 100;
-    const row = rng.closest('.setting-row');
-    const lbl = row?.querySelector('span');
-    if (lbl) lbl.textContent = `Volume (${pct}%)`;
+    rng.closest('.setting-row').querySelector('span').textContent = `Volume (${pct}%)`;
     this.callbacks.onAudioChanged?.();
   }
 }

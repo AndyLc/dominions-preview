@@ -13,8 +13,8 @@ import { getPassableNeighbors } from './grid.js';
 import { getUnitPower } from './gameState.js';
 import { countLabel, knownState, inSight, tileSight, holdVision, UNSEEN, VISIBLE } from './vision.js';
 import {
-  BAND_COST, canRest, capitalTiles, chebyshev, DEFAULT_WILDS, fallBack, fightHosts, findHomeGround, getBandPower, getHome,
-  guardsPower, heads, isActive, isHabitat, isWater, isWinter, levelOf, marchBand, mingle, nearestCapital, offend, cull, retire,
+  BAND_COST, canRest, capitalTiles, chebyshev, DEFAULT_WILDS, fallBack, fightHosts, findHomeGround, getBandPower,
+  guardsPower, heads, isActive, isHabitat, isThreat, isWater, levelOf, marchBand, mingle, nearestCapital, offend, cull, retire,
   ruinHome, shoreDistances, survey, WILDS_LEVELS,
 } from './wildBands.js';
 
@@ -664,19 +664,14 @@ function describeOrder(state, band) {
 export function getVisibleWarbands(state) {
   const known = knownState(state);
   return (known.warbands || []).filter(b => b.alive).map(b => {
-    const { targetId } = b.order || {}, K = whoIs(b);
+    const K = whoIs(b);
     const home = known.wilds?.lairs?.find(l => l.id === b.lairId && tileSight(state, l.id) !== UNSEEN);
     return {
       id: b.id, name: b.name, kind: b.kind, noun: K.noun, people: K.name, desc: K.desc, color: K.color, provinceId: b.provinceId, count: heads(b), estimated: Boolean(b.estimated),
       units: [...(b.commanderUnitId ? [{ unitId: b.commanderUnitId, count: 1 }] : []), ...b.squads.map(s => ({ unitId: s.unitId, count: s.count }))],
-      power: getBandPower(b), dragon: Boolean(b.dragon), home: home?.name || null, intent: describeOrder(known, b), threat: isThreatToPlayer(state, b),
-      targetTileId: targetId != null && tileSight(known, targetId) !== UNSEEN ? targetId : null,
+      power: getBandPower(b), dragon: Boolean(b.dragon), home: home?.name || null, intent: describeOrder(known, b), threat: isThreat(state, b, state.playerNationId),
     };
   });
-}
-
-function isThreatToPlayer(state, band) {
-  return getIndependent(band.kind).mood === 'hostile' || Boolean(band.angry) || (state.wilds?.grudges?.[band.kind]?.[state.playerNationId] || 0) > state.turn;
 }
 
 const numbers = pop => pop >= .9 ? 'Overcrowded' : pop >= .6 ? 'Thriving' : pop >= .3 ? 'Steady' : 'Dwindling';
@@ -688,7 +683,7 @@ export function getTileThreats(state, tileId) {
   return {
     lair: record ? {
       kind: record.kind, look: record.look || K.look, name: K.dragon ? K.home : record.name === tile.name ? K.home : record.name, people: K.name, group: K.group,
-      desc: K.desc, habits: K.habits, mood: K.mood, active, threat: active && isThreatToPlayer(state, record),
+      desc: K.desc, habits: K.habits, mood: K.mood, active, threat: active && isThreat(state, record, state.playerNationId),
       numbers: inSight ? numbers(record.pop ?? .6) : null, cleared: !active,
       nextRaidIn: inSight && K.mood === 'hostile' ? Math.max(1, record.next - state.turn) : null,
     } : null,

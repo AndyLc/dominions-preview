@@ -99,7 +99,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'iron_discipline',
       name: 'Iron Discipline',
       desc: 'All Valen soldiers gain +1 Morale & +1 Armor Protection; Iron Citadels cost 30% less Gold and Iron to build.',
     },
@@ -150,7 +149,6 @@ export const FACTIONS = [
       start: 30,
     },
     passive: {
-      key: 'pale_reanimation',
       name: 'Pale Reanimation',
       desc: 'Automatically reanimates 30% of slain living troops after every battle as Skeleton Warriors and harvests bonus Corpses.',
     },
@@ -201,7 +199,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'hellfire_pact',
       name: 'Hellfire Covenant',
       desc: 'Blood sacrifices grant +2 Blood Slaves/turn at Citadels, and Moloch Fire and Blood spells deal +20% damage.',
     },
@@ -252,7 +249,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'verdant_ward',
       name: 'Verdant Ward',
       desc: 'Thorn armies gain +2 Attack & +2 Defence on forest tiles and regenerate 5% HP each round in friendly Dominion.',
     },
@@ -303,7 +299,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'radiant_crusade',
       name: 'Radiant Crusade',
       desc: 'Sacred Solis troops radiate a searing Fire aura, resist Fear completely, and deal +25% damage to Undead & Demons.',
     },
@@ -354,7 +349,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'runic_craft',
       name: 'Runic Craftsmanship',
       desc: 'All Khaz-Vorn warriors gain +2 Armor Protection, Citadels gain +40% Fort HP, and Artifact forging costs 30% fewer gems.',
     },
@@ -405,7 +399,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'eldritch_dread',
       name: 'Eldritch Dread',
       desc: 'All Abyssal units gain +2 Magic Resistance and radiate psychic dread (-1 Morale to opposing armies in combat).',
     },
@@ -456,7 +449,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'winter_fury',
       name: 'Rimeborn Fury',
       desc: 'Nifl warriors are immune to Cold, fight with +2 Attack in Winter or Cold scales, and Berserkers surge with huge Strength when wounded.',
     },
@@ -507,7 +499,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'tireless_legions',
       name: 'Tireless Legions',
       desc: 'Khem-Ra undead soldiers are Mindless (never rout), suffer half Fatigue accumulation, and require minimal Gold upkeep.',
     },
@@ -558,7 +549,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'iron_plunder',
       name: 'Plunder & Carnage',
       desc: 'Seizing a landmark yields +120 bonus Gold plunder; Orc troops cost 20% less Gold and Trolls regenerate relentlessly.',
     },
@@ -609,7 +599,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'spire_glamour',
       name: 'Obsidian Glamour',
       desc: 'Vael mages add 12% more research, and Elven elites project Glamour mirages granting +2 Defence and lethal Precision.',
     },
@@ -660,7 +649,6 @@ export const FACTIONS = [
       start: 30,
     },
     passive: {
-      key: 'miasma_rot',
       name: 'Miasma of Rot',
       desc: 'Blightmoor forces resist Poison, cloud the battlefield in corrosive rot (-2 enemy Armor Protection), and breed huge cheap swarms.',
     },
@@ -711,7 +699,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'tempest_wings',
       name: 'Tempest Wings',
       desc: 'Fully airborne armies march with 5 MP. Aethel fliers dive past front lines onto enemy mages and gain strong Shock Resistance.',
     },
@@ -762,7 +749,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'clockwork_precision',
       name: 'Clockwork Precision',
       desc: 'Clockwork Automata are Mindless and tireless, gunpowder volleys pierce heavy armor, and Guild holds yield +20% Iron income.',
     },
@@ -813,7 +799,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'sanguine_feast',
       name: 'Sanguine Feast',
       desc: 'Vampire warriors drain life on melee hits, and fallen Vampire commanders reform at your Capital Spire instead of perishing.',
     },
@@ -864,7 +849,6 @@ export const FACTIONS = [
       start: 25,
     },
     passive: {
-      key: 'obsidian_ambush',
       name: 'Obsidian Ambush',
       desc: 'Skink darts deliver lethal Poison, Jaguar Warriors strike with +2 Precision, and Blood-Sun altars yield extra Fire & Blood gems.',
     },

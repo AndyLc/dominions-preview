@@ -9,7 +9,7 @@ import { MAGIC_PATHS, TERRAIN_TYPES } from '../data/constants.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
 import { armourLayers, getArms } from '../data/arms.js';
-import { SPELLS, SPELLS_BY_ID, ARTIFACTS_BY_ID, knowsSpell, normalizeEquipmentItems } from '../data/spells.js';
+import { SPELLS, ARTIFACTS_BY_ID, knowsSpell, normalizeEquipmentItems } from '../data/spells.js';
 import { defaultShape, getBattleGroups, shapeRanks } from './battleGroups.js';
 
 const MAX_ROUNDS = 220;
@@ -30,43 +30,6 @@ export const FIELD_W = TILES_W * TILE_SIZE;
 export const FIELD_H = TILES_H * TILE_SIZE;
 // Unit definitions and spells use the original distance unit (paces); preserve exact tile ranges.
 const CELLS_PER_PACE = TILE_SIZE * (5 / 6);
-
-// ---------------------------------------------------------------------------
-// Public Odds Estimator (for Map Hover & Movement Arrow Badges)
-// ---------------------------------------------------------------------------
-
-function computeQuickPower(val) {
-  if (typeof val === 'number') return val;
-  if (!val || typeof val !== 'object') return 0;
-  if (typeof val.power === 'number' && val.power > 0) return val.power;
-  let total = 0;
-  if (val.commanderUnitId) {
-    const cd = getUnitDef(val.commanderUnitId);
-    total += cd ? (cd.isPretender ? 260 : 45) : 35;
-  }
-  if (Array.isArray(val.squads)) {
-    for (const sq of val.squads) {
-      const ud = getUnitDef(sq.unitId);
-      const unitPow = ud ? (ud.hp * 0.6 + ud.prot * 0.7 + ud.att * 0.8 + (ud.weapon?.dmg || 8) * 0.9) : 14;
-      total += unitPow * (sq.count || 0);
-    }
-  }
-  return Math.round(total);
-}
-
-export function estimateBattleOdds(attackerPowerOrArmy, defenderPowerOrSpec) {
-  const atk = computeQuickPower(attackerPowerOrArmy);
-  const def = computeQuickPower(defenderPowerOrSpec);
-  if (def <= 0) {
-    return { label: 'Unopposed', short: 'Free', color: '#78cf72', ratio: 9.9 };
-  }
-  const ratio = atk / Math.max(1, def);
-  if (ratio >= 1.85) return { label: 'Decisive Victory', short: 'Favored', color: '#6dd169', ratio };
-  if (ratio >= 1.25) return { label: 'Favorable', short: 'Likely', color: '#b4d468', ratio };
-  if (ratio >= 0.85) return { label: 'Even Clash', short: 'Even', color: '#e3bd64', ratio };
-  if (ratio >= 0.55) return { label: 'Risky Assault', short: 'Risky', color: '#e87e42', ratio };
-  return { label: 'Perilous', short: 'Deadly', color: '#e04848', ratio };
-}
 
 // ---------------------------------------------------------------------------
 // Helpers: Artifacts, Paths, Known Combat Spells, Traits, Resistances
@@ -205,7 +168,7 @@ function applyShieldBreakage(def, dmgRoll, dmgType, effects, round, logs, logCou
       text: `${def.name}'s ${shName} SHATTERS under the blow!`,
       detail: `BreakForce ${Math.round(breakForce)} >= 4×ShieldProt (${shProt * 4})`,
     };
-    logs.recordUnit?.(shatterEntry.unitIds, shatterEntry);
+    logs.recordUnit(shatterEntry.unitIds, shatterEntry);
     if (logCounterRef && logCounterRef.count < 7) {
       logCounterRef.count++;
       logs.push(shatterEntry);
@@ -246,24 +209,11 @@ function dist2D(a, b) {
 }
 
 function getElementalResistance(unit, dmgType) {
-  if (!dmgType) return 0;
-  if (dmgType === 'fire') {
-    if (unit.traits.has('fire_immune') || (unit.fireRes || 0) >= 100) return 100;
-    return clamp((unit.traits.has('fire_res') ? 55 : 0) + (unit.fireRes || 0), 0, 90);
-  }
-  if (dmgType === 'cold') {
-    if (unit.traits.has('cold_immune') || (unit.coldRes || 0) >= 100) return 100;
-    return clamp((unit.traits.has('cold_res') ? 55 : 0) + (unit.coldRes || 0), 0, 90);
-  }
-  if (dmgType === 'shock') {
-    if (unit.traits.has('shock_immune') || (unit.shockRes || 0) >= 100) return 100;
-    return clamp((unit.traits.has('shock_res') ? 55 : 0) + (unit.shockRes || 0), 0, 90);
-  }
-  if (dmgType === 'poison') {
-    if (unit.traits.has('poison_immune') || (unit.poisonRes || 0) >= 100) return 100;
-    return clamp((unit.traits.has('poison_res') ? 65 : 0) + (unit.poisonRes || 0), 0, 95);
-  }
-  return 0;
+  if (dmgType !== 'fire' && dmgType !== 'cold' && dmgType !== 'shock' && dmgType !== 'poison') return 0;
+  const res = unit[`${dmgType}Res`];
+  if (unit.traits.has(`${dmgType}_immune`) || res >= 100) return 100;
+  const poison = dmgType === 'poison';
+  return clamp((unit.traits.has(`${dmgType}_res`) ? (poison ? 65 : 55) : 0) + res, 0, poison ? 95 : 90);
 }
 
 /**
@@ -297,8 +247,8 @@ export function computeProtRoll(baseProt, drnProtTotal, { an = false, ap = false
  * Applies fatigue immediately and triggers Dom6 unconsciousness at >= 100
  * right when incurred (not deferred past passive recovery).
  */
-function applyFatigue(unit, amount, effects = null, impact = undefined) {
-  if (!unit || !unit.alive || amount <= 0) return;
+function applyFatigue(unit, amount) {
+  if (!unit.alive || amount <= 0) return;
   unit.fatigue += amount;
   if (unit.fatigue >= 100 && !unit.unconscious) {
     unit.unconscious = true;
@@ -306,26 +256,14 @@ function applyFatigue(unit, amount, effects = null, impact = undefined) {
   }
 }
 
+// Buffs that share an effect kind overwrite each other; these stack with their kind.
+const OWN_KEY_BUFFS = new Set([
+  'arrow_fend', 'fog_warriors', 'liquid_body', 'mirror_image', 'antimagic', 'frost_armor', 'wind_guide',
+]);
+
 function getBuffKeyForSpell(spell) {
-  if (!spell) return null;
-  switch (spell.id) {
-    case 'arrow_fend': return 'arrow_fend';
-    case 'fog_warriors': return 'fog_warriors';
-    case 'liquid_body': return 'liquid_body';
-    case 'mirror_image': return 'mirror_image';
-    case 'antimagic': return 'antimagic';
-    case 'frost_armor': return 'frost_armor';
-    case 'divine_blessing': return 'bless';
-    case 'wind_guide': return 'wind_guide';
-    case 'quickness': return 'quickness';
-    default:
-      if (spell.effect === 'prot_buff') return 'prot_buff';
-      if (spell.effect === 'att_buff') return 'att_buff';
-      if (spell.effect === 'regen_buff') return 'regen_buff';
-      if (spell.effect === 'fire_shield') return 'fire_shield';
-      if (spell.effect === 'blood_vengeance') return 'blood_vengeance';
-      return spell.id;
-  }
+  if (spell.id === 'divine_blessing') return 'bless';
+  return OWN_KEY_BUFFS.has(spell.id) ? spell.id : spell.effect;
 }
 
 // ---------------------------------------------------------------------------
@@ -342,6 +280,24 @@ function setUnitHeading(u, dx, dy) {
   else if (dx < -0.001) u.facing = -1;
 }
 
+function makeWeapon(w, name, dmg) {
+  return {
+    name: w.name || name,
+    dmg: w.dmg ?? dmg,
+    type: w.type || 'slash',
+    types: Array.isArray(w.types) ? [...w.types] : null,
+    length: w.length ?? 2,
+    range: w.range ?? 0,
+    ammo: w.ammo ?? (w.range > 0 ? 12 : 0),
+    precMod: w.precMod ?? 0,
+    ap: Boolean(w.ap),
+    an: Boolean(w.an),
+    magic: Boolean(w.magic),
+    aoe: w.aoe ?? 0,
+    attacks: w.attacks ?? 1,
+  };
+}
+
 function createCombatant(opts) {
   const {
     id,
@@ -349,7 +305,6 @@ function createCombatant(opts) {
     unitDef,
     headCount,
     armyId,
-    squadIndex,
     squadKey,
     isCommander,
     subCommanderIndex = -1,
@@ -389,22 +344,7 @@ function createCombatant(opts) {
     ? Math.min(campaignMaxHp, currentHp)
     : campaignMaxHp;
 
-  const weapon = {
-    name: unitDef.weapon?.name || 'Iron Blade',
-    dmg: unitDef.weapon?.dmg ?? 8,
-    type: unitDef.weapon?.type || 'slash',
-    types: Array.isArray(unitDef.weapon?.types) ? [...unitDef.weapon.types] : null,
-    length: unitDef.weapon?.length ?? 2,
-    range: unitDef.weapon?.range ?? 0,
-    ammo: unitDef.weapon?.ammo ?? (unitDef.weapon?.range > 0 ? 12 : 0),
-    reload: unitDef.weapon?.reload ?? 0,
-    precMod: unitDef.weapon?.precMod ?? 0,
-    ap: Boolean(unitDef.weapon?.ap),
-    an: Boolean(unitDef.weapon?.an),
-    magic: Boolean(unitDef.weapon?.magic),
-    aoe: unitDef.weapon?.aoe ?? 0,
-    attacks: unitDef.weapon?.attacks ?? 1,
-  };
+  const weapon = { ...makeWeapon(unitDef.weapon || {}, 'Iron Blade', 8), reload: unitDef.weapon?.reload ?? 0 };
 
   const shield = unitDef.shield ? { ...unitDef.shield } : null;
   const paths = { ...(unitDef.paths || {}) };
@@ -426,8 +366,7 @@ function createCombatant(opts) {
     isPretender: Boolean(unitDef.isPretender),
     isSummon,
     armyId: armyId || null,
-    squadIndex: squadIndex ?? -1,
-    squadKey: squadKey || `${side}_${armyId || 'gar'}_${isCommander ? `cmd_${id}` : `${unitDef.id}_${squadIndex ?? 0}`}`,
+    squadKey,
     headCount,
     unitBaseMaxHp: unitMaxHp,
     tx: -1,
@@ -523,7 +462,6 @@ function createCombatant(opts) {
     attacksTakenThisRound: 0,
     repelUsesThisRound: 0,
     roundStartHp: startHp,
-    equippedItemNames: [],
     equippedItems: [],
     startModifiers: [],
     basePaths: { ...(unitDef.paths || {}) },
@@ -554,6 +492,14 @@ function createCombatant(opts) {
     kills: 0,
   };
 
+  // Battle-only hit points, taken off again when the survivors are counted.
+  const addBattleHp = (perHead) => {
+    const add = perHead * headCount;
+    u.maxHp += add;
+    u.hp += add;
+    u.tempBattleHpBonus += add;
+  };
+
   // --- 1. Pretender Bless Effects (Sacred units) ---
   if (blessed) {
     u.activeBuffs.add('bless');
@@ -574,10 +520,7 @@ function createCombatant(opts) {
       u.regenPct += 10;
     }
     if (blessSet.has('undying')) {
-      const hpAdd = 6 * headCount;
-      u.maxHp += hpAdd;
-      u.hp += hpAdd;
-      u.tempBattleHpBonus += hpAdd;
+      addBattleHp(6);
       u.morale += 4;
       u.traits.add('fear');
     }
@@ -605,21 +548,11 @@ function createCombatant(opts) {
   if (gb.defense) u.def += gb.defense;
   if (gb.prot) u.prot += gb.prot;
   if (gb.strength) u.str += gb.strength;
-  if (gb.hp) {
-    const add = gb.hp * headCount;
-    u.maxHp += add;
-    u.hp += add;
-    u.tempBattleHpBonus += add;
-  }
+  if (gb.hp) addBattleHp(gb.hp);
   // Sacred-only Throne blessings (e.g., Crimson Ziggurat) apply ONLY to blessed/sacred troops in friendly Dominion / with Pretender
   if (blessed) {
     if (gb.sacredStrength) u.str += gb.sacredStrength;
-    if (gb.sacredHp) {
-      const add = gb.sacredHp * headCount;
-      u.maxHp += add;
-      u.hp += add;
-      u.tempBattleHpBonus += add;
-    }
+    if (gb.sacredHp) addBattleHp(gb.sacredHp);
   }
   if (gb.mr) u.mr += gb.mr;
   if (gb.morale && u.morale < 40) u.morale += gb.morale;
@@ -631,14 +564,8 @@ function createCombatant(opts) {
   // --- 3. Active Global Enchantments ---
   const globals = new Set(sideSpec.activeGlobals || []);
   const worldGlobals = new Set(context.activeGlobalIds || []);
-  if (globals.has('eternal_pyre') || globals.has('global_fire_shield') || worldGlobals.has('eternal_pyre')) {
-    if (globals.has('eternal_pyre') || globals.has('global_fire_shield')) {
-      u.fireShieldPower = Math.max(u.fireShieldPower, 6);
-    }
-  }
-  if (globals.has('mother_oak') || globals.has('global_growth')) {
-    u.regenPct += 5;
-  }
+  if (globals.has('eternal_pyre')) u.fireShieldPower = Math.max(u.fireShieldPower, 6);
+  if (globals.has('mother_oak')) u.regenPct += 5;
   if (globals.has('grip_of_winter') || worldGlobals.has('grip_of_winter')) {
     if (!u.traits.has('cold_immune') && !u.traits.has('cold_res') && sideSpec.factionId !== 'nifl') {
       u.chillPenalty = Math.max(u.chillPenalty, 1);
@@ -710,8 +637,8 @@ function createCombatant(opts) {
       }
       break;
     case 'krag':
-      // Trollish regeneration across warband (+5% baseline, +10% if already regen)
-      u.regenPct += u.traits.has('regen') ? 5 : 5;
+      // Trollish regeneration across the warband
+      u.regenPct += 5;
       break;
     case 'vael':
       // Glamour mist defense & precision
@@ -810,37 +737,10 @@ function createCombatant(opts) {
   // --- 6. Dominions 6 7-Slot Commander Equipment (weapons, off-hand dual wield, shields, head/body armor & encumbrance) ---
   if (isCommander) {
     const eqSlots = normalizeEquipmentItems(items);
-    const applyWeaponStats = (ws, isOffhand = false) => {
-      const built = {
-        name: ws.name || 'Forged Weapon',
-        dmg: ws.dmg ?? 10,
-        type: ws.type || 'slash',
-        types: Array.isArray(ws.types) ? [...ws.types] : null,
-        length: ws.length ?? 2,
-        range: ws.range ?? 0,
-        ammo: ws.ammo ?? (ws.range > 0 ? 12 : 0),
-        precMod: ws.precMod ?? 0,
-        ap: Boolean(ws.ap),
-        an: Boolean(ws.an),
-        magic: ws.magic !== false,
-        aoe: ws.aoe ?? 0,
-        attacks: ws.attacks ?? 1,
-      };
-      if (isOffhand) {
-        u.offhandWeapon = built;
-      } else {
-        u.weapon = built;
-        if (!(built.range > 0)) u.sidearm = null;
-        u.extraArms = u.extraArms.filter((w) => w.natural);
-        u.ammo = built.ammo;
-      }
-    };
-
     for (const [slotKey, artId] of Object.entries(eqSlots)) {
       if (!artId) continue;
       const art = ARTIFACTS_BY_ID[artId];
       if (!art) continue;
-      u.equippedItemNames.push(art.name);
       u.equippedItems.push({ name: art.name, desc: art.desc });
       const b = art.bonuses || {};
       if (b.att) u.att += b.att;
@@ -870,11 +770,15 @@ function createCombatant(opts) {
 
       // Real Dominions 6 weapon/off-hand/shield/armor equipment replacements & layering
       if (art.weaponStats) {
+        const built = { ...makeWeapon(art.weaponStats, 'Forged Weapon', 10), magic: art.weaponStats.magic !== false };
         if (slotKey === 'hand2') {
-          applyWeaponStats(art.weaponStats, true);
+          u.offhandWeapon = built;
           u.shield = null; // Dual-wielding occupies off-hand
         } else {
-          applyWeaponStats(art.weaponStats, false);
+          u.weapon = built;
+          if (!(built.range > 0)) u.sidearm = null;
+          u.extraArms = u.extraArms.filter((w) => w.natural);
+          u.ammo = built.ammo;
           if (art.slot === 'two_hand') u.shield = null;
         }
       }
@@ -909,7 +813,7 @@ function createCombatant(opts) {
       }
 
       // Special artifact secondary effects
-      if (art.id === 'glacial_sovereign_plate' || art.id === 'glacial_plate') {
+      if (art.id === 'glacial_sovereign_plate') {
         u.frostWard = true;
         u.traits.add('cold_immune');
         u.traits.add('cold_res');
@@ -935,8 +839,8 @@ function createCombatant(opts) {
 
   // Record concise pre-battle modifier badges for the Battle Unit Card
   if (blessed) u.startModifiers.push('+Blessed');
-  if (globals.has('eternal_pyre') || globals.has('global_fire_shield')) u.startModifiers.push('+Eternal Pyre');
-  if (globals.has('mother_oak') || globals.has('global_growth')) u.startModifiers.push('+Mother Oak');
+  if (globals.has('eternal_pyre')) u.startModifiers.push('+Eternal Pyre');
+  if (globals.has('mother_oak')) u.startModifiers.push('+Mother Oak');
   if ((globals.has('grip_of_winter') || worldGlobals.has('grip_of_winter')) && u.chillPenalty > 0) {
     u.startModifiers.push('-Grip of Winter');
   }
@@ -945,7 +849,7 @@ function createCombatant(opts) {
   if (sideSpec.guardStance) u.startModifiers.push('+Fortified Guard (+2 Def, +1 Mor)');
   if (sideSpec.sanctifiedHost) u.startModifiers.push('+Sanctified (+1 Att, +2 Mor, +1 MR)');
   if (sideSpec.drilledHost) u.startModifiers.push('+Battle-Drilled (+1 Att/Def/Mor)');
-  if (u.equippedItemNames.length > 0) u.startModifiers.push(`+${u.equippedItemNames.length} Artifact${u.equippedItemNames.length > 1 ? 's' : ''}`);
+  if (u.equippedItems.length > 0) u.startModifiers.push(`+${u.equippedItems.length} Artifact${u.equippedItems.length > 1 ? 's' : ''}`);
 
   u.hasMagic = Object.keys(u.paths).length > 0;
   u.move = unitDef.move ?? u.ap;
@@ -1500,7 +1404,6 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             isCommander: true,
             subCommanderIndex: -1,
             armyId: army.id,
-            squadIndex: -1,
             currentHp: army.commanderHp,
             items: army.items,
             doctrine: army.doctrine,
@@ -1522,7 +1425,6 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
             isCommander: true,
             subCommanderIndex: subIdx,
             armyId: army.id,
-            squadIndex: -1,
             currentHp: sub.hp,
             items: sub.items,
             doctrine: sub.doctrine || army.doctrine,
@@ -1610,33 +1512,27 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
   }
 
   const combatants = [];
+  const shared = { side, sideSpec, opponentSpec, context, hasPretenderInBattle };
   let seq = 1;
 
   for (const cmd of commanders) {
-    combatants.push(
-      createCombatant({
-        id: `${idPrefix}_cmd_${seq++}`,
-        side,
-        unitDef: cmd.unitDef,
-        headCount: 1,
-        armyId: cmd.armyId,
-        squadIndex: -1,
-        squadKey: `${side}_${cmd.armyId || 'gar'}_cmd_${seq}`,
-        isCommander: true,
-        subCommanderIndex: cmd.subCommanderIndex,
-        currentHp: cmd.currentHp,
-        items: cmd.items,
-        doctrine: cmd.doctrine,
-        customScript: cmd.customScript,
-        carriedGems: { ...cmd.gems },
-        sideSpec,
-        opponentSpec,
-        context,
-        animSeed: rng.int(1, 9999),
-        hasPretenderInBattle,
-      })
-    );
-    const u = combatants[combatants.length - 1];
+    const u = createCombatant({
+      ...shared,
+      id: `${idPrefix}_cmd_${seq++}`,
+      unitDef: cmd.unitDef,
+      headCount: 1,
+      armyId: cmd.armyId,
+      squadKey: `${side}_${cmd.armyId || 'gar'}_cmd_${seq}`,
+      isCommander: true,
+      subCommanderIndex: cmd.subCommanderIndex,
+      currentHp: cmd.currentHp,
+      items: cmd.items,
+      doctrine: cmd.doctrine,
+      customScript: cmd.customScript,
+      carriedGems: { ...cmd.gems },
+      animSeed: rng.int(1, 9999),
+    });
+    combatants.push(u);
     u.who = cmd.subCommanderIndex >= 0 ? `sub:${cmd.subCommanderIndex}` : 'cmd';
     if (cmd.place) u.place = cmd.place;
   }
@@ -1649,24 +1545,17 @@ function buildSideUnits(sideSpec, opponentSpec, side, context, rng, idPrefix) {
     const baseHeads = Math.floor(sq.count / sq.slots);
     const extra = sq.count % sq.slots;
     for (let i = 0; i < sq.slots; i++) {
-      combatants.push(
-        createCombatant({
-          id: `${idPrefix}_${seq++}`,
-          side,
-          unitDef: sq.unitDef,
-          headCount: baseHeads + (i < extra ? 1 : 0),
-          armyId: sq.armyId,
-          squadIndex: sq.squadIndex,
-          squadKey: sKey,
-          isCommander: false,
-          sideSpec,
-          opponentSpec,
-          context,
-          animSeed: rng.int(1, 9999),
-          hasPretenderInBattle,
-        })
-      );
-      const u = combatants[combatants.length - 1];
+      const u = createCombatant({
+        ...shared,
+        id: `${idPrefix}_${seq++}`,
+        unitDef: sq.unitDef,
+        headCount: baseHeads + (i < extra ? 1 : 0),
+        armyId: sq.armyId,
+        squadKey: sKey,
+        isCommander: false,
+        animSeed: rng.int(1, 9999),
+      });
+      combatants.push(u);
       u.who = sq.who || sq.unitDef.id;
       if (sq.shape) u.shape = sq.shape;
       if (sq.place) u.place = sq.place;
@@ -1703,7 +1592,6 @@ function getSpellMaxRange(spell) {
 
 function getBuffCoverageRatio(caster, spell, allies, field) {
   const buffKey = getBuffKeyForSpell(spell);
-  if (!buffKey || !allies || allies.length === 0) return 0;
   const radius = Math.max(1.8, (spell.aoe || 0) * 1.45) + 5;
   const candidates = spell.aoe >= 8 ? allies : field.inRadius(caster, caster.side, radius, true);
   let already = 0;
@@ -1714,19 +1602,8 @@ function getBuffCoverageRatio(caster, spell, allies, field) {
 }
 
 // Battlefield-wide enchantments (Dominions 6 style): strictly non-stacking!
-const GLOBAL_BATTLE_ENCHANTMENTS = new Set([
-  'rigor_mortis',
-  'foul_vapors',
-  'heat_from_hell',
-  'blood_rain',
-  'battle_storm',
-]);
-
 function getBattlefieldEnchKey(spell, side) {
-  if (!spell) return null;
-  if (spell.battlefieldEnchantment === 'global' || GLOBAL_BATTLE_ENCHANTMENTS.has(spell.id)) {
-    return spell.id;
-  }
+  if (isGlobalBattleEnchantment(spell)) return spell.id;
   if (spell.battlefieldEnchantment === 'side' || (spell.category === 'buff' && (spell.aoe || 0) >= 8)) {
     return `${side}:${spell.id}`;
   }
@@ -1734,12 +1611,11 @@ function getBattlefieldEnchKey(spell, side) {
 }
 
 function isGlobalBattleEnchantment(spell) {
-  return Boolean(spell && (spell.battlefieldEnchantment === 'global' || GLOBAL_BATTLE_ENCHANTMENTS.has(spell.id)));
+  return spell.battlefieldEnchantment === 'global';
 }
 
 function isCataclysmicEvocation(spell) {
-  return Boolean(
-    spell &&
+  return (
     spell.category === 'evocation' &&
     spell.tier >= 4 &&
     (spell.aoe || 0) >= 7 &&
@@ -1748,179 +1624,102 @@ function isCataclysmicEvocation(spell) {
 }
 
 function isInanimateUnit(u) {
-  if (!u) return false;
   return (
     u.traits.has('undead') ||
     ['golem', 'automaton', 'monolith', 'colossus'].includes(u.spriteArchetype)
   );
 }
 
-function applyBattlefieldEnchantmentPulse(ench, { field, combatants, round, rng, effects, logs, isInitial = false, impact = undefined }) {
-  const { spell, casterSide, casterId, casterName, pathLvl, factionId, spellDmgMult, shockSpellDmgMult } = ench;
-  const caster = combatants.find((u) => u.id === casterId) || null;
-  const enemies = combatants.filter((u) => u.alive && !u.fled && u.side !== casterSide);
-  if (enemies.length === 0) return { affected: 0, totalDmg: 0, totalKills: 0 };
+function noteSpell(logs, round, unit, caster, text, detail) {
+  logs.recordUnit(unit.id, { round, category: 'spell', unitIds: [unit.id, caster.id], text, detail });
+}
 
-  const pColor = MAGIC_PATHS[spell.path]?.glow || '#e8c468';
+// Applies spell damage and credits the caster; returns true when the target dies.
+function dealSpellDamage(field, caster, t, dmg, effects, { impact, heavy, color, kind, show = true }) {
+  t.hp -= dmg;
+  caster.damageDealt += dmg;
+  if (show) {
+    effects.push({ type: 'hit', unitId: t.id, dmg, impact, heavy, x1: t.x, y1: t.y, x2: t.x, y2: t.y, color, text: `-${dmg}` });
+  }
+  if (t.hp > 0) return false;
+  slay(field, t, effects, kind, impact);
+  caster.kills++;
+  return true;
+}
+
+// The casting itself passes the index of its spell effect as `impact`; later pulses have none.
+function applyBattlefieldEnchantmentPulse(ench, { field, combatants, round, rng, effects, logs, impact }) {
+  const { spell, caster, pathLvl, factionId } = ench;
+  const isInitial = impact !== undefined;
+  const enemies = combatants.filter((u) => u.alive && !u.fled && u.side !== caster.side);
+  const color = MAGIC_PATHS[spell.path]?.glow || '#e8c468';
   let affected = 0;
   let totalDmg = 0;
   let totalKills = 0;
 
-  if (spell.id === 'rigor_mortis') {
-    const fatPulse = isInitial ? 12 : 9;
+  if (spell.id === 'rigor_mortis' || spell.id === 'blood_rain') {
+    const isRain = spell.id === 'blood_rain';
+    const fatPulse = isRain ? (isInitial ? 10 : 6) : (isInitial ? 12 : 9);
     for (const t of enemies) {
       if (isInanimateUnit(t)) continue;
-      applyFatigue(t, fatPulse, effects, impact);
-      affected++;
-      if (isInitial) {
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, casterId],
-          text: `${t.name} is gripped by ${casterName}'s Rigor Mortis (+${fatPulse} fatigue, non-stacking).`,
-        });
-      }
-    }
-    return { affected, totalDmg: 0, totalKills: 0 };
-  }
-
-  if (spell.id === 'blood_rain') {
-    const fatPulse = isInitial ? 10 : 6;
-    for (const t of enemies) {
-      if (isInanimateUnit(t)) continue;
-      applyFatigue(t, fatPulse, effects, impact);
+      applyFatigue(t, fatPulse);
       let moraleDrop = false;
-      if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.bloodRainDebuffed) {
+      if (isRain && !t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.bloodRainDebuffed) {
         t.morale = Math.max(4, t.morale - 2);
         t.bloodRainDebuffed = true;
         moraleDrop = true;
       }
       affected++;
       if (isInitial) {
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, casterId],
-          text: `${t.name} is drenched by ${casterName}'s Blood Rain (+${fatPulse} fatigue${moraleDrop ? ', -2 morale' : ''}).`,
-        });
+        noteSpell(logs, round, t, caster, isRain
+          ? `${t.name} is drenched by ${caster.name}'s Blood Rain (+${fatPulse} fatigue${moraleDrop ? ', -2 morale' : ''}).`
+          : `${t.name} is gripped by ${caster.name}'s Rigor Mortis (+${fatPulse} fatigue, non-stacking).`);
       }
     }
-    return { affected, totalDmg: 0, totalKills: 0 };
-  }
-
-  if (spell.id === 'foul_vapors') {
-    const baseFat = isInitial ? 8 : 5;
-    const basePow = isInitial ? 7 : 5;
+  } else if (spell.id === 'foul_vapors' || spell.id === 'heat_from_hell') {
+    const isFire = spell.id === 'heat_from_hell';
+    const kind = isFire ? 'fire' : 'poison';
+    const baseFat = isFire ? (isInitial ? 11 : 7) : (isInitial ? 8 : 5);
+    const basePow = isFire ? (isInitial ? 8 : 6) : (isInitial ? 7 : 5);
+    const mult = factionId === 'moloch' ? caster.spellDmgMult : 1.0;
     for (const t of enemies) {
-      if (isInanimateUnit(t)) continue;
-      const pRes = getElementalResistance(t, 'poison');
-      if (pRes >= 100) continue;
-      const fatGain = Math.round(baseFat * (1 - pRes / 100));
-      if (fatGain > 0) applyFatigue(t, fatGain, effects, impact);
-      const dmg = Math.round(Math.max(0, basePow + Math.max(0, rng.drn() - 3)) * (1 - pRes / 100) * t.aoeDmgMult);
+      if (!isFire && isInanimateUnit(t)) continue;
+      const res = getElementalResistance(t, kind);
+      if (res >= 100) continue;
+      const fatGain = Math.round(baseFat * (1 - res / 100));
+      applyFatigue(t, fatGain);
+      let raw;
+      if (isFire) {
+        const drnD = rng.drn(true);
+        const drnP = rng.drn(true);
+        const { protRoll } = computeProtRoll(Math.max(0, t.prot - t.protPenalty), drnP.total, {
+          defenderFatigue: t.fatigue,
+        });
+        raw = Math.max(0, Math.round((basePow + drnD.total) * mult) - protRoll);
+      } else {
+        raw = basePow + Math.max(0, rng.drn() - 3);
+      }
+      const dmg = Math.round(raw * (1 - res / 100) * t.aoeDmgMult);
       affected++;
       if (dmg > 0) {
-        t.hp -= dmg;
         totalDmg += dmg;
-        if (caster) caster.damageDealt += dmg;
-        if (affected <= 8) {
-          effects.push({
-            type: 'hit',
-            unitId: t.id,
-            dmg,
-            impact,
-            heavy: false,
-            x1: t.x,
-            y1: t.y,
-            x2: t.x,
-            y2: t.y,
-            color: pColor,
-            text: `-${dmg}`,
-          });
-        }
-        if (t.hp <= 0) {
-          slay(field, t, effects, 'poison', impact);
-          totalKills++;
-          if (caster) caster.kills++;
-        }
+        const heavy = isFire && dmg >= 14;
+        if (dealSpellDamage(field, caster, t, dmg, effects, { impact, heavy, color, kind, show: affected <= 8 })) totalKills++;
       }
       if (isInitial && (dmg > 0 || fatGain > 0)) {
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, casterId],
-          text: `${t.name} chokes in ${casterName}'s Foul Vapors ⇒ ${dmg} poison DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}.`,
-        });
+        noteSpell(logs, round, t, caster,
+          `${t.name} ${isFire ? 'broils' : 'chokes'} in ${caster.name}'s ${isFire ? 'Heat from Hell' : 'Foul Vapors'} ⇒ ${dmg} ${kind} DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}.`);
       }
     }
-    return { affected, totalDmg, totalKills };
-  }
-
-  if (spell.id === 'heat_from_hell') {
-    const baseFat = isInitial ? 11 : 7;
-    const basePow = isInitial ? 8 : 6;
-    for (const t of enemies) {
-      const fRes = getElementalResistance(t, 'fire');
-      if (fRes >= 100) continue;
-      const fatGain = Math.round(baseFat * (1 - fRes / 100));
-      if (fatGain > 0) applyFatigue(t, fatGain, effects, impact);
-      const drnD = rng.drn(true);
-      const drnP = rng.drn(true);
-      const { protRoll } = computeProtRoll(Math.max(0, t.prot - t.protPenalty), drnP.total, {
-        defenderFatigue: t.fatigue,
-      });
-      const mult = factionId === 'moloch' ? (spellDmgMult || 1.2) : 1.0;
-      const dmg = Math.round(Math.max(0, Math.round((basePow + drnD.total) * mult) - protRoll) * (1 - fRes / 100) * t.aoeDmgMult);
-      affected++;
-      if (dmg > 0) {
-        t.hp -= dmg;
-        totalDmg += dmg;
-        if (caster) caster.damageDealt += dmg;
-        if (affected <= 8) {
-          effects.push({
-            type: 'hit',
-            unitId: t.id,
-            dmg,
-            impact,
-            heavy: dmg >= 14,
-            x1: t.x,
-            y1: t.y,
-            x2: t.x,
-            y2: t.y,
-            color: pColor,
-            text: `-${dmg}`,
-          });
-        }
-        if (t.hp <= 0) {
-          slay(field, t, effects, 'fire', impact);
-          totalKills++;
-          if (caster) caster.kills++;
-        }
-      }
-      if (isInitial && (dmg > 0 || fatGain > 0)) {
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, casterId],
-          text: `${t.name} broils in ${casterName}'s Heat from Hell ⇒ ${dmg} fire DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}.`,
-        });
-      }
-    }
-    return { affected, totalDmg, totalKills };
-  }
-
-  if (spell.id === 'battle_storm') {
+  } else if (spell.id === 'battle_storm') {
     for (const t of enemies) {
       if (t.traits.has('flying')) t.groundedByStorm = true;
     }
     const strikes = Math.min(enemies.length, isInitial ? 5 : 4);
     const pool = [...enemies];
-    const mult = factionId === 'aethel' ? (shockSpellDmgMult || 1.2) : 1.0;
-    const basePow = 16 + (pathLvl || 3);
-    for (let s = 0; s < strikes && pool.length > 0; s++) {
-      const idx = rng.int(0, pool.length - 1);
-      const t = pool.splice(idx, 1)[0];
-      if (!t || !t.alive) continue;
+    const mult = factionId === 'aethel' ? caster.shockSpellDmgMult : 1.0;
+    for (let s = 0; s < strikes; s++) {
+      const t = pool.splice(rng.int(0, pool.length - 1), 1)[0];
       const sRes = getElementalResistance(t, 'shock');
       const drnD = rng.drn(true);
       const drnP = rng.drn(true);
@@ -1928,8 +1727,9 @@ function applyBattlefieldEnchantmentPulse(ench, { field, combatants, round, rng,
         ap: true,
         defenderFatigue: t.fatigue,
       });
-      const dmg = Math.round(Math.max(0, Math.round((basePow + drnD.total) * mult) - protRoll) * (1 - sRes / 100));
-      const strikeImpact = effects.length;
+      const dmg = Math.round(Math.max(0, Math.round((16 + pathLvl + drnD.total) * mult) - protRoll) * (1 - sRes / 100));
+      const heavy = dmg >= 14;
+      const strikeImpact = isInitial ? impact : effects.length;
       if (!isInitial) {
         effects.push({
           type: 'spell',
@@ -1937,68 +1737,36 @@ function applyBattlefieldEnchantmentPulse(ench, { field, combatants, round, rng,
           y1: Math.max(1, t.y - 4),
           x2: t.x,
           y2: t.y,
-          color: pColor,
+          color,
           path: 'A',
           aoe: 1,
-          heavy: dmg >= 14,
+          heavy,
         });
       }
       if (sRes < 85) {
-        applyFatigue(t, Math.round(10 * (1 - sRes / 100)), effects, isInitial ? impact : strikeImpact);
+        applyFatigue(t, Math.round(10 * (1 - sRes / 100)));
         if (rng.chance(0.35 * (1 - sRes / 100))) {
           t.stunTurns = Math.max(t.stunTurns, 1);
         }
       }
       affected++;
       if (dmg > 0) {
-        t.hp -= dmg;
         totalDmg += dmg;
-        if (caster) caster.damageDealt += dmg;
-        effects.push({
-          type: 'hit',
-          unitId: t.id,
-          dmg,
-          impact: isInitial ? impact : strikeImpact,
-          heavy: dmg >= 14,
-          x1: t.x,
-          y1: t.y,
-          x2: t.x,
-          y2: t.y,
-          color: pColor,
-          text: `-${dmg}`,
-        });
-        if (t.hp <= 0) {
-          slay(field, t, effects, 'shock', isInitial ? impact : strikeImpact);
-          totalKills++;
-          if (caster) caster.kills++;
-        }
+        if (dealSpellDamage(field, caster, t, dmg, effects, { impact: strikeImpact, heavy, color, kind: 'shock' })) totalKills++;
       }
-      logs.recordUnit?.(t.id, {
-        round,
-        category: 'spell',
-        unitIds: [t.id, casterId],
-        text: `${t.name} struck by lightning from ${spell.name} ⇒ ${dmg} shock DMG!${!t.alive ? ' [SLAIN]' : ''}`,
-      });
+      noteSpell(logs, round, t, caster,
+        `${t.name} struck by lightning from ${spell.name} ⇒ ${dmg} shock DMG!${!t.alive ? ' [SLAIN]' : ''}`);
     }
-    return { affected, totalDmg, totalKills };
   }
 
   return { affected, totalDmg, totalKills };
 }
 
-function tickActiveBattleEnchantments(activeBattleEnchantments, { field, combatants, round, rng, effects, logs }) {
-  if (!activeBattleEnchantments || activeBattleEnchantments.size === 0) return;
+function tickActiveBattleEnchantments(activeBattleEnchantments, pulse) {
+  const { round, logs } = pulse;
   for (const ench of activeBattleEnchantments.values()) {
     if (!ench.isGlobal || round <= ench.roundCast) continue;
-    const res = applyBattlefieldEnchantmentPulse(ench, {
-      field,
-      combatants,
-      round,
-      rng,
-      effects,
-      logs,
-      isInitial: false,
-    });
+    const res = applyBattlefieldEnchantmentPulse(ench, pulse);
     if (res.affected > 0 && (res.totalKills > 0 || round % 2 === 0)) {
       let msg = `${ench.spell.name} pulses across the battlefield (${res.affected} foes affected`;
       if (res.totalDmg > 0) msg += `, ${res.totalDmg} DMG`;
@@ -2017,9 +1785,9 @@ function chooseSpellForCaster(
   enemies,
   sideSummonCount,
   field,
-  activeBattleEnchantments = null,
-  roundCataclysmCasts = null,
-  conserveGems = false
+  activeBattleEnchantments,
+  roundCataclysmCasts,
+  conserveGems
 ) {
   const scriptedId = caster.doctrine === 'custom' && round <= 5 ? caster.customScript[round - 1] : null;
   const doc = caster.doctrine === 'custom' ? 'balanced' : caster.doctrine;
@@ -2038,8 +1806,8 @@ function chooseSpellForCaster(
 
     // Strict non-stacking guard for battlefield-wide enchantments & same-round cataclysmic AoEs
     const enchKey = getBattlefieldEnchKey(sp, caster.side);
-    if (enchKey && activeBattleEnchantments?.has(enchKey)) continue;
-    if (isCataclysmicEvocation(sp) && roundCataclysmCasts?.has(`${caster.side}:${sp.id}`)) continue;
+    if (enchKey && activeBattleEnchantments.has(enchKey)) continue;
+    if (isCataclysmicEvocation(sp) && roundCataclysmCasts.has(`${caster.side}:${sp.id}`)) continue;
 
     // Strict summon cap enforcement
     if (sp.category === 'summon' || sp.effect === 'raise_dead' || sp.effect === 'summon') {
@@ -2123,6 +1891,7 @@ function chooseSpellForCaster(
   return bestSpell;
 }
 
+// Casts a spell picked by chooseSpellForCaster, which has checked stacking, communion and summon limits.
 function executeSpell({
   field,
   caster,
@@ -2139,22 +1908,10 @@ function executeSpell({
   logs,
   summonCounterRef,
   sideSummonCount,
-  activeBattleEnchantments = null,
-  roundCataclysmCasts = null,
+  activeBattleEnchantments,
+  roundCataclysmCasts,
 }) {
-  // Dead / KO / Routing caster guard right at execution time
-  if (!caster || !caster.alive || caster.fled || caster.unconscious || caster.routing) {
-    return false;
-  }
-
-  // Strict non-stacking guard BEFORE paying fatigue or gems
   const enchKey = getBattlefieldEnchKey(spell, caster.side);
-  if (enchKey && activeBattleEnchantments?.has(enchKey)) {
-    return false;
-  }
-  if (isCataclysmicEvocation(spell) && roundCataclysmCasts?.has(`${caster.side}:${spell.id}`)) {
-    return false;
-  }
 
   // Range guard for targeted offensive/debuff/control spells before paying cost!
   let enemiesInRange = enemies;
@@ -2166,17 +1923,6 @@ function executeSpell({
     }
     if (enemiesInRange.length === 0) return false;
   }
-
-  // Communion guard: strictly requires >=2 conscious friendly mages
-  if (spell.effect === 'commune' || spell.category === 'communion') {
-    const consciousMages = allies.filter(
-      (a) => a.alive && !a.fled && !a.unconscious && !a.routing && a.hasMagic
-    );
-    if (consciousMages.length < 2) return false;
-  }
-
-  // Strict summon cap guard before paying cost
-  if (spell.category === 'summon' && sideSummonCount >= MAX_SUMMONS_PER_SIDE) return false;
 
   const pathLvl = getEffectivePathLevel(caster, spell.path);
   const magicScale = sideSpec.scales?.magic || 0;
@@ -2194,12 +1940,12 @@ function executeSpell({
     const sharedPortion = Math.round(baseFatigueCost * 0.35);
     const masterFatigue = Math.max(4, baseFatigueCost - sharedPortion);
     const perSlaveFatigue = Math.max(2, Math.ceil(sharedPortion / activeSlaves.length));
-    applyFatigue(caster, masterFatigue, effects);
+    applyFatigue(caster, masterFatigue);
     for (const sl of activeSlaves) {
-      applyFatigue(sl, perSlaveFatigue, effects);
+      applyFatigue(sl, perSlaveFatigue);
     }
   } else {
-    applyFatigue(caster, baseFatigueCost, effects);
+    applyFatigue(caster, baseFatigueCost);
   }
   caster.action = 'cast';
 
@@ -2210,6 +1956,12 @@ function executeSpell({
 
   const pColor = MAGIC_PATHS[spell.path]?.glow || '#e8c468';
   const aoeRadius = Math.max(2.0, (spell.aoe || 0) * 1.55);
+  const note = (unit, text, detail) => noteSpell(logs, round, unit, caster, text, detail);
+  const announce = (unitIds, text, detail, recordFor = caster.id) => {
+    const entry = { round, category: 'spell', unitIds, text, detail };
+    logs.push(entry);
+    logs.recordUnit(recordFor, entry);
+  };
 
   // --- COMMUNION (requires >= 2 friendly conscious mages: 1 master + 1+ slaves) ---
   if (spell.effect === 'commune' || spell.category === 'communion') {
@@ -2237,25 +1989,20 @@ function executeSpell({
       path: spell.path,
       aoe: 3,
     });
-    const communionEntry = {
-      round,
-      category: 'spell',
-      unitIds: [caster.id, ...slaves.map((s) => s.id)],
-      text: `${caster.name} opens ${spell.name} with ${slaves.length} slave mage(s)!`,
-      detail: `Master +${boost} Path; 35% casting fatigue shared across ${slaves.length} slave(s)`,
-    };
-    logs.push(communionEntry);
-    logs.recordUnit?.(communionEntry.unitIds, communionEntry);
+    const mageIds = [caster.id, ...slaves.map((s) => s.id)];
+    announce(
+      mageIds,
+      `${caster.name} opens ${spell.name} with ${slaves.length} slave mage(s)!`,
+      `Master +${boost} Path; 35% casting fatigue shared across ${slaves.length} slave(s)`,
+      mageIds
+    );
     return true;
   }
 
   // --- SUMMON / RAISE DEAD (strict MAX_SUMMONS_PER_SIDE cap) ---
-  if (spell.category === 'summon' && spell.summonUnitId) {
+  if (spell.category === 'summon') {
     const sumDef = getUnitDef(spell.summonUnitId);
-    if (!sumDef) return false;
-    const remaining = MAX_SUMMONS_PER_SIDE - sideSummonCount;
-    const spawnCount = Math.min(spell.summonCount || 1, remaining);
-    if (spawnCount <= 0) return false;
+    const spawnCount = Math.min(spell.summonCount || 1, MAX_SUMMONS_PER_SIDE - sideSummonCount);
 
     const dir = caster.side === 'attacker' ? 1 : -1;
     const spawnBaseX = caster.tx + dir * rng.int(3, 6);
@@ -2269,7 +2016,6 @@ function executeSpell({
         unitDef: sumDef,
         headCount: 1,
         armyId: null,
-        squadIndex: -1,
         squadKey: `sum_${caster.side}_${sumDef.id}`,
         isCommander: false,
         sideSpec,
@@ -2281,12 +2027,7 @@ function executeSpell({
       field.placeOnFreeTile(summoned, spawnBaseX + rng.int(-1, 1), spawnBaseY + rng.int(-2, 2), caster);
       allCombatants.push(summoned);
       spawnedIds.push(summoned.id);
-      logs.recordUnit?.(summoned.id, {
-        round,
-        category: 'spell',
-        unitIds: [summoned.id, caster.id],
-        text: `Conjured by ${caster.name} via ${spell.name}.`,
-      });
+      note(summoned, `Conjured by ${caster.name} via ${spell.name}.`);
       effects.push({
         type: 'summon',
         x1: caster.x,
@@ -2297,14 +2038,7 @@ function executeSpell({
         path: spell.path,
       });
     }
-    const summonEntry = {
-      round,
-      category: 'spell',
-      unitIds: [caster.id, ...spawnedIds],
-      text: `${caster.name} casts ${spell.name}, conjuring ${spawnCount}× ${sumDef.name}!`,
-    };
-    logs.push(summonEntry);
-    logs.recordUnit?.(caster.id, summonEntry);
+    announce([caster.id, ...spawnedIds], `${caster.name} casts ${spell.name}, conjuring ${spawnCount}× ${sumDef.name}!`);
     return true;
   }
 
@@ -2317,126 +2051,56 @@ function executeSpell({
 
     for (const t of affected) {
       const prevVal = t.buffValues[buffKey] || 0;
+      if (spell.power <= prevVal) continue;
+      const delta = spell.power - prevVal;
       const hadBuff = t.activeBuffs.has(buffKey);
+      t.activeBuffs.add(buffKey);
+      t.buffValues[buffKey] = spell.power;
+      newlyBuffed++;
 
       if (spell.id === 'arrow_fend') {
-        if (!hadBuff) {
-          t.activeBuffs.add('arrow_fend');
-          t.arrowFend = true;
-          t.def += Math.max(2, Math.floor(spell.power * 0.4));
-          t.buffValues.arrow_fend = spell.power;
-          newlyBuffed++;
-        }
+        t.arrowFend = true;
+        t.def += Math.max(2, Math.floor(spell.power * 0.4));
       } else if (spell.id === 'fog_warriors') {
-        if (!hadBuff) {
-          t.activeBuffs.add('fog_warriors');
-          t.fogWarriors = true;
-          t.traits.add('glamour');
-          t.buffValues.fog_warriors = spell.power;
-          newlyBuffed++;
-        }
+        t.fogWarriors = true;
+        t.traits.add('glamour');
       } else if (spell.id === 'liquid_body') {
-        if (!hadBuff) {
-          t.activeBuffs.add('liquid_body');
-          t.liquidBody = true;
-          t.buffValues.liquid_body = spell.power;
-          newlyBuffed++;
-        }
+        t.liquidBody = true;
       } else if (spell.id === 'mirror_image') {
-        if (!hadBuff) {
-          t.activeBuffs.add('mirror_image');
-          t.def += spell.power;
-          t.traits.add('glamour');
-          t.buffValues.mirror_image = spell.power;
-          newlyBuffed++;
-        }
+        t.def += spell.power;
+        t.traits.add('glamour');
       } else if (spell.id === 'antimagic') {
-        if (spell.power > prevVal) {
-          t.mr += spell.power - prevVal;
-          t.buffValues.antimagic = spell.power;
-          t.activeBuffs.add('antimagic');
-          newlyBuffed++;
-        }
+        t.mr += delta;
       } else if (spell.id === 'frost_armor') {
-        if (!hadBuff) {
-          t.activeBuffs.add('frost_armor');
-          t.frostWard = true;
-          t.coldRes += 35;
-          const prevProt = t.buffValues.prot_buff || 0;
-          if (spell.power > prevProt) {
-            t.prot += spell.power - prevProt;
-            t.buffValues.prot_buff = spell.power;
-            t.activeBuffs.add('prot_buff');
-          }
-          t.buffValues.frost_armor = spell.power;
-          newlyBuffed++;
+        t.frostWard = true;
+        t.coldRes += 35;
+        const prevProt = t.buffValues.prot_buff || 0;
+        if (spell.power > prevProt) {
+          t.prot += spell.power - prevProt;
+          t.buffValues.prot_buff = spell.power;
+          t.activeBuffs.add('prot_buff');
         }
+      } else if (spell.id === 'wind_guide') {
+        t.prec += spell.power;
+        t.att += Math.ceil(spell.power * 0.5);
       } else if (spell.effect === 'prot_buff') {
-        if (spell.power > prevVal) {
-          t.prot += spell.power - prevVal;
-          t.buffValues[buffKey] = spell.power;
-          t.activeBuffs.add(buffKey);
-          newlyBuffed++;
-        }
+        t.prot += delta;
       } else if (spell.effect === 'att_buff') {
-        if (spell.id === 'wind_guide') {
-          if (!hadBuff) {
-            t.prec += spell.power;
-            t.att += Math.ceil(spell.power * 0.5);
-            t.buffValues[buffKey] = spell.power;
-            t.activeBuffs.add(buffKey);
-            newlyBuffed++;
-          }
-        } else {
-          const gain = spell.power;
-          if (gain > prevVal) {
-            const delta = gain - prevVal;
-            t.att += delta;
-            t.str += delta;
-            if (spell.id === 'divine_blessing' && !hadBuff && t.morale < 40) {
-              t.morale += 2;
-            }
-            t.buffValues[buffKey] = gain;
-            t.activeBuffs.add(buffKey);
-            newlyBuffed++;
-          }
-        }
+        t.att += delta;
+        t.str += delta;
+        if (spell.id === 'divine_blessing' && !hadBuff && t.morale < 40) t.morale += 2;
       } else if (spell.effect === 'regen_buff') {
-        if (spell.power > prevVal) {
-          t.regenPct = Math.max(t.regenPct, spell.power);
-          t.buffValues[buffKey] = spell.power;
-          t.activeBuffs.add(buffKey);
-          newlyBuffed++;
-        }
+        t.regenPct = Math.max(t.regenPct, spell.power);
       } else if (spell.effect === 'fire_shield') {
-        if (spell.power > prevVal) {
-          t.fireShieldPower = Math.max(t.fireShieldPower, spell.power);
-          t.buffValues[buffKey] = spell.power;
-          t.activeBuffs.add(buffKey);
-          newlyBuffed++;
-        }
+        t.fireShieldPower = Math.max(t.fireShieldPower, spell.power);
       } else if (spell.effect === 'blood_vengeance') {
-        if (!hadBuff) {
-          t.bloodReflect = Math.max(t.bloodReflect, 0.35);
-          t.buffValues[buffKey] = 35;
-          t.activeBuffs.add(buffKey);
-          newlyBuffed++;
-        }
+        t.bloodReflect = Math.max(t.bloodReflect, 0.35);
       }
     }
 
-    if (enchKey && activeBattleEnchantments) {
-      activeBattleEnchantments.set(enchKey, {
-        spell,
-        isGlobal: false,
-        casterSide: caster.side,
-        casterId: caster.id,
-        casterName: caster.name,
-        roundCast: round,
-      });
-    }
+    if (enchKey) activeBattleEnchantments.set(enchKey, { spell, isGlobal: false });
 
-    if (affected[0] && affected[0].id !== caster.id) {
+    if (affected[0].id !== caster.id) {
       setUnitHeading(caster, affected[0].x - caster.x, affected[0].y - caster.y);
     }
     effects.push({
@@ -2459,24 +2123,13 @@ function executeSpell({
         : spell.effect === 'prot_buff'
         ? `+${spell.power} PROT`
         : undefined;
-    const buffEntry = {
-      round,
-      category: 'spell',
-      unitIds: [caster.id, ...affected.map((u) => u.id)],
-      text: `${caster.name} casts ${spell.name}, empowering ${newlyBuffed > 0 ? newlyBuffed : affected.length} allies.`,
-      detail: buffDetail,
-    };
-    logs.push(buffEntry);
-    logs.recordUnit?.(caster.id, buffEntry);
+    announce(
+      [caster.id, ...affected.map((u) => u.id)],
+      `${caster.name} casts ${spell.name}, empowering ${newlyBuffed > 0 ? newlyBuffed : affected.length} allies.`,
+      buffDetail
+    );
     for (const u of affected) {
-      if (u.id === caster.id) continue;
-      logs.recordUnit?.(u.id, {
-        round,
-        category: 'spell',
-        unitIds: [u.id, caster.id],
-        text: `Empowered by ${caster.name}'s ${spell.name}.`,
-        detail: buffDetail,
-      });
+      if (u.id !== caster.id) note(u, `Empowered by ${caster.name}'s ${spell.name}.`, buffDetail);
     }
     return true;
   }
@@ -2501,14 +2154,9 @@ function executeSpell({
         t.fatigue = Math.max(0, t.fatigue - 28);
       }
       if (t.id !== caster.id && (healAmt > 0 || spell.id === 'relief')) {
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, caster.id],
-          text: healAmt > 0
-            ? `${caster.name}'s ${spell.name} restores +${healAmt} HP.`
-            : `${caster.name}'s ${spell.name} relieves fatigue.`,
-        });
+        note(t, healAmt > 0
+          ? `${caster.name}'s ${spell.name} restores +${healAmt} HP.`
+          : `${caster.name}'s ${spell.name} relieves fatigue.`);
       }
     }
     effects.push({
@@ -2520,21 +2168,16 @@ function executeSpell({
       color: pColor,
       text: totalHealed > 0 ? `+${totalHealed} HP` : 'RESTORE',
     });
-    const healEntry = {
-      round,
-      category: 'spell',
-      unitIds: [caster.id, ...targets.map((t) => t.id)],
-      text: `${caster.name} casts ${spell.name}, restoring ${totalHealed} HP across ${targets.length} unit(s).`,
-    };
-    logs.push(healEntry);
-    logs.recordUnit?.(caster.id, healEntry);
+    announce(
+      [caster.id, ...targets.map((t) => t.id)],
+      `${caster.name} casts ${spell.name}, restoring ${totalHealed} HP across ${targets.length} unit(s).`
+    );
     return true;
   }
 
   // --- UNIQUE GLOBAL BATTLEFIELD ENCHANTMENTS (Non-Stacking, Per-Round Pulse) ---
   if (isGlobalBattleEnchantment(spell)) {
-    const anchor = enemiesInRange[0] || enemies[0];
-    if (!anchor) return false;
+    const anchor = enemiesInRange[0];
     setUnitHeading(caster, anchor.x - caster.x, anchor.y - caster.y);
     const impact = effects.length;
     effects.push({
@@ -2547,35 +2190,12 @@ function executeSpell({
       color: pColor,
       path: spell.path,
       aoe: Math.max(2, Math.min(5, spell.aoe || 4)),
-      heavy: Boolean(!spell.fatigueOnly && spell.effect !== 'fear_debuff'),
+      heavy: !spell.fatigueOnly && spell.effect !== 'fear_debuff',
     });
 
-    const ench = {
-      spell,
-      isGlobal: true,
-      casterSide: caster.side,
-      casterId: caster.id,
-      casterName: caster.name,
-      pathLvl,
-      factionId: sideSpec.factionId,
-      spellDmgMult: caster.spellDmgMult || 1.0,
-      shockSpellDmgMult: caster.shockSpellDmgMult || 1.2,
-      roundCast: round,
-    };
-    if (enchKey && activeBattleEnchantments) {
-      activeBattleEnchantments.set(enchKey, ench);
-    }
-
-    const res = applyBattlefieldEnchantmentPulse(ench, {
-      field,
-      combatants: allCombatants,
-      round,
-      rng,
-      effects,
-      logs,
-      isInitial: true,
-      impact,
-    });
+    const ench = { spell, isGlobal: true, caster, pathLvl, factionId: sideSpec.factionId, roundCast: round };
+    activeBattleEnchantments.set(enchKey, ench);
+    const res = applyBattlefieldEnchantmentPulse(ench, { field, combatants: allCombatants, round, rng, effects, logs, impact });
 
     let msg = `${caster.name} invokes Battlefield Enchantment: ${spell.name}`;
     if (res.affected > 0) msg += ` (${res.affected} foes affected`;
@@ -2584,21 +2204,15 @@ function executeSpell({
     if (res.affected > 0) msg += ')';
     else msg += ' (enemies immune!)';
 
-    const enchEntry = {
-      round,
-      category: 'spell',
-      unitIds: [caster.id, ...enemies.map((e) => e.id)],
-      text: msg,
-      detail: 'Battlefield Enchantment — unique, non-stacking, pulses each round',
-    };
-    logs.push(enchEntry);
-    logs.recordUnit?.(caster.id, enchEntry);
+    announce(
+      [caster.id, ...enemies.map((e) => e.id)],
+      msg,
+      'Battlefield Enchantment — unique, non-stacking, pulses each round'
+    );
     return true;
   }
 
   // --- OFFENSIVE EVOCATION / DEBUFF / CONTROL ---
-  if (enemiesInRange.length === 0) return false;
-
   // Choose priority target strictly from enemiesInRange
   let primaryTarget = enemiesInRange[0];
   if ((spell.aoe || 0) <= 1) {
@@ -2644,9 +2258,7 @@ function executeSpell({
   }
   if (hitTargets.length === 0) return false;
 
-  if (isCataclysmicEvocation(spell) && roundCataclysmCasts) {
-    roundCataclysmCasts.add(`${caster.side}:${spell.id}`);
-  }
+  if (isCataclysmicEvocation(spell)) roundCataclysmCasts.add(`${caster.side}:${spell.id}`);
 
   setUnitHeading(caster, primaryTarget.x - caster.x, primaryTarget.y - caster.y);
   const impact = effects.length;
@@ -2660,7 +2272,7 @@ function executeSpell({
     color: pColor,
     path: spell.path,
     aoe: Math.max(1, Math.min(5, spell.aoe || 1)),
-    heavy: Boolean((spell.aoe || 0) >= 2 && !spell.fatigueOnly && spell.effect !== 'web' && spell.effect !== 'fear_debuff'),
+    heavy: (spell.aoe || 0) >= 2 && spell.effect !== 'web' && spell.effect !== 'fear_debuff',
   });
 
   let totalDmg = 0;
@@ -2673,7 +2285,7 @@ function executeSpell({
     dmgMult *= caster.spellDmgMult;
   }
   if ((spell.path === 'A' || spell.dmgType === 'shock') && sideSpec.factionId === 'aethel') {
-    dmgMult *= caster.shockSpellDmgMult || 1.2;
+    dmgMult *= caster.shockSpellDmgMult;
   }
 
   for (const t of hitTargets) {
@@ -2694,13 +2306,7 @@ function executeSpell({
       }
       if (penRoll < mrRoll) {
         resistedCount++;
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, caster.id],
-          text: `${t.name} resists ${caster.name}'s ${spell.name} (MR).`,
-          detail: mrDetail,
-        });
+        note(t, `${t.name} resists ${caster.name}'s ${spell.name} (MR).`, mrDetail);
         continue;
       }
     }
@@ -2712,13 +2318,7 @@ function executeSpell({
       totalKills++;
       caster.damageDealt += dmg;
       caster.kills++;
-      logs.recordUnit?.(t.id, {
-        round,
-        category: 'spell',
-        unitIds: [t.id, caster.id],
-        text: `${t.name} is struck by ${caster.name}'s ${spell.name} ⇒ SOUL SLAIN! [SLAIN]`,
-        detail: sampleDetail || undefined,
-      });
+      note(t, `${t.name} is struck by ${caster.name}'s ${spell.name} ⇒ SOUL SLAIN! [SLAIN]`, sampleDetail || undefined);
       effects.push({ type: 'hit', unitId: t.id, dmg, impact, heavy: true, x1: t.x, y1: t.y, x2: t.x, y2: t.y, color: pColor, text: 'SOUL SLAY!' });
       slay(field, t, effects, 'death', impact);
       continue;
@@ -2730,32 +2330,12 @@ function executeSpell({
         t.webTurns = dur;
         t.webImmuneTurns = dur + 3;
         t.def = Math.max(2, t.def - 3);
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, caster.id],
-          text: `${t.name} is entangled by ${caster.name}'s ${spell.name} (${dur}r, -3 Def).`,
-        });
+        note(t, `${t.name} is entangled by ${caster.name}'s ${spell.name} (${dur}r, -3 Def).`);
       }
       continue;
     }
 
     if (spell.effect === 'fear_debuff') {
-      if (spell.id === 'blood_rain') {
-        // Dominions 6 Blood Rain: causes exhaustion and a -2 morale malus rather than instant AoE routs
-        applyFatigue(t, 16, effects);
-        if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.bloodRainDebuffed) {
-          t.morale = Math.max(4, t.morale - 2);
-          t.bloodRainDebuffed = true;
-        }
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, caster.id],
-          text: `${t.name} is drenched by ${caster.name}'s ${spell.name} (+16 fatigue, -2 morale).`,
-        });
-        continue;
-      }
       if (!t.traits.has('mindless') && !t.fearImmune && t.morale < 40 && !t.fearCooldown) {
         const leaderBonus = enemies.some((e) => e.alive && !e.routing && !e.unconscious && (e.isCommander || e.isPretender)) ? 2 : 0;
         const mRoll = t.morale + leaderBonus + rng.drn();
@@ -2764,7 +2344,7 @@ function executeSpell({
         if (mRoll < dc) {
           t.routing = true;
           effects.push({ type: 'rout', x1: t.x, y1: t.y, x2: t.x, y2: t.y, text: 'TERROR!' });
-          logs.recordUnit?.(t.id, {
+          logs.recordUnit(t.id, {
             round,
             category: 'morale',
             unitIds: [t.id, caster.id],
@@ -2777,22 +2357,12 @@ function executeSpell({
     }
 
     if (spell.effect === 'fatigue_debuff') {
-      const isPureFatigue = Boolean(spell.fatigueOnly || spell.id === 'rigor_mortis');
-      const isInanimate = t.traits.has('undead') ||
-        ['golem', 'automaton', 'monolith', 'colossus'].includes(t.spriteArchetype);
-      const fatSkip = spell.id === 'rigor_mortis' && isInanimate;
-      let fatGain = 0;
-      if (!fatSkip) {
-        const res = spell.dmgType ? getElementalResistance(t, spell.dmgType) : 0;
-        fatGain = Math.round((14 + spell.power * 0.9) * (1 - res / 100));
-        applyFatigue(t, fatGain, effects, impact);
-        if (spell.id === 'shatter_armor') {
-          t.protPenalty += 4;
-        }
-      }
+      const res = getElementalResistance(t, spell.dmgType);
+      const fatGain = Math.round((14 + spell.power * 0.9) * (1 - res / 100));
+      applyFatigue(t, fatGain);
+      if (spell.id === 'shatter_armor') t.protPenalty += 4;
       let raw = 0;
-      if (!isPureFatigue && spell.dmgType && spell.power >= 10 && !fatSkip) {
-        const res = getElementalResistance(t, spell.dmgType);
+      if (spell.dmgType && spell.power >= 10) {
         const drnD = rng.drn(true);
         const drnP = rng.drn(true);
         const { protRoll } = computeProtRoll(Math.max(0, t.prot - t.protPenalty), drnP.total, {
@@ -2802,40 +2372,15 @@ function executeSpell({
         });
         raw = Math.round(Math.max(0, spell.power + drnD.total - protRoll) * (1 - res / 100) * t.aoeDmgMult);
         if (raw > 0) {
-          t.hp -= raw;
           totalDmg += raw;
-          caster.damageDealt += raw;
-          if (hitTargets.length <= 12 || t === primaryTarget) {
-            effects.push({
-              type: 'hit',
-              unitId: t.id,
-              dmg: raw,
-              impact,
-              heavy: raw >= 14,
-              x1: t.x,
-              y1: t.y,
-              x2: t.x,
-              y2: t.y,
-              color: pColor,
-              text: `-${raw}`,
-            });
-          }
-          if (t.hp <= 0) {
-            slay(field, t, effects, spell.dmgType, impact);
-            totalKills++;
-            caster.kills++;
-          }
+          const show = hitTargets.length <= 12 || t === primaryTarget;
+          if (dealSpellDamage(field, caster, t, raw, effects, { impact, heavy: raw >= 14, color: pColor, kind: spell.dmgType, show })) totalKills++;
         }
       }
-      if (!fatSkip && (raw > 0 || fatGain > 0)) {
-        logs.recordUnit?.(t.id, {
-          round,
-          category: 'spell',
-          unitIds: [t.id, caster.id],
-          text: raw > 0
-            ? `${t.name} hit by ${caster.name}'s ${spell.name} ⇒ ${raw} DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}`
-            : `${t.name} sapped by ${caster.name}'s ${spell.name} (+${fatGain} fatigue).`,
-        });
+      if (raw > 0 || fatGain > 0) {
+        note(t, raw > 0
+          ? `${t.name} hit by ${caster.name}'s ${spell.name} ⇒ ${raw} DMG, +${fatGain} fatigue${!t.alive ? ' [SLAIN]' : ''}`
+          : `${t.name} sapped by ${caster.name}'s ${spell.name} (+${fatGain} fatigue).`);
       }
       continue;
     }
@@ -2868,12 +2413,12 @@ function executeSpell({
       if (cRes < 85) {
         t.chillPenalty = Math.max(t.chillPenalty, 2);
         t.chilledThisRound = Math.max(t.chilledThisRound || 0, 2);
-        applyFatigue(t, Math.round(14 * (1 - cRes / 100)), effects);
+        applyFatigue(t, Math.round(14 * (1 - cRes / 100)));
       }
-    } else if (spell.id === 'thunder_strike' || spell.id === 'battle_storm') {
+    } else if (spell.id === 'thunder_strike') {
       const sRes = getElementalResistance(t, 'shock');
       if (sRes < 85) {
-        applyFatigue(t, Math.round(16 * (1 - sRes / 100)), effects);
+        applyFatigue(t, Math.round(16 * (1 - sRes / 100)));
         if (rng.chance(0.45 * (1 - sRes / 100))) {
           t.stunTurns = Math.max(t.stunTurns, 1);
         }
@@ -2881,40 +2426,21 @@ function executeSpell({
     }
 
     if (dmg > 0) {
-      t.hp -= dmg;
       totalDmg += dmg;
-      caster.damageDealt += dmg;
-      if (hitTargets.length <= 16 || t === primaryTarget) {
-        effects.push({
-          type: 'hit',
-          unitId: t.id,
-          dmg,
-          impact,
-          heavy: Boolean((spell.aoe || 0) >= 2 || dmg >= 14),
-          x1: t.x,
-          y1: t.y,
-          x2: t.x,
-          y2: t.y,
-          color: pColor,
-          text: `-${dmg}`,
-        });
-      }
+      if (dealSpellDamage(field, caster, t, dmg, effects, {
+        impact,
+        heavy: (spell.aoe || 0) >= 2 || dmg >= 14,
+        color: pColor,
+        kind: spell.id === 'earthquake' ? 'crushed' : spell.dmgType,
+        show: hitTargets.length <= 16 || t === primaryTarget,
+      })) totalKills++;
       if (spell.effect === 'life_drain') {
         const heal = Math.min(caster.maxHp - caster.hp, Math.round(dmg * 0.45));
         if (heal > 0) caster.hp += heal;
       }
-      if (t.hp <= 0) {
-        slay(field, t, effects, spell.id === 'earthquake' ? 'crushed' : spell.dmgType, impact);
-        totalKills++;
-        caster.kills++;
-      }
-      logs.recordUnit?.(t.id, {
-        round,
-        category: 'spell',
-        unitIds: [t.id, caster.id],
-        text: `${t.name} struck by ${caster.name}'s ${spell.name} ⇒ ${dmg} DMG!${!t.alive ? ' [SLAIN]' : ''}`,
-        detail: `${(spell.dmgType || spell.path || 'magic').toUpperCase()} Roll ${rawRoll} vs Prot ${protRoll}${res ? ` (Res ${res}%)` : ''}`,
-      });
+      note(t,
+        `${t.name} struck by ${caster.name}'s ${spell.name} ⇒ ${dmg} DMG!${!t.alive ? ' [SLAIN]' : ''}`,
+        `${(spell.dmgType || spell.path || 'magic').toUpperCase()} Roll ${rawRoll} vs Prot ${protRoll}${res ? ` (Res ${res}%)` : ''}`);
     }
   }
 
@@ -2926,15 +2452,7 @@ function executeSpell({
   if (spell.effect === 'web') msg += ` (entangled!)`;
   if (spell.effect === 'fatigue_debuff' && totalDmg === 0) msg += ` (sapped stamina!)`;
 
-  const spellEntry = {
-    round,
-    category: 'spell',
-    unitIds: [caster.id, ...hitTargets.map((t) => t.id)],
-    text: msg,
-    detail: sampleDetail || undefined,
-  };
-  logs.push(spellEntry);
-  logs.recordUnit?.(caster.id, spellEntry);
+  announce([caster.id, ...hitTargets.map((t) => t.id)], msg, sampleDetail || undefined);
   return true;
 }
 
@@ -2946,6 +2464,12 @@ function missileReach(unit) {
   // Batteries can open from the rear; bows join as the lines advance.
   return unit.weapon.range * (unit.role === 'siege' ? 4.3 : 2.4);
 }
+
+// Colour and magic path of a glowing projectile by damage type.
+const ORB_LOOKS = {
+  fire: ['#ff9044', 'F'], cold: ['#6eb8f5', 'W'], shock: ['#88d8ff', 'A'],
+  poison: ['#84e06c', 'N'], death: ['#b488ff', 'D'],
+};
 
 function classifyRangedProjectile(atk, w, activeType) {
   const name = String(w.name || '');
@@ -2974,18 +2498,7 @@ function classifyRangedProjectile(atk, w, activeType) {
     return { type: 'bolt', proj: 'bolt', color: '#e8d8b6', heavy: heavyAoE };
   }
   if (isMagicProj) {
-    const color = activeType === 'fire' ? '#ff9044'
-      : activeType === 'cold' ? '#6eb8f5'
-      : activeType === 'shock' ? '#88d8ff'
-      : activeType === 'poison' ? '#84e06c'
-      : activeType === 'death' ? '#b488ff'
-      : '#d2b0ff';
-    const path = activeType === 'fire' ? 'F'
-      : activeType === 'cold' ? 'W'
-      : activeType === 'shock' ? 'A'
-      : activeType === 'poison' ? 'N'
-      : activeType === 'death' ? 'D'
-      : 'S';
+    const [color, path] = ORB_LOOKS[activeType] || ['#d2b0ff', 'S'];
     return { type: 'spell', proj: 'orb', color, path, heavy: Boolean(heavyAoE || w.dmg >= 22) };
   }
   if (/javelin|spear|harpoon|axe|pilum|lance|trident|glaive/i.test(name)) {
@@ -3004,7 +2517,7 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
   if ((w.reload || 0) > 1) atk.reloadCd = w.reload;
   atk.action = 'ranged';
   setUnitHeading(atk, target.x - atk.x, target.y - atk.y);
-  applyFatigue(atk, Math.max(1, Math.floor(atk.enc * (atk.halfFatigue ? 0.25 : 0.5))), effects);
+  applyFatigue(atk, Math.max(1, Math.floor(atk.enc * (atk.halfFatigue ? 0.25 : 0.5))));
 
   // Exact Dominions 6 Ranged Precision & Discrete Tile-Scatter
   // Firing into an engaged melee adjacent to friendly troops suffers -2 Precision.
@@ -3152,7 +2665,7 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
     }
 
     if (activeType === 'blunt' && hitLoc === 'head') {
-      applyFatigue(def, 6, effects, impact);
+      applyFatigue(def, 6);
     }
 
     def.hp -= hpDmg;
@@ -3185,7 +2698,7 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
       text: `${atk.name} hits ${def.name} with ${w.name}${locTag}${strayTag} ⇒ ${hpDmg} DMG${!def.alive ? ' [SLAIN]' : ''}`,
       detail: `${activeType.toUpperCase()} Dmg ${dmgBase}+DRN(${drnDmg.total})=${dmgRoll} vs Prot ${protRoll} (Dev ${scatter.deviation})`,
     };
-    logs.recordUnit?.(rangedEntry.unitIds, rangedEntry);
+    logs.recordUnit(rangedEntry.unitIds, rangedEntry);
     if (logCounterRef.count < 3 && (hpDmg >= 8 || !def.alive || w.aoe > 0 || isCrit)) {
       logCounterRef.count++;
       logs.push(rangedEntry);
@@ -3237,7 +2750,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
       const repelTarget = 10 + drnM2.total + Math.floor(margin / 2) + phalanxBonus;
 
       if (atkMoraleRoll < repelTarget) {
-        applyFatigue(atk, Math.max(1, Math.floor(atk.enc * 0.5)), effects);
+        applyFatigue(atk, Math.max(1, Math.floor(atk.enc * 0.5)));
         effects.push({
           type: 'repel',
           x1: def.x,
@@ -3253,7 +2766,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
           text: `${def.name} repels ${atk.name} with ${guard.name}!`,
           detail: `Len ${guard.length} vs ${w.length}, Repel ${repelAtt} vs ${repelDef}`,
         };
-        logs.recordUnit?.(repelEntry.unitIds, repelEntry);
+        logs.recordUnit(repelEntry.unitIds, repelEntry);
         if (meleeLogCounterRef.count < 7) {
           meleeLogCounterRef.count++;
           logs.push(repelEntry);
@@ -3275,7 +2788,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
 
   // Pay attack fatigue immediately (can trigger KO at >= 100!). Extra weapons are part of the same attack.
   if (!atk.extraArms.includes(w)) {
-    applyFatigue(atk, Math.max(1, Math.round(atk.enc * (atk.halfFatigue ? 0.5 : 1))), effects);
+    applyFatigue(atk, Math.max(1, Math.round(atk.enc * (atk.halfFatigue ? 0.5 : 1))));
   }
 
   // 3. Ethereal / Glamour / Fog Warriors Evasion Check
@@ -3412,7 +2925,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
     def.att = Math.max(1, def.att - 2);
     def.def = Math.max(1, def.def - 2);
   } else if (activeType === 'blunt' && hitLoc === 'head') {
-    applyFatigue(def, 6, effects, slashImpact);
+    applyFatigue(def, 6);
   }
 
   def.hp -= hpDmg;
@@ -3466,7 +2979,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
   if (def.frostWard && atk.alive && !atk.traits.has('cold_immune') && !atk.traits.has('cold_res') && (atk.coldRes || 0) < 100) {
     atk.chillPenalty = Math.max(atk.chillPenalty, 2);
     atk.chilledThisRound = Math.max(atk.chilledThisRound || 0, 2);
-    applyFatigue(atk, 5, effects, slashImpact);
+    applyFatigue(atk, 5);
   }
 
   // Death check
@@ -3486,7 +2999,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
     text: `${atk.name} strikes ${def.name} (${w.name}${locTag}) [${tag}] ⇒ ${hpDmg} DMG!${killed ? ' [SLAIN]' : ''}`,
     detail: `${activeType.toUpperCase()} Att ${atkSkill}+DRN(${drnA.total})=${attRoll} vs Def ${defSkill}+DRN(${drnD.total})=${baseDef} | Dmg ${dmgBase}+DRN(${drnDmg.total})=${dmgRoll} vs ${hitLoc} Prot ${effProt}+DRN(${drnProt.total})=${protRoll}`,
   };
-  logs.recordUnit?.(meleeEntry.unitIds, meleeEntry);
+  logs.recordUnit(meleeEntry.unitIds, meleeEntry);
   if (meleeLogCounterRef.count < 7 && (killed || isCrit || hpDmg >= 10 || atk.isCommander || def.isCommander || atk.isPretender || def.isPretender)) {
     meleeLogCounterRef.count++;
     logs.push(meleeEntry);
@@ -3524,7 +3037,7 @@ function resolveMeleeStrike(atk, def, field, round, rng, effects, logs, meleeLog
           slay(field, splashTarget, effects, atk.traits.has('trample') ? 'crushed' : activeType, slashImpact);
           atk.kills++;
         }
-        logs.recordUnit?.([atk.id, splashTarget.id], {
+        logs.recordUnit([atk.id, splashTarget.id], {
           round,
           category: 'melee',
           unitIds: [atk.id, splashTarget.id],
@@ -3686,29 +3199,16 @@ function collectUnitDynamicStats(u, round, activeBattleEnchantments) {
     mods.push(label);
   };
 
-  if (u.startModifiers) {
-    for (const m of u.startModifiers) pushMod(m);
-  }
-  if (u.activeBuffs) {
-    for (const key of u.activeBuffs) {
-      if (key === 'bless') {
-        pushMod('+Blessed');
-      } else if (key === 'prot_buff' && u.buffValues?.prot_buff) {
-        pushMod(`+Armor (+${u.buffValues.prot_buff} Prot)`);
-      } else if (key === 'att_buff' && u.buffValues?.att_buff) {
-        pushMod(`+Battle Might (+${u.buffValues.att_buff} Str/Att)`);
-      } else if (key === 'antimagic' && u.buffValues?.antimagic) {
-        pushMod(`+Antimagic (+${u.buffValues.antimagic} MR)`);
-      } else if (key === 'wind_guide' && u.buffValues?.wind_guide) {
-        pushMod(`+Wind Guide (+${u.buffValues.wind_guide} Prec)`);
-      } else if (key === 'regen_buff' && u.buffValues?.regen_buff) {
-        pushMod(`+Regeneration (${Math.min(15, u.regenPct)}%)`);
-      } else if (key === 'fire_shield' && u.fireShieldPower > 0) {
-        pushMod(`+Fire Shield (${u.fireShieldPower})`);
-      } else {
-        pushMod(BUFF_DISPLAY_LABELS[key] || `+${key}`);
-      }
-    }
+  for (const m of u.startModifiers) pushMod(m);
+  for (const key of u.activeBuffs) {
+    if (key === 'bless') pushMod('+Blessed');
+    else if (key === 'prot_buff') pushMod(`+Armor (+${u.buffValues.prot_buff} Prot)`);
+    else if (key === 'att_buff') pushMod(`+Battle Might (+${u.buffValues.att_buff} Str/Att)`);
+    else if (key === 'antimagic') pushMod(`+Antimagic (+${u.buffValues.antimagic} MR)`);
+    else if (key === 'wind_guide') pushMod(`+Wind Guide (+${u.buffValues.wind_guide} Prec)`);
+    else if (key === 'regen_buff') pushMod(`+Regeneration (${Math.min(15, u.regenPct)}%)`);
+    else if (key === 'fire_shield') pushMod(`+Fire Shield (${u.fireShieldPower})`);
+    else pushMod(BUFF_DISPLAY_LABELS[key] || `+${key}`);
   }
   if (u.berserkActive) pushMod('+Berserk (+3 Str/Att, -2 Def)');
   if (u.inCommunion) {
@@ -3739,17 +3239,12 @@ function collectUnitDynamicStats(u, round, activeBattleEnchantments) {
   if (u.bloodRainDebuffed) pushMod('-Blood Rain (-2 Morale)');
   if (u.groundedByStorm) pushMod('-Grounded (Tempest)');
 
-  if (activeBattleEnchantments && activeBattleEnchantments.size > 0) {
-    for (const ench of activeBattleEnchantments.values()) {
-      if (!ench.isGlobal || ench.casterSide === u.side) continue;
-      if ((ench.spell.id === 'rigor_mortis' || ench.spell.id === 'foul_vapors' || ench.spell.id === 'blood_rain') && isInanimateUnit(u)) {
-        continue;
-      }
-      if (ench.spell.id === 'heat_from_hell' && getElementalResistance(u, 'fire') >= 100) {
-        continue;
-      }
-      pushMod(`-${ench.spell.name}`);
-    }
+  for (const ench of activeBattleEnchantments.values()) {
+    if (!ench.isGlobal || ench.caster.side === u.side) continue;
+    const id = ench.spell.id;
+    if ((id === 'rigor_mortis' || id === 'foul_vapors' || id === 'blood_rain') && isInanimateUnit(u)) continue;
+    if (id === 'heat_from_hell' && getElementalResistance(u, 'fire') >= 100) continue;
+    pushMod(`-${ench.spell.name}`);
   }
 
   return {
@@ -3774,7 +3269,7 @@ function collectUnitDynamicStats(u, round, activeBattleEnchantments) {
   };
 }
 
-function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantments = null) {
+function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantments) {
   let attackerAlive = 0;
   let defenderAlive = 0;
   let attackerSummonsAlive = 0;
@@ -3798,7 +3293,6 @@ function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantment
         else defenderAlive += heads;
       }
     }
-    const dyn = collectUnitDynamicStats(u, round, activeBattleEnchantments);
     units[i] = {
       id: u.id,
       side: u.side,
@@ -3818,24 +3312,7 @@ function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantment
       maxHp: Math.round(u.maxHp),
       fatigue: Math.round(u.fatigue),
       morale: u.morale,
-      att: dyn.att,
-      def: dyn.def,
-      str: dyn.str,
-      prot: dyn.prot,
-      mr: dyn.mr,
-      prec: dyn.prec,
-      ap: dyn.ap,
-      dmg: dyn.dmg,
-      ammo: dyn.ammo,
-      reloadCd: dyn.reloadCd,
-      regenPct: dyn.regenPct,
-      fireRes: dyn.fireRes,
-      coldRes: dyn.coldRes,
-      shockRes: dyn.shockRes,
-      poisonRes: dyn.poisonRes,
-      communionBoost: dyn.communionBoost,
-      damageDealt: dyn.damageDealt,
-      mods: dyn.mods,
+      ...collectUnitDynamicStats(u, round, activeBattleEnchantments),
       kills: u.kills || 0,
       routing: u.routing,
       alive: u.alive,
@@ -3854,11 +3331,9 @@ function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantment
     if (u.deathKind) units[i].deathKind = u.deathKind;
     if (!isActive) u.finalFrame = units[i];
   }
-  const activeEnchantments = activeBattleEnchantments
-    ? Array.from(activeBattleEnchantments.values())
-        .filter((e) => e.isGlobal)
-        .map((e) => e.spell.name)
-    : [];
+  const activeEnchantments = [...activeBattleEnchantments.values()]
+    .filter((e) => e.isGlobal)
+    .map((e) => e.spell.name);
   return {
     round,
     attackerAlive,
@@ -3878,7 +3353,7 @@ function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantment
 // Survivor Summary Mapper (Maps Combatants Back to Strategic Armies)
 // ---------------------------------------------------------------------------
 
-function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, builtInfo = null) {
+function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, builtInfo) {
   const byArmy = new Map();
   const initArmy = (armyId) => {
     if (!byArmy.has(armyId)) {
@@ -3905,6 +3380,21 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
 
   let survivedCount = 0;
   const nonArmyCounts = new Map();
+  const addTroops = (armyId, unitId, count) => {
+    const counts = armyId ? initArmy(armyId).squadCounts : nonArmyCounts;
+    counts.set(unitId, (counts.get(unitId) || 0) + count);
+  };
+  const addCommander = (armyId, subCommanderIndex, unitId, hp) => {
+    if (!armyId) {
+      addTroops(null, unitId, 1);
+    } else if (subCommanderIndex >= 0) {
+      initArmy(armyId).subCommanders.push({ subCommanderIndex, unitId, hp });
+    } else {
+      const entry = initArmy(armyId);
+      entry.commanderAlive = true;
+      entry.commanderHp = hp;
+    }
+  };
 
   for (const u of combatants) {
     if (u.side !== side || u.isSummon || !u.alive) continue;
@@ -3912,118 +3402,55 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
     // Real pursuit happens on the battlefield until fleeing units exit the map;
     // only apply fallback 25% pursuit loss if MAX_ROUNDS ended a battle mid-pursuit.
     const truncatedPursuit = !sideWon && u.routing && !u.fled;
-    let survivingHeads = 0;
+    let survivingHeads = 1;
     if (u.headCount === 1) {
-      if (truncatedPursuit && !u.isPretender && rng.chance(0.25)) {
-        survivingHeads = 0;
-      } else {
-        survivingHeads = 1;
-      }
+      if (truncatedPursuit && !u.isPretender && rng.chance(0.25)) continue;
     } else {
       const hpFrac = clamp(u.hp / Math.max(1, u.maxHp), 0.1, 1);
       survivingHeads = Math.max(1, Math.min(u.headCount, Math.ceil(u.headCount * hpFrac)));
-      if (truncatedPursuit) {
-        survivingHeads = Math.max(0, Math.floor(survivingHeads * 0.75));
-      }
+      if (truncatedPursuit) survivingHeads = Math.floor(survivingHeads * 0.75);
+      if (survivingHeads <= 0) continue;
     }
-
-    if (survivingHeads <= 0) continue;
     survivedCount += survivingHeads;
 
-    if (u.armyId) {
-      const entry = initArmy(u.armyId);
-      if (u.isCommander) {
-        const persistedHp = Math.max(
-          1,
-          Math.min(u.campaignMaxHp || u.maxHp, Math.round(u.hp - (u.tempBattleHpBonus || 0)))
-        );
-        if (u.subCommanderIndex >= 0) {
-          entry.subCommanders.push({
-            subCommanderIndex: u.subCommanderIndex,
-            unitId: u.unitId,
-            hp: persistedHp,
-          });
-        } else {
-          entry.commanderAlive = true;
-          entry.commanderHp = persistedHp;
-        }
-      } else {
-        entry.squadCounts.set(u.unitId, (entry.squadCounts.get(u.unitId) || 0) + survivingHeads);
-      }
+    if (u.isCommander) {
+      const hp = Math.max(1, Math.min(u.campaignMaxHp, Math.round(u.hp - u.tempBattleHpBonus)));
+      addCommander(u.armyId, u.subCommanderIndex, u.unitId, hp);
     } else {
-      nonArmyCounts.set(u.unitId, (nonArmyCounts.get(u.unitId) || 0) + survivingHeads);
+      addTroops(u.armyId, u.unitId, survivingHeads);
     }
   }
 
   // Account for tactical reserve troops/commanders beyond MAX_ENTITIES_PER_SIDE
   // proportionally to deployed survival (100% conservation when 0 deployed casualties).
-  const reserves = builtInfo?.reserves;
-  if (reserves && (reserves.troops?.length || reserves.commanders?.length)) {
-    const deployedStart = Math.max(1, builtInfo.deployedStartCount || 1);
-    const survivalFrac = clamp(survivedCount / deployedStart, 0, 1);
-    for (const cmd of reserves.commanders || []) {
-      const alive = survivalFrac >= 1 || (sideWon && survivalFrac > 0) || rng.chance(survivalFrac);
-      if (!alive) continue;
-      survivedCount += 1;
-      const hp = Math.max(1, cmd.currentHp || cmd.unitDef?.hp || 10);
-      if (cmd.armyId) {
-        const entry = initArmy(cmd.armyId);
-        if (cmd.subCommanderIndex >= 0) {
-          entry.subCommanders.push({
-            subCommanderIndex: cmd.subCommanderIndex,
-            unitId: cmd.unitDef.id,
-            hp,
-          });
-        } else {
-          entry.commanderAlive = true;
-          entry.commanderHp = hp;
-        }
-      } else {
-        nonArmyCounts.set(cmd.unitDef.id, (nonArmyCounts.get(cmd.unitDef.id) || 0) + 1);
-      }
-    }
-    for (const sq of reserves.troops || []) {
-      const kept = survivalFrac >= 1 ? sq.count : Math.round(sq.count * survivalFrac);
-      if (kept <= 0) continue;
-      survivedCount += kept;
-      if (sq.armyId) {
-        const entry = initArmy(sq.armyId);
-        entry.squadCounts.set(sq.unitDef.id, (entry.squadCounts.get(sq.unitDef.id) || 0) + kept);
-      } else {
-        nonArmyCounts.set(sq.unitDef.id, (nonArmyCounts.get(sq.unitDef.id) || 0) + kept);
-      }
-    }
+  const { reserves, deployedStartCount } = builtInfo;
+  const survivalFrac = clamp(survivedCount / Math.max(1, deployedStartCount), 0, 1);
+  for (const cmd of reserves.commanders) {
+    const alive = survivalFrac >= 1 || (sideWon && survivalFrac > 0) || rng.chance(survivalFrac);
+    if (!alive) continue;
+    survivedCount += 1;
+    addCommander(cmd.armyId, cmd.subCommanderIndex, cmd.unitDef.id, Math.max(1, cmd.currentHp || cmd.unitDef.hp || 10));
+  }
+  for (const sq of reserves.troops) {
+    const kept = survivalFrac >= 1 ? sq.count : Math.round(sq.count * survivalFrac);
+    if (kept <= 0) continue;
+    survivedCount += kept;
+    addTroops(sq.armyId, sq.unitDef.id, kept);
   }
 
-  const armySummaries = [];
-  for (const entry of byArmy.values()) {
-    const squads = [];
-    for (const [unitId, count] of entry.squadCounts.entries()) {
-      if (count > 0) squads.push({ unitId, count });
-    }
-    armySummaries.push({
-      armyId: entry.armyId,
-      commanderAlive: entry.commanderAlive,
-      commanderHp: entry.commanderHp,
-      commanderUnitId: entry.commanderUnitId,
-      subCommanders: entry.subCommanders.sort((a, b) => a.subCommanderIndex - b.subCommanderIndex),
-      squads,
-    });
-  }
-
-  const garrisonSurvivors = [];
-  for (const [unitId, count] of nonArmyCounts.entries()) {
-    if (count > 0) garrisonSurvivors.push({ unitId, count });
-  }
-
-  return { survivedCount, armySummaries, garrisonSurvivors };
+  const listCounts = (counts) => [...counts].map(([unitId, count]) => ({ unitId, count }));
+  const armySummaries = [...byArmy.values()].map(({ squadCounts, ...army }) => {
+    army.subCommanders.sort((a, b) => a.subCommanderIndex - b.subCommanderIndex);
+    return { ...army, squads: listCounts(squadCounts) };
+  });
+  return { survivedCount, armySummaries, garrisonSurvivors: listCounts(nonArmyCounts) };
 }
 
 // ---------------------------------------------------------------------------
 // Main Entry Point: simulateBattle
 // ---------------------------------------------------------------------------
 
-const TERRAIN_BASE_HEAT = {
+export const TERRAIN_BASE_HEAT = {
   tundra: -2,
   highlands: -1,
   coast: 0,
@@ -4113,6 +3540,20 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
   allLogs.push(openingLog);
   frames.push(snapshotFrame(0, combatants, [], [openingLog], activeBattleEnchantments));
 
+  const battleInfo = {
+    id: context.battleId || `battle_${seed}`,
+    tileSize: TILE_SIZE,
+    tilesW: TILES_W,
+    tilesH: TILES_H,
+    turn: context.turn || 1,
+    provinceId: context.provinceId ?? 0,
+    provinceName: context.provinceName || 'Unknown Province',
+    terrain: context.terrain || 'plains',
+    spire: context.spire || null,
+    climateHeat: battleClimateHeat,
+  };
+  const unitMeta = () => Object.fromEntries(combatants.map((u) => [u.id, buildUnitCardMeta(u)]));
+
   // Everything the battle view needs to show the hosts drawn up, before a blow is struck.
   if (context.deployOnly) {
     const side = (spec, built, zone) => ({
@@ -4122,27 +3563,18 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       secondaryColor: spec.secondaryColor || '#c9b998',
       factionId: spec.factionId || null,
       startCount: built.startCount,
-      initialCount: built.startCount,
       zone,
     });
     return {
-      id: context.battleId || `battle_${seed}`,
+      ...battleInfo,
       deployOnly: true,
-      tileSize: TILE_SIZE, tilesW: TILES_W, tilesH: TILES_H,
-      fieldWidth: FIELD_W, fieldHeight: FIELD_H, gridW: FIELD_W, gridH: FIELD_H,
-      turn: context.turn || 1,
-      provinceId: context.provinceId ?? 0,
-      provinceName: context.provinceName || 'Unknown Province',
-      terrain: context.terrain || 'plains',
-      spire: context.spire || null,
-      climateHeat: battleClimateHeat,
       attacker: side(attackerSpec, atkBuilt, atkZone),
       defender: side(defenderSpec, defBuilt, defZone),
       roster: Object.fromEntries(combatants.map((u) => [u.id, { armyId: u.armyId, who: u.who, placed: Boolean(u.place) }])),
       frames,
       allLogs,
       unitLogs,
-      unitMeta: Object.fromEntries(combatants.map((u) => [u.id, buildUnitCardMeta(u)])),
+      unitMeta: unitMeta(),
       totalRounds: 0,
     };
   }
@@ -4208,25 +3640,16 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         const pRes = getElementalResistance(u, 'poison');
         if (pRes < 80) {
           u.hp = Math.max(1, u.hp - 1);
-          applyFatigue(u, 3, effects);
+          applyFatigue(u, 3);
         }
       }
 
       // Climate Heat/Cold mismatch fatigue (extreme Cold <= -2 or Heat >= +2 drains unresistant living units)
-      if (
-        Math.abs(battleClimateHeat) >= 2 &&
-        !u.traits.has('undead') &&
-        !u.traits.has('mindless')
-      ) {
-        const diff = battleClimateHeat - (u.preferredHeat ?? 0);
-        if (battleClimateHeat <= -2 && diff <= -2) {
-          if (!u.traits.has('cold_immune') && getElementalResistance(u, 'cold') < 50) {
-            applyFatigue(u, Math.abs(diff) >= 4 ? 2 : 1, effects);
-          }
-        } else if (battleClimateHeat >= 2 && diff >= 2) {
-          if (!u.traits.has('fire_immune') && getElementalResistance(u, 'fire') < 50) {
-            applyFatigue(u, Math.abs(diff) >= 4 ? 2 : 1, effects);
-          }
+      if (Math.abs(battleClimateHeat) >= 2 && !u.traits.has('undead') && !u.traits.has('mindless')) {
+        const isCold = battleClimateHeat < 0;
+        const mismatch = (battleClimateHeat - u.preferredHeat) * (isCold ? -1 : 1);
+        if (mismatch >= 2 && getElementalResistance(u, isCold ? 'cold' : 'fire') < 50) {
+          applyFatigue(u, mismatch >= 4 ? 2 : 1);
         }
       }
 
@@ -4268,13 +3691,8 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     });
 
     // --- PHASE 2: Spellcasting Phase (Mages & Pretenders, with dead/KO/rout guard!) ---
-    const casters = [];
-    for (let i = 0; i < combatants.length; i++) {
-      const u = combatants[i];
-      if (u.hasMagic && u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 && u.fatigue < 90) {
-        casters.push(u);
-      }
-    }
+    const casters = combatants.filter((u) =>
+      u.hasMagic && u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 && u.fatigue < 90);
     const castThisRound = new Set();
     const roundCataclysmCasts = new Set();
     let castingSide = null;
@@ -4460,20 +3878,12 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
 
     // --- PHASE 4: Ranged & Siege Volleys (Dominions 6 Move-OR-Shoot + reload guard!) ---
     const rangedLogRef = { count: 0 };
-    const rangedShooters = [];
-    for (let i = 0; i < combatants.length; i++) {
-      const u = combatants[i];
-      if (
-        u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 &&
-        !castThisRound.has(u.id) && u.action !== 'walk' &&
-        u.weapon.range > 0 && u.ammo > 0 && u.reloadCd === 0
-      ) {
-        rangedShooters.push(u);
-      }
-    }
+    const rangedShooters = combatants.filter((u) =>
+      u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 &&
+      !castThisRound.has(u.id) && u.action !== 'walk' &&
+      u.weapon.range > 0 && u.ammo > 0 && u.reloadCd === 0);
 
-    for (let sIdx = 0; sIdx < rangedShooters.length; sIdx++) {
-      const shooter = rangedShooters[sIdx];
+    for (const shooter of rangedShooters) {
       // Re-check alive/conscious/non-routing/reload RIGHT before firing
       if (!shooter.alive || shooter.fled || shooter.unconscious || shooter.routing || shooter.stunTurns > 0 || shooter.ammo <= 0 || shooter.reloadCd > 0) {
         continue;
@@ -4493,17 +3903,11 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
 
     // --- PHASE 5: Melee Clash (Sorted by AP / Swiftness, includes cutting down adjacent/fleeing foes!) ---
     const meleeLogRef = { count: 0 };
-    const meleeOrder = [];
-    for (let i = 0; i < combatants.length; i++) {
-      const u = combatants[i];
-      if (u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 && !castThisRound.has(u.id) && u.action !== 'ranged') {
-        meleeOrder.push(u);
-      }
-    }
+    const meleeOrder = combatants.filter((u) =>
+      u.alive && !u.fled && !u.unconscious && !u.routing && u.stunTurns === 0 && !castThisRound.has(u.id) && u.action !== 'ranged');
     meleeOrder.sort((a, b) => b.ap - a.ap);
 
-    for (let mIdx = 0; mIdx < meleeOrder.length; mIdx++) {
-      const atk = meleeOrder[mIdx];
+    for (const atk of meleeOrder) {
       if (!atk.alive || atk.fled || atk.unconscious || atk.routing || atk.stunTurns > 0) continue;
       const onMapEnemies = atk.side === 'attacker' ? onMapDef : onMapAtk;
       if (onMapEnemies === 0) continue;
@@ -4703,19 +4107,13 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
   }
 
   // --- POST-BATTLE RESOLUTION (Permanent vs Temporary Summons Checked!) ---
-  const finalAtkPermPower = combatants
-    .filter((u) => u.side === 'attacker' && !u.isSummon && u.alive && !u.fled && !u.routing)
+  const standingHp = (side, withSummons) => combatants
+    .filter((u) => u.side === side && (withSummons || !u.isSummon) && u.alive && !u.fled && !u.routing)
     .reduce((s, u) => s + u.hp, 0);
-  const finalDefPermPower = combatants
-    .filter((u) => u.side === 'defender' && !u.isSummon && u.alive && !u.fled && !u.routing)
-    .reduce((s, u) => s + u.hp, 0);
-
-  const finalAtkAllPower = combatants
-    .filter((u) => u.side === 'attacker' && u.alive && !u.fled && !u.routing)
-    .reduce((s, u) => s + u.hp, 0);
-  const finalDefAllPower = combatants
-    .filter((u) => u.side === 'defender' && u.alive && !u.fled && !u.routing)
-    .reduce((s, u) => s + u.hp, 0);
+  const finalAtkPermPower = standingHp('attacker', false);
+  const finalDefPermPower = standingHp('defender', false);
+  const finalAtkAllPower = standingHp('attacker', true);
+  const finalDefAllPower = standingHp('defender', true);
 
   let winner = 'defender';
   if (finalAtkPermPower > 0 && finalDefAllPower === 0) winner = 'attacker';
@@ -4781,81 +4179,29 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
         : `${defenderSpec.nationName || 'Defenders'} HOLD THE FIELD! (${defSummary.survivedCount} survived, ${atkLosses} attackers repulsed)`,
   };
   allLogs.push(endLog);
-  if (frames.length > 0) {
-    frames[frames.length - 1].logs.push(endLog);
-  }
+  frames[frames.length - 1].logs.push(endLog);
 
-  const atkSummonedCount = combatants
-    .filter((u) => u.side === 'attacker' && u.isSummon)
-    .reduce((s, u) => s + (u.headCount || 1), 0);
-  const defSummonedCount = combatants
-    .filter((u) => u.side === 'defender' && u.isSummon)
-    .reduce((s, u) => s + (u.headCount || 1), 0);
-  const atkSurvivingSummons = combatants
-    .filter((u) => u.side === 'attacker' && u.isSummon && u.alive && !u.fled)
-    .reduce((s, u) => s + (u.headCount || 1), 0);
-  const defSurvivingSummons = combatants
-    .filter((u) => u.side === 'defender' && u.isSummon && u.alive && !u.fled)
-    .reduce((s, u) => s + (u.headCount || 1), 0);
-
-  const unitMeta = {};
-  for (const u of combatants) {
-    unitMeta[u.id] = buildUnitCardMeta(u);
-  }
-  const atkGems = reportGemsSpent(combatants, 'attacker');
-  const defGems = reportGemsSpent(combatants, 'defender');
+  const sideReport = (side, spec, built, summary, losses, [name, color, secondaryColor]) => {
+    const gems = reportGemsSpent(combatants, side);
+    return {
+      nationId: spec.nationId || null,
+      nationName: spec.nationName || name,
+      color: spec.color || color,
+      secondaryColor: spec.secondaryColor || secondaryColor,
+      factionId: spec.factionId || null,
+      startCount: built.startCount,
+      survivedCount: summary.survivedCount,
+      permanentSurvivors: summary.survivedCount,
+      losses,
+      gemsSpent: gems.totals,
+      gemsByCommander: gems.byCommander,
+    };
+  };
 
   return {
-    id: context.battleId || `battle_${seed}`,
-    tileSize: TILE_SIZE,
-    tilesW: TILES_W,
-    tilesH: TILES_H,
-    fieldWidth: FIELD_W,
-    fieldHeight: FIELD_H,
-    gridW: FIELD_W,
-    gridH: FIELD_H,
-    turn: context.turn || 1,
-    provinceId: context.provinceId ?? 0,
-    provinceName: context.provinceName || 'Unknown Province',
-    terrain: context.terrain || 'plains',
-    spire: context.spire || null,
-    climateHeat: battleClimateHeat,
-    attacker: {
-      nationId: attackerSpec.nationId || null,
-      nationName: attackerSpec.nationName || 'Attackers',
-      color: attackerSpec.color || '#b83c3c',
-      secondaryColor: attackerSpec.secondaryColor || '#e0bd72',
-      factionId: attackerSpec.factionId || null,
-      startCount: atkBuilt.startCount,
-      initialCount: atkBuilt.startCount,
-      survivedCount: atkSummary.survivedCount,
-      currentAlive: atkSummary.survivedCount,
-      permanentSurvivors: atkSummary.survivedCount,
-      summonedCount: atkSummonedCount,
-      survivingSummons: atkSurvivingSummons,
-      totalAlive: atkSummary.survivedCount + atkSurvivingSummons,
-      losses: atkLosses,
-      gemsSpent: atkGems.totals,
-      gemsByCommander: atkGems.byCommander,
-    },
-    defender: {
-      nationId: defenderSpec.nationId || null,
-      nationName: defenderSpec.nationName || 'Defenders',
-      color: defenderSpec.color || '#4c6b8a',
-      secondaryColor: defenderSpec.secondaryColor || '#c8cfd9',
-      factionId: defenderSpec.factionId || null,
-      startCount: defBuilt.startCount,
-      initialCount: defBuilt.startCount,
-      survivedCount: defSummary.survivedCount,
-      currentAlive: defSummary.survivedCount,
-      permanentSurvivors: defSummary.survivedCount,
-      summonedCount: defSummonedCount,
-      survivingSummons: defSurvivingSummons,
-      totalAlive: defSummary.survivedCount + defSurvivingSummons,
-      losses: defLosses,
-      gemsSpent: defGems.totals,
-      gemsByCommander: defGems.byCommander,
-    },
+    ...battleInfo,
+    attacker: sideReport('attacker', attackerSpec, atkBuilt, atkSummary, atkLosses, ['Attackers', '#b83c3c', '#e0bd72']),
+    defender: sideReport('defender', defenderSpec, defBuilt, defSummary, defLosses, ['Defenders', '#4c6b8a', '#c8cfd9']),
     permanentSurvivors: {
       attacker: atkSummary.survivedCount,
       defender: defSummary.survivedCount,
@@ -4867,7 +4213,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
     frames,
     allLogs,
     unitLogs,
-    unitMeta,
+    unitMeta: unitMeta(),
     mvp,
     survivorSummary: {
       attacker: atkSummary.armySummaries,

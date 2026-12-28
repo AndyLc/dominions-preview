@@ -47,9 +47,7 @@ function loreRow(row, selected) {
 function placeText(state, mage) {
   const { place } = mage;
   const at = place.tile?.name || state.map.provinces[mage.tileId]?.name || '';
-  const where = place.id === 'field' && !place.path ? `${place.name}, ${at}`
-    : place.name === at ? at : `${place.name}, ${at}`;
-  return where;
+  return place.name === at ? at : `${place.name}, ${at}`;
 }
 
 /** A shrine speeds up one element, and with it what that element adds to its schools. */

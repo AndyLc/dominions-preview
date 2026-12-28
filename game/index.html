@@ -109,44 +109,44 @@
                 </div>
               </div>
 
-              <div class="customize-section">
+              <div>
                 <span class="field-label">AI Difficulty</span>
                 <div id="ai-difficulty-toggle" class="seg-row" role="radiogroup" aria-label="AI Difficulty">
-                  <button class="seg-btn" data-difficulty="casual" type="button">Casual</button>
-                  <button class="seg-btn active" data-difficulty="standard" type="button">Standard</button>
-                  <button class="seg-btn" data-difficulty="ruthless" type="button">Ruthless</button>
+                  <button class="seg-btn" data-value="casual" type="button">Casual</button>
+                  <button class="seg-btn active" data-value="standard" type="button">Standard</button>
+                  <button class="seg-btn" data-value="ruthless" type="button">Ruthless</button>
                 </div>
               </div>
 
-              <div class="customize-section">
+              <div>
                 <span class="field-label">Independents</span>
                 <div id="wilds-toggle" class="seg-row" role="radiogroup" aria-label="Independents">
-                  <button class="seg-btn" data-wilds="calm" type="button" title="Few homes and small bands. They never take forts.">Calm</button>
-                  <button class="seg-btn active" data-wilds="wild" type="button" title="A living wilderness. Raids every few turns.">Wild</button>
-                  <button class="seg-btn" data-wilds="savage" type="button" title="Crowded with homes, and the bands are big. Capitals can fall.">Savage</button>
+                  <button class="seg-btn" data-value="calm" type="button" title="Few homes and small bands. They never take forts.">Calm</button>
+                  <button class="seg-btn active" data-value="wild" type="button" title="A living wilderness. Raids every few turns.">Wild</button>
+                  <button class="seg-btn" data-value="savage" type="button" title="Crowded with homes, and the bands are big. Capitals can fall.">Savage</button>
                 </div>
               </div>
 
-              <div class="customize-section">
+              <div>
                 <span class="field-label">Pretender Form</span>
                 <div id="pretender-chassis-list" class="chassis-list"></div>
               </div>
 
-              <div class="customize-section">
+              <div>
                 <span class="field-label">Awakening</span>
                 <div id="pretender-awake-toggle" class="seg-row" role="radiogroup" aria-label="Pretender Awakening">
-                  <button class="seg-btn active" data-awake="awake" type="button">Turn 1 <span>Awake</span></button>
-                  <button class="seg-btn" data-awake="dormant" type="button">Turn 6 <span>+40</span></button>
-                  <button class="seg-btn" data-awake="imprisoned" type="button">Turn 12 <span>+80</span></button>
+                  <button class="seg-btn active" data-value="awake" type="button">Turn 1 <span>Awake</span></button>
+                  <button class="seg-btn" data-value="dormant" type="button">Turn 6 <span>+40</span></button>
+                  <button class="seg-btn" data-value="imprisoned" type="button">Turn 12 <span>+80</span></button>
                 </div>
               </div>
 
-              <div class="customize-section">
+              <div>
                 <span class="field-label">Dominion Scales</span>
                 <div id="pretender-scales" class="scales-list"></div>
               </div>
 
-              <div class="customize-section">
+              <div>
                 <div class="field-label-row">
                   <span class="field-label">Sacred Blesses</span>
                   <span id="bless-count-label" class="field-hint">0 / 4</span>
@@ -172,7 +172,7 @@
             <span id="empire-name" class="empire-name">Valen</span>
           </div>
           <span class="top-sep" aria-hidden="true"></span>
-          <div id="turn-badge" class="turn-readout" title="Current Turn &amp; Season">
+          <div class="turn-readout" title="Current Turn &amp; Season">
             <span id="season-icon" class="season-svg" aria-hidden="true"></span>
             <span id="turn-text" class="num">Turn 1 · Spring</span>
           </div>
@@ -186,27 +186,27 @@
 
         <!-- Center: Typographic Resource Readouts (Gold, Iron, Gems, Research) -->
         <div class="top-center" aria-label="Treasury and Research">
-          <div id="res-gold-wrap" class="metric-popover-wrap">
+          <div class="metric-popover-wrap">
             <div id="res-gold" class="metric-pill metric-gold" tabindex="0" aria-describedby="gold-popover">
               <span class="metric-svg" aria-hidden="true"></span>
               <span class="metric-val num">0</span>
               <span class="metric-delta num">+0</span>
             </div>
-            <div id="gold-popover" class="metric-popover econ-popover" role="tooltip"></div>
+            <div id="gold-popover" class="metric-popover" role="tooltip"></div>
           </div>
 
-          <div id="res-iron-wrap" class="metric-popover-wrap">
+          <div class="metric-popover-wrap">
             <div id="res-iron" class="metric-pill metric-iron" tabindex="0" aria-describedby="iron-popover">
               <span class="metric-svg" aria-hidden="true"></span>
               <span class="metric-val num">0</span>
               <span class="metric-delta num">+0</span>
             </div>
-            <div id="iron-popover" class="metric-popover econ-popover" role="tooltip"></div>
+            <div id="iron-popover" class="metric-popover" role="tooltip"></div>
           </div>
 
-          <div id="res-gems-wrap" class="gems-popover-wrap metric-popover-wrap">
+          <div class="metric-popover-wrap">
             <div id="res-gems" class="gem-strip" role="group" aria-label="Magic gems in the treasury"></div>
-            <div id="gems-popover" class="gems-popover econ-popover" role="tooltip"></div>
+            <div id="gems-popover" class="metric-popover" role="tooltip"></div>
           </div>
 
           <button id="btn-research-progress" class="metric-pill metric-research" type="button" title="Research [G]">
@@ -256,7 +256,7 @@
             <button id="btn-map-rot-right" class="cam-btn" type="button" title="Rotate Map Right (hold for smooth)" aria-label="Rotate Map Right">
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
             </button>
-            <button id="btn-map-touch-orbit" class="cam-btn cam-btn-text cam-btn-touch" type="button" aria-pressed="false" title="1-finger touch drag rotates &amp; tilts camera">
+            <button id="btn-map-touch-orbit" class="cam-btn cam-btn-text" type="button" aria-pressed="false" title="1-finger touch drag rotates &amp; tilts camera">
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
               <span>Orbit</span>
             </button>
@@ -356,13 +356,13 @@
         </div>
 
         <div id="battle-scoreboard" class="battle-scoreboard">
-          <span class="score-side score-attacker">
+          <span class="score-side">
             <span id="battle-att-swatch" class="faction-dot"></span>
             <span id="battle-att-name" class="score-name">Attacker</span>
             <span id="battle-att-count" class="score-count num">(0)</span>
           </span>
           <span class="score-vs">vs</span>
-          <span class="score-side score-defender">
+          <span class="score-side">
             <span id="battle-def-swatch" class="faction-dot"></span>
             <span id="battle-def-name" class="score-name">Defender</span>
             <span id="battle-def-count" class="score-count num">(0)</span>
@@ -406,7 +406,7 @@
             <button id="btn-battle-rot-right" class="cam-btn" type="button" title="Rotate Camera Right (hold for smooth)" aria-label="Rotate Camera Right">
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
             </button>
-            <button id="btn-battle-touch-orbit" class="cam-btn cam-btn-text cam-btn-touch" type="button" aria-pressed="false" title="1-finger touch drag orbits &amp; tilts camera">
+            <button id="btn-battle-touch-orbit" class="cam-btn cam-btn-text" type="button" aria-pressed="false" title="1-finger touch drag orbits &amp; tilts camera">
               <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
               <span>Orbit</span>
             </button>
@@ -450,7 +450,6 @@
             <div id="battle-log" class="battle-log-list" role="log" aria-live="off"></div>
           </div>
 
-          <div id="battle-summary" class="battle-summary-card hidden"></div>
         </aside>
       </div>
 
@@ -521,7 +520,6 @@
           </button>
         </header>
         <div id="modal-body" class="modal-body"></div>
-        <footer id="modal-footer" class="modal-footer hidden"></footer>
       </div>
     </div>
 

@@ -265,10 +265,9 @@ function render(poi, ownerColor, secondaryColor, width, height, key, home) {
 
 /** Mount the returned 2x canvas directly. Its `ready` promise resolves after
  * painting. Returns null for plain terrain or if WebGL is unavailable. */
-export function getPoiPortrait(tileOrPoiKey, options) {
-  const poi = typeof tileOrPoiKey === 'string' ? tileOrPoiKey : tileOrPoiKey?.poi;
-  if (!Object.hasOwn(POI_TYPES, poi)) return null;
-  return portrait(poi, options);
+export function getPoiPortrait(tile, options) {
+  if (!Object.hasOwn(POI_TYPES, tile.poi)) return null;
+  return portrait(tile.poi, options);
 }
 
 export function getHomePortrait(look, {cleared = false, width, height} = {}) {
@@ -299,10 +298,4 @@ function portrait(poi, { ownerColor, secondaryColor, width = 400, height = 130 }
     cache.set(key, result);
   }
   return result;
-}
-
-export function preloadPoiPortraits() {
-  const warm = () => getPoiPortrait('great_spire');
-  if (window.requestIdleCallback) window.requestIdleCallback(warm);
-  else setTimeout(warm, 0);
 }
