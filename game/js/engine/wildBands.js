@@ -152,9 +152,9 @@ export function canRest(W, id, K = null, trespass = true) {
 
 const isCapital = (state, tile) => state.nations[tile.ownerId]?.capitalProvinceId === tile.id;
 
-function canBesiege(state, tile, power) {
+function canBesiege(state, tile, power, band) {
   const L = levelOf(state);
-  return isCapital(state, tile) ? state.turn >= L.capitals && power >= 2100 : state.turn >= L.forts && power >= 1250;
+  return isCapital(state, tile) ? state.turn >= L.capitals && power >= 2100 : band.kind === 'giants' && band.quarry ? state.turn >= 14 && power >= 1000 : state.turn >= L.forts && power >= 1250;
 }
 
 // ---------------------------------------------------------------------------
@@ -446,6 +446,7 @@ function* nationTargets(W, band, K, power, flood) {
   const quarrels = new Set(grudgesOf(state, band.kind)), angry = K.mood === 'hostile' || Boolean(band.angry);
   const raidReach = angry ? Math.max(K.range, K.mood === 'hostile' ? 0 : 12) : quarrels.size ? Math.max(8, K.range) : 0;
   const clan = livingClan(state, band.clan), sworn = id => clan && hasTruce(state, clan.id, id);
+  const quarry = band.quarry && state.nations[band.quarry]?.alive !== false ? band.quarry : null;
   const guardReach = K.sea ? K.range : Math.min(K.range, 3), wants = K.wants || DEFAULT_WANTS;
   for (const tile of state.map.provinces) {
     const cost = flood.cost[tile.id];
@@ -455,22 +456,23 @@ function* nationTargets(W, band, K, power, flood) {
     if (clan && (sworn(tile.ownerId) || W.hosts.get(tile.id)?.some(a => sworn(a.nationId)))) continue;
     const foe = angry || quarrels.has(tile.ownerId) || Boolean(W.hosts.get(tile.id)?.some(a => quarrels.has(a.nationId)));
     // Those who only guard their home strike at hosts nearby, and leave owned land alone. The sea knows no borders.
-    if (chebyshev(tile, home) > (foe ? (!clan ? raidReach : clan.near && clan.near !== tile.ownerId ? Math.min(OTHERS_REACH, raidReach) : Math.max(14, raidReach)) : guardReach) || (!foe && (!hosts || (tile.ownerId && !K.sea)))) continue;
+    if (chebyshev(tile, home) > (foe ? (quarry && quarry === tile.ownerId ? 99 : !clan ? raidReach : clan.near && clan.near !== tile.ownerId ? Math.min(OTHERS_REACH, raidReach) : Math.max(14, raidReach)) : guardReach) || (!foe && (!hosts || (tile.ownerId && !K.sea)))) continue;
     if (!hosts && !tile.poi && (tile.pillagedUntil || 0) > state.turn) continue;
     const walled = W.walls.has(tile.id);
-    if (band.lord && clan?.near === tile.ownerId && isCapital(state, tile) && !canBesiege(state, tile, power)) {
+    if (band.lord && clan?.near === tile.ownerId && isCapital(state, tile) && !canBesiege(state, tile, power, band)) {
       if ((W.danger.get(tile.id) || 0) < power * 2.5) yield { tile, cost, worth: 9, type: 'harry' };
       continue;
     }
     if (held * (walled ? 1.4 : 1) * L.odds >= power) continue;
     if (walled && tile.id === band.provinceId) continue;
-    if (walled && !(foe && canBesiege(state, tile, power))) continue;
+    if (walled && !(foe && canBesiege(state, tile, power, band))) continue;
     if (band.hidden && (!hosts || cost > 4)) continue;
     const rich = (tile.goldIncome || 0) * .5 + (tile.ironIncome || 0) * .4;
     let worth = (tile.ownerId ? wants.land + rich * wants.rich + (tile.poi ? wants.site : 0) : 0) + (hosts ? wants.hosts : 0) +
       Math.min(4, (tile.corpses || 0) * wants.corpses) + (tile.id === band.lairId ? 5 : 0) + (foe ? 0 : 4);
     // A warlord has one victim in mind, and troubles others only when they are on his way.
-    if (clan?.near && state.nations[clan.near]?.alive !== false) worth = clan.near === tile.ownerId ? worth + 4 : worth * .4;
+    if (quarry) worth = quarry === tile.ownerId ? worth + 6 + (walled && band.kind === 'giants' ? 8 : 0) : worth * .25;
+    else if (clan?.near && state.nations[clan.near]?.alive !== false) worth = clan.near === tile.ownerId ? worth + 4 : worth * .4;
     if ((W.danger.get(tile.id) || 0) - hosts > power * 1.3) worth *= .3;
     yield { tile, cost, worth, type: walled ? 'siege' : hosts ? 'hunt' : 'raid' };
   }
@@ -511,7 +513,7 @@ function* wildTargets(W, band, K, power, flood) {
 
 function chooseTarget(W, band, K, power, flood, rng) {
   let best = null, bestScore = 0;
-  const victim = livingClan(W.state, band.clan)?.near, hunting = victim && W.state.nations[victim]?.alive !== false && !hasTruce(W.state, band.clan, victim);
+  const victim = band.quarry || livingClan(W.state, band.clan)?.near, hunting = victim && W.state.nations[victim]?.alive !== false && !hasTruce(W.state, band.clan, victim);
   for (const targets of [nationTargets, wildTargets]) for (const o of targets(W, band, K, power, flood)) {
     let score = o.worth / (o.cost + 4) * (.8 + rng.next() * .4);
     // The lord himself rides for one reason only.
@@ -644,6 +646,9 @@ function decide(W, band, K, power, flood, rng, { settling, homeward }) {
   return { type: IDLE[K.mood], tile: null };
 }
 
+/** Raiders from the sea who have what they came for go back to their boats. */
+const setSail = (W, band, here) => Boolean(band.landed) && !here.ownerId && W.sea[here.id] <= 3 && (retire(W, band, true), true);
+
 export function* marchBand(W, band, rng) {
   const { state } = W, L = levelOf(state), { provinces } = state.map, K = getIndependent(band.kind);
   const me = state.playerNationId, seen = id => inSight(state, id);
@@ -657,6 +662,7 @@ export function* marchBand(W, band, rng) {
   const settling = band.order.type === 'settle' || (!isActive(state, getHome(state, band.lairId)) && !(band.rootless && band.raids > 0));
   const homeward = !settling && (band.raids <= 0 || age > (K.mood === 'hostile' ? 18 : 26) ||
     (K.winter === 0 && W.winter) || (band.captives || 0) >= (K.haul || 2));
+  if (homeward && setSail(W, band, here)) return;
   if (homeward && !here.ownerId && chebyshev(here, lair) <= 1) return retire(W, band, true);
   if (age > (settling ? 22 : 34) && !here.ownerId) return retire(W, band);
 
@@ -671,7 +677,7 @@ export function* marchBand(W, band, rng) {
   // The peaceful and the watchful do not cross borders.
   if (K.mood !== 'hostile' && !band.angry && !grudgesOf(state, band.kind).length) for (const id of W.owned) stops.add(id);
   if (K.inland !== undefined) for (const p of provinces) if (W.sea[p.id] > K.inland) stops.add(p.id);
-  const budget = settling || homeward ? 44 : Math.min(48, Math.max(K.range, K.roam) * 3 + 8);
+  const budget = settling || homeward ? 44 : band.quarry ? 90 : Math.min(48, Math.max(K.range, K.roam) * 3 + 8);
   const flood = floodGrid(state.map, here.id, { budget, stops, caps: K.caps });
 
   const aim = decide(W, band, K, power, flood, rng, { settling, homeward }), { type } = aim;

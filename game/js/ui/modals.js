@@ -19,6 +19,7 @@ import {
 import { getUnitDef } from '../data/units.js';
 import { getHallOfFame, HEROICS } from '../engine/veterans.js';
 import { PEOPLES } from '../data/peoples.js';
+import { GREAT_POWERS } from '../data/greatPowers.js';
 import { INDEPENDENTS, MOOD_LABEL } from '../data/independents.js';
 import { escapeHtml, gearText, unitArt } from './format.js';
 import { icon, pathIcon } from './icons.js';
@@ -966,10 +967,21 @@ export class ModalManager {
         <div class="ledger-card">
           <div class="ledger-card-title">10. Warlords &amp; Raids</div>
           <div class="ledger-card-desc">
-            A named <strong>warlord</strong> lives near every realm, and stronger ones farther out. Everything of his carries his name and color. His bands keep coming until he is dead; then they break up and you take what he carried.
+            A named <strong>warlord</strong> lives near every realm. Everything of his carries his name and color. His bands keep coming until he is dead; then they break up and you take what he carried.
             <br />Places you hold keep a small <strong>local guard</strong> for free. A band that beats it carries off gold and stops the income for a few turns. If it is sacked again soon after, you lose it. A warlord who rides out himself may <strong>camp outside your capital</strong> and rob it for up to three turns. Beat him, or bring a host too large for him to face.
+            <br />Farther out live the <strong>great powers</strong>, a different handful in every game. Each one changes the map until its leader dies. Select its land to see what it does and how to stop it.
+          </div>
           </div>
         </div>
+        <details class="ledger-card bestiary">
+          <summary class="ledger-card-title">The great powers</summary>
+          <div class="bestiary-list is-names">${GREAT_POWERS.map((p) => `
+            <div>
+              <strong>${escapeHtml(PEOPLES[p.people]?.name || INDEPENDENTS[p.kind].name)}</strong>
+              <p>${escapeHtml(p.what)} ${escapeHtml(p.stop)}</p>
+            </div>`).join('')}
+          </div>
+        </details>
         <details class="ledger-card bestiary">
           <summary class="ledger-card-title">Who lives in the wilds</summary>
           <div class="bestiary-list">${Object.values(INDEPENDENTS).map((k) => `

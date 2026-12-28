@@ -15,7 +15,7 @@ import { lootOf } from '../data/treasures.js';
 import { capitalTitle } from '../data/buildings.js';
 import { emblemHtml } from '../render/emblems.js';
 import { icon, pathIcon } from './icons.js';
-import { bestWorksHtml, capitalHtml, clanHtml, lordGear, landFactsHtml, militiaHtml, treasureHtml, worksHtml } from './landPanel.js';
+import { bestWorksHtml, blightText, capitalHtml, clanHtml, lordGear, landFactsHtml, militiaHtml, treasureHtml, worksHtml } from './landPanel.js';
 import { inspectInto, itemsAttr, unitKind, veteranAttr } from './unitCard.js';
 
 const TILE_ORDERS = ['claim', 'build', 'construct', 'work', 'capital'];
@@ -222,7 +222,7 @@ export class TilePanel {
   // ---- dangers nearby ------------------------------------------------------
 
   _threatsHtml(state, tile) {
-    const { clan, lair, bands, pillagedTurns } = this.threats;
+    const { clan, lair, bands, pillagedTurns, blight } = this.threats;
     const lords = new Map([clan, ...bands.map((b) => b.clan)].filter(Boolean).map((c) => [c.id, c]));
     return [
       ...[...lords.values()].map((c) => clanHtml(state, { clan: c, here: this._lordIsHere(c, tile) }, tile)),
@@ -231,7 +231,8 @@ export class TilePanel {
         who: band.who, color: band.clan?.color || band.color, name: band.name, kind: band.people, desc: band.desc, count: band.count, estimated: band.estimated, threat: band.threat, banner: band.color,
         doing: `${band.intent}${band.home ? `, from ${band.home}` : ''}`, units: band.units, clan: band.lord ? band.clan : null,
       })),
-      pillagedTurns > 0 ? `<div class="tile-note pillaged">${icon('flame', 13)} Pillaged. No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.</div>` : '',
+      blight ? `<div class="tile-note ${blight.kind === 'fire' ? 'pillaged' : 'wildwood'}">${icon(blight.kind === 'fire' ? 'flame' : 'leaf', 13)} ${escapeHtml(blightText(blight))}</div>` : '',
+      pillagedTurns > 0 && blight?.kind !== 'fire' ? `<div class="tile-note pillaged">${icon('flame', 13)} Pillaged. No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.</div>` : '',
     ].join('');
   }
 

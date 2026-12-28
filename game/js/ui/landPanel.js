@@ -135,6 +135,10 @@ export function treasureHtml(id, keeper = 'The guards here keep') {
   return `<div class="treasure-line">${icon('sparkle', 14)}<span>${keeper} <strong>${escapeHtml(art.name)}</strong>. ${escapeHtml(art.desc)}${gives ? ` <span class="num">(${gives})</span>` : ''}</span></div>`;
 }
 
+/** What a great power has done to a tile, in a line. */
+export const blightText = ({ kind, lord }) => kind === 'fire' ? (lord ? `Burned land. It pays nothing while ${lord} lives.` : 'Burned land. It is healing now.')
+  : lord ? `Wildwood of ${lord}. Armies that end a turn here lose men.` : 'Wildwood. It is dying back now.';
+
 /** What a warlord wears, for his card. */
 export const lordGear = (clan) => (clan.item ? wearing(clan.item) : null);
 
@@ -150,7 +154,7 @@ export function clanHtml(state, { clan, here = null }, tile) {
   const atHome = clan.homeId === tile.id;
   const presence = here === null || (here && alone) ? '' : here ? `${He} is here in person.` : `${He} is not here${atHome ? ` now, but out with ${his} men` : ''}.`;
   const aim = clan.truce ? `Sworn to leave you alone for ${turns(clan.truce)}. Attack ${his} men and the peace is over.`
-    : clan.mine ? 'Wants your land, and will march on it.' : clan.special ? 'Feared by every realm.' : 'A warlord with an eye on a neighbour of yours.';
+    : clan.mine ? 'Wants your land, and will march on it.' : clan.power ? `One of the great powers. ${clan.power.what}` : clan.special ? 'Feared by every realm.' : 'A warlord with an eye on a neighbour of yours.';
   return `
     <section class="clan-card" style="--people:${clan.color}">
       <button class="wanderer-art" data-inspect="${escapeHtml(clan.unitId)}" data-banner="${clan.color}"${itemsAttr(lordGear(clan))}${veteranAttr(clan)} type="button" aria-label="${escapeHtml(unit?.name)}, show details"><img src="${unitArt(unit, clan.color)}" alt="" /></button>
@@ -158,9 +162,10 @@ export function clanHtml(state, { clan, here = null }, tile) {
         <h3>${escapeHtml(clan.lord)}</h3>
         ${presence ? `<p class="clan-here${here && !clan.truce ? ' is-near' : ''}">${presence}</p>` : ''}
         <p${clan.truce ? ' class="is-good"' : ''}>${aim}</p>
+        ${clan.power?.note ? `<p class="clan-deed">${escapeHtml(clan.power.note)}</p>` : ''}
         <p>${where}</p>
         ${treasureHtml(clan.item, alone ? 'It guards' : `${He} carries`)}
-        ${alone ? '' : `<p>Kill ${him} and ${his} ${escapeHtml(clan.noun)} scatter. Some may offer to follow you.</p>`}
+        ${clan.power ? `<p>${escapeHtml(clan.power.stop)}</p>` : alone ? '' : `<p>Kill ${him} and ${his} ${escapeHtml(clan.noun)} scatter. Some may offer to follow you.</p>`}
       </div>
     </section>`;
 }

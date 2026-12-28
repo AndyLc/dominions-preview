@@ -984,7 +984,7 @@ export class Map3D {
       this.lastCohorts = cohorts;
       this.lastInk = null;
     }
-    const inkSig = state.playerNationId + provinces.map(p => p.ownerId || p.clan).join('|') + state.wilds?.clans?.map(c => c.alive);
+    const inkSig = state.playerNationId + provinces.map(p => p.ownerId || p.clan).join('|') + state.wilds?.clans?.map(c => c.alive) + provinces.map(p => p.blight?.[0] || '').join('');
     if (inkSig !== this.lastInk) {
       this._bakeInk(map, state);
       this.lastInk = inkSig;
@@ -1409,6 +1409,40 @@ export class Map3D {
     gl.bindVertexArray(null);
   }
 
+  /** Ground a great power has changed: cracked and burning, or grown over with briars. */
+  _inkBlight(ctx, p, stroke) {
+    const corners = this.borders.get(p.id), fire = p.blight === 'fire';
+    if (!corners) return;
+    const xs = corners.map(c => c.x), zs = corners.map(c => c.y);
+    const x0 = Math.min(...xs), z0 = Math.min(...zs), w = Math.max(...xs) - x0, h = Math.max(...zs) - z0;
+    const roll = n => { const v = Math.sin((p.id + 1) * 12.9898 + n * 78.233) * 43758.5453; return v - Math.floor(v); };
+    ctx.save();
+    trace(ctx,corners);
+    ctx.globalAlpha = fire ? .6 : .5;
+    ctx.fillStyle = fire ? '#1d0d09' : '#142a12';
+    ctx.fill();
+    ctx.clip();
+    for (let i=0; i<(fire ? 5 : 9); i++) {
+      let x = x0 + roll(i) * w, z = z0 + roll(i + 20) * h, turn = roll(i + 40) * 6.28;
+      const path = [{x, y: z}];
+      for (let k=0; k<4; k++) {
+        turn += (roll(i * 7 + k + 60) - .5) * (fire ? 1.9 : 2.6);
+        x += Math.cos(turn) * w * .13;
+        z += Math.sin(turn) * w * .13;
+        path.push({x, y: z});
+      }
+      trace(ctx,path,false);
+      if (fire) {
+        stroke('#c4310c',5.5,.45);
+        stroke('#ff9a3c',1.8,.85);
+      } else {
+        stroke('#0b160a',5,.7);
+        stroke(i % 3 ? '#4d7434' : '#7c8f4a',2,.8);
+      }
+    }
+    ctx.restore();
+  }
+
   _bakeInk(map, state) {
     const ctx = this.ink.getContext('2d');
     ctx.setTransform(INK_W / map.width, 0, 0, INK_H / map.height, 0, 0);
@@ -1465,6 +1499,7 @@ export class Map3D {
         ctx.fill();
       }
     }
+    for (const p of map.provinces) if (p.blight) this._inkBlight(ctx,p,stroke);
     // Land held by a warlord's men: a wash of his colour inside a dashed line.
     for (const p of map.provinces) {
       const clan = !p.ownerId && livingClan(state,p.clan);

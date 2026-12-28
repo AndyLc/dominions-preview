@@ -17,11 +17,13 @@ import {
   guardsPower, heads, isActive, isHabitat, isThreat, isWater, levelOf, marchBand, mingle, nearestCapital, offend, cull, retire,
   ruinHome, shoreDistances, survey, WILDS_LEVELS,
 } from './wildBands.js';
-import { clanMen, enlist, livingClan, lordBand, lordHome, nearClan, bearing, hideTreasures, isLady, raiseWarlords, rideOut, shortName } from './warlords.js';
+import { clanMen, enlist, livingClan, lordBand, lordHome, nearClan, bearing, hideTreasures, isLady, raiseWarlords, RIDE_GAP, rideOut, shortName } from './warlords.js';
+import { blightLord, deedNote, greatDeeds } from './greatDeeds.js';
+import { greatPower } from '../data/greatPowers.js';
 
 export { bandsOn, DEFAULT_WILDS, getBandPower, isThreat, offend, WILDS_LEVELS } from './wildBands.js';
 
-const MAX_BANDS = 28, MAX_HOMES = 42;
+const MAX_BANDS = 36, MAX_HOMES = 42;
 const HOSTILE = Object.values(INDEPENDENTS).filter(K => K.mood === 'hostile' && !K.dragon).map(K => K.id);
 const LOCAL = Object.values(INDEPENDENTS).filter(K => K.mood !== 'hostile').map(K => K.id);
 
@@ -299,12 +301,14 @@ function spawnBands(W, rng) {
     // A lone lord of the hills is either at home or abroad.
     const lord = K.solitary ? tile.garrison.findIndex(g => g.unitId === K.leader[0]) : -1;
     const spot = musterSpot(W, home);
-    if (spot === undefined || (K.solitary && lord < 0)) continue;
+    if (spot === undefined || (K.solitary && lord < 0) || (K.solitary && clan?.special && state.turn < clan.nextRide)) continue;
     if (lord >= 0) tile.garrison.splice(lord, 1);
     const rider = clan && !K.solitary ? rideOut(state, home) : null;
-    const band = raiseBand(state, home, rng, spot, { lord: rider, size: rider ? 1.35 : 1 });
+    const led = Boolean(rider) || lord >= 0;
+    if (lord >= 0 && clan) clan.nextRide = state.turn + RIDE_GAP;
+    const band = raiseBand(state, home, rng, spot, { lord: rider, size: clan?.special && led ? 1.9 : rider ? 1.35 : 1 });
     W.bandAt.set(spot, band);
-    if (clan) enlist(state, band, clan, Boolean(rider) || lord >= 0);
+    if (clan) enlist(state, band, clan, led);
     if (band.lord) tellOfRide(W, clan, tile);
     // A nest filled to bursting swarms at whatever lies nearest.
     if (K.swarms && home.pop >= .95) band.angry = true;
@@ -333,6 +337,13 @@ export function nameTheEnemy(state, addEvent) {
     { nationId: me.id, provinceId: hold.id, raid: 'lord' });
 }
 
+/** What a great power does, as a sentence about its lord. */
+function doing({ kind, lord }) {
+  const { what } = greatPower(kind);
+  if (/^(Burned|Cursed|Unclaimed) /.test(what)) return what;
+  return `${kind === 'dragon' ? 'It' : isLady(lord) ? 'She' : 'He'} ${what[0].toLowerCase()}${what.slice(1)}`;
+}
+
 /** Word of the great threats reaches every court in the first turns, one at a time. */
 function tellOfThreats(W) {
   const { state } = W, { provinces } = state.map, me = state.nations[state.playerNationId], capital = provinces[me?.capitalProvinceId];
@@ -340,7 +351,7 @@ function tellOfThreats(W) {
   const clan = state.wilds.clans?.filter(c => c.special)[state.turn / 2 - 1];
   if (!clan?.alive || clan.homeId == null) return;
   const hold = provinces[clan.homeId], far = chebyshev(capital, hold);
-  W.H.addEvent('conquest', `Travellers speak of ${clan.lord}${clan.kind === 'dragon' ? ', a dragon that lairs' : `, who rules the ${clan.noun}`} ${far > 20 ? 'far ' : ''}to the ${bearing(capital, hold)}. No realm has beaten ${clan.kind === 'dragon' ? 'it' : isLady(clan.lord) ? 'her' : 'him'}.`,
+  W.H.addEvent('conquest', `Travellers speak of ${clan.lord}${clan.kind === 'dragon' ? ', a dragon that lairs' : `, who rules the ${clan.noun}`} ${far > 20 ? 'far ' : ''}to the ${bearing(capital, hold)}. No realm has beaten ${clan.kind === 'dragon' ? 'it' : isLady(clan.lord) ? 'her' : 'him'}.${greatPower(clan.kind) ? ` ${doing(clan)}` : ''}`,
     { nationId: me.id, ...(tileSight(state, hold.id) !== UNSEEN && { provinceId: hold.id }), raid: 'lord' });
 }
 
@@ -616,6 +627,7 @@ function* runWilds(state, H) {
     band.fought = state.turn;
   }
   liveOn(W, rng);
+  greatDeeds(W, rng, { makeHome, guardHome, lineUp, raiseBand, announce, quarter });
   for (const band of rng.shuffle([...state.warbands])) {
     if (band.alive && band.fought !== state.turn && band.born !== state.turn) yield* marchBand(W, band, rng);
     if (!band.alive) retire(W, band);
@@ -713,12 +725,14 @@ function describeOrder(state, band) {
   }
 }
 
+const pick = ({ what, stop }) => ({ what, stop });
+
 /** Whose banner this is, as far as the map shows it. Those with no lord are nobody's men. */
 export function clanFacts(state, clanId) {
   const clan = livingClan(state, clanId), me = state.playerNationId;
   if (!clan) return { clan: null };
   return { color: clan.color, clan: {
-    id: clan.id, kind: clan.kind, lord: clan.lord, short: shortName(clan), noun: clan.noun, color: clan.color, unitId: clan.unitId, special: clan.special, mine: clan.near === me,
+    id: clan.id, kind: clan.kind, lord: clan.lord, short: shortName(clan), noun: clan.noun, color: clan.color, unitId: clan.unitId, special: clan.special, power: clan.special && greatPower(clan.kind) ? { ...pick(greatPower(clan.kind)), note: deedNote(state, clan) } : null, mine: clan.near === me,
     item: clan.item, xp: clan.xp, homeId: clan.homeId != null && tileSight(state, clan.homeId) !== UNSEEN ? clan.homeId : null, truce: Math.max(0, (clan.truce?.[me] || 0) - state.turn),
   } };
 }
@@ -758,6 +772,7 @@ export function getTileThreats(state, tileId) {
       nextRaidIn: inSight && K.mood === 'hostile' ? Math.max(1, record.next - state.turn) : null,
     } : null,
     bands: getVisibleWarbands(state).filter(b => b.provinceId === tileId),
+    blight: sight === UNSEEN || !tile.blight ? null : { kind: tile.blight, lord: blightLord(state, tileId)?.lord || null },
     pillagedTurns: sight === VISIBLE ? Math.max(0, (tile.pillagedUntil || 0) - state.turn) : 0,
   };
 }

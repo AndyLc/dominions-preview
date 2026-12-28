@@ -1,16 +1,20 @@
 // Warlords: named enemies with a hold, a banner and men of their own. Every realm has one close by,
-// and a few worse things sit further out. Beat the lord himself and his following breaks up.
+// and a handful of great powers sit further out (data/greatPowers.js). Beat the lord himself and his following breaks up.
 import { SeededRNG } from '../rng.js';
 import { getUnitDef } from '../data/units.js';
 import { getIndependent, homelands, whoIs } from '../data/independents.js';
 import { PEOPLES } from '../data/peoples.js';
 import { pickTreasure } from '../data/treasures.js';
-import { capitalTiles, chebyshev, guardsPower, isActive, isWater } from './wildBands.js';
+import { GREAT_POWERS, greatPower } from '../data/greatPowers.js';
+import { capitalTiles, chebyshev, guardsPower, isActive, isWater, shoreDistances } from './wildBands.js';
 import { isShe, nameFor } from './offers.js';
 
-const NEAR = [6, 10], HOLD_POWER = 560, SPECIALS = 3, SWORN_REACH = 3;
+const NEAR = [6, 10], HOLD_POWER = 560, GREAT_POWER = 1150, SWORN_REACH = 3;
 const PRIZE_POWER = 520;
-const RIDES_FROM = 7, RIDE_GAP = 9;
+const RIDES_FROM = 7;
+export const RIDE_GAP = 9;
+// The great powers keep this far from every capital, and from each other.
+const FAR = 9, APART = 10;
 
 // Who troubles each realm: [kind, people]. The first that suits the ground nearby is used.
 const RIVALS = {
@@ -25,19 +29,15 @@ const RIVALS = {
 };
 const ANYONE = [['brigands', 'highwaymen'], ['barbarians', 'fell_clans'], ['goblins', 'kobolds'], ['brigands', 'outlaws'], ['nomads', 'horse_clans'],
   ['barbarians', 'ogres'], ['goblins', 'ratfolk'], ['trolls'], ['giants', 'hill_giants'], ['cultists'], ['brigands', 'dune_raiders'], ['barbarians', 'hill_clans']];
-// Kinds fit to be one of the great threats far from any capital, worst first.
-const GREAT = ['dragon', 'infernals', 'dead', 'giants', 'trolls', 'cultists', 'barbarians', 'pirates', 'goblins', 'brigands'];
 
 const LORDS = { trolls: 'krag_troll_chief', giants: 'nifl_jarl', dragon: 'pretender_wyrm', infernals: 'moloch_pit_lord', dead: 'ind_gravecaller',
-  goblins: 'krag_goblin_shaman', cultists: 'moloch_blood_priest', barbarians: 'ind_clan_chief', brigands: 'ind_outlaw_chief', nomads: 'ind_captain', pirates: 'ind_captain' };
+  goblins: 'krag_goblin_shaman', cultists: 'moloch_blood_priest', barbarians: 'ind_clan_chief', brigands: 'ind_outlaw_chief', nomads: 'ind_captain', pirates: 'ind_captain',
+  fae: 'thorn_arch_druid', empire: 'solis_crusader_lord', celestials: 'solis_hierophant' };
 const ROUGH = {
   given: ['Hroth', 'Gorrun', 'Skarn', 'Urzok', 'Brakka', 'Thuld', 'Vorg', 'Dragga', 'Murk', 'Gnash', 'Ulfar', 'Roska'],
   by: ['Bonesplitter', 'the Flayer', 'Nine-Toes', 'Red-Hand', 'Skull-Taker', 'the Hungry', 'Black-Tooth', 'One-Eye', 'Man-Eater', 'Door-Kicker', 'the Fat', 'Kin-Killer'],
 };
 const STYLES = {
-  dragon: { given: ['Vhaurok', 'Sythrax', 'Ormagar', 'Ashmaw'], by: ['the Burning Hill', 'Eater of Kings', 'the Long Hunger', 'who Sleeps on Gold'] },
-  infernals: { given: ['Azgareth', 'Belzhur', 'Maltheris', 'Ozruth'], by: ['of the Red Door', 'the Unpaid', 'of the Ninth Pit', 'Oathcollector'] },
-  dead: { given: ['King Aldric', 'Queen Ysmere', 'Lord Oswin', 'Dame Hester'], by: ['Under-Barrow', 'the Unburied', 'the Cold', 'of the Long Night'] },
   trolls: ROUGH, giants: ROUGH, goblins: ROUGH, barbarians: ROUGH,
 };
 // Told apart at a glance on the map, and none of them a realm's colour.
@@ -47,12 +47,13 @@ const BANNERS = ['#a33b2a', '#c98a2b', '#6d8f3a', '#8a4f9e', '#3f8f8a', '#b85c84
 export const getClan = (state, id) => (id && state.wilds?.clans?.find((c) => c.id === id)) || null;
 export const livingClan = (state, id) => { const c = getClan(state, id); return c?.alive ? c : null; };
 export const nearClan = (state, nationId) => state.wilds?.clans?.find((c) => c.alive && c.near === nationId) || null;
-export const shortName = (clan) => (/^(King|Queen|Lord|Dame) /.test(clan.lord) ? clan.lord.split(' ').slice(0, 2) : clan.lord.split(' ').slice(0, 1)).join(' ');
+const TITLED = /^(King|Queen|Lord|Dame|Khan|Khatun|Legate|Admiral|Captain|Seraph|Mother|Prophet) /;
+export const shortName = (clan) => (TITLED.test(clan.lord) ? clan.lord.split(' ').slice(0, 2) : clan.lord.split(' ').slice(0, 1)).join(' ');
 const possessive = (name) => `${name}’${name.endsWith('s') ? '' : 's'}`;
 /** "Hroth's clansmen" */
 export const clanMen = (clan) => `${possessive(shortName(clan))} ${clan.noun}`;
 
-export const isLady = (lord) => /^(Queen|Dame|Roska) /.test(lord) || isShe(lord);
+export const isLady = (lord) => /^(Queen|Dame|Roska|Mother|Khatun|Legate Cassia|Captain Morrow) /.test(lord) || isShe(lord);
 
 /** "Hroth Nine-Toes and his clansmen" */
 const withMen = (clan) => clan.kind === 'dragon' ? clan.lord : `${clan.lord} and ${isLady(clan.lord) ? 'her' : 'his'} ${clan.noun}`;
@@ -67,9 +68,8 @@ export function breakTruce(state, clanId, nationId) {
   return clan;
 }
 
-function nameLord(rng, kind, unitId, used) {
+function nameLord(rng, style, unitId, used) {
   for (let i = 0; ; i++) {
-    const style = STYLES[kind];
     const name = style ? `${rng.pick(style.given)} ${rng.pick(style.by)}` : nameFor(rng, unitId);
     const first = name.split(' ').slice(0, 2).join(' ');
     if (i > 30 || ![...used].some((n) => n.startsWith(first) || n === name || (style && n.split(' ').slice(1).join(' ') === name.split(' ').slice(1).join(' ')))) {
@@ -85,7 +85,7 @@ function crown(state, home, rng, ctx, { near = null, special = false } = {}) {
   const lead = PEOPLES[home.people]?.lead;
   const unitId = getUnitDef(lead)?.isCommander ? lead : LORDS[kind] || K.leader?.[0] || 'ind_captain';
   const clan = {
-    id: `clan_${state.wilds.clans.length + 1}`, lord: nameLord(rng, kind, unitId, ctx.names), noun: K.noun, color: BANNERS[state.wilds.clans.length % BANNERS.length],
+    id: `clan_${state.wilds.clans.length + 1}`, lord: nameLord(rng, (special && greatPower(kind)) || STYLES[kind], unitId, ctx.names), noun: K.noun, color: (special && greatPower(kind)?.color) || BANNERS[state.wilds.clans.length % BANNERS.length],
     kind, ...(home.people && { people: home.people }), unitId, homeId: home.id, near, special, alive: true, truce: {},
     item: pickTreasure(rng, ctx.items, special ? 3 : 2, special ? null : K.side) || pickTreasure(rng, ctx.items, special ? 2 : 1, K.side), xp: special ? 200 : 100,
     nextRide: state.turn + (special ? 14 : RIDES_FROM) + rng.int(0, 4),
@@ -101,7 +101,7 @@ function crown(state, home, rng, ctx, { near = null, special = false } = {}) {
 }
 
 /** Guarded ground beside the hold answers to the lord too. */
-function swear(state, clan, hold, ctx) {
+export function swear(state, clan, hold, ctx) {
   for (const tile of state.map.provinces) {
     if (tile.ownerId || tile.poi || tile.spire || tile.clan || !tile.garrison?.length || chebyshev(tile, hold) > SWORN_REACH) continue;
     if (ctx.homes.has(tile.id)) continue;
@@ -148,19 +148,55 @@ export function raiseWarlords(state, tools) {
     crown(state, home, rng, ctx, { near: nation.id });
   }
 
-  // The great threats: the nastiest homes that are furthest from everyone.
-  const count = Math.min(SPECIALS, Math.max(1, Math.round(capitals.length / 2)));
-  const chosen = new Set();
-  const far = (home) => Math.min(...distances(provinces[home.id]));
-  while (chosen.size < count) {
-    const open = W.lairs.filter((l) => !l.clan && GREAT.includes(l.kind) && isActive(state, l) && far(l) >= 9 && ![...chosen].some((c) => c.kind === l.kind));
-    if (!open.length) break;
-    const home = open.sort((a, b) => GREAT.indexOf(a.kind) - GREAT.indexOf(b.kind) || far(b) - far(a) || a.id - b.id)[0], tile = provinces[home.id];
-    chosen.add(home);
-    if (home.kind !== 'dragon') for (const g of tile.garrison) g.count = Math.ceil(g.count * 1.4);
+  raiseGreatPowers(state, rng, ctx, tools, distances, capitals.length);
+  return ctx;
+}
+
+/** The worst of the independents, each of a different kind, spread over the ground nobody starts near. */
+function raiseGreatPowers(state, rng, ctx, { makeHome, guardHome }, distances, realms) {
+  const { provinces } = state.map, W = state.wilds, { sea } = shoreDistances(state.map), seats = [];
+  const count = Math.min(7, Math.max(3, Math.round(realms * .9)));
+  const roomy = (p, slack = 0) => Math.min(...distances(p)) >= FAR - slack && seats.every((s) => chebyshev(s, p) >= APART - slack * 2);
+  const order = GREAT_POWERS.map((power) => [rng.next() ** (1 / power.weight), power]).sort((a, b) => b[0] - a[0]).map(([, power]) => power);
+  for (const { kind, people } of order) {
+    if (seats.length >= count) break;
+    const K = getIndependent(kind), lands = homelands({ kind, people }), active = new Set(W.lairs.filter((l) => isActive(state, l)).map((l) => l.id));
+    const suits = (p) => !isWater(p) && !(kind === 'nomads' && p.poi);
+    let home = W.lairs.filter((l) => l.kind === kind && !l.clan && active.has(l.id) && suits(provinces[l.id]) && roomy(provinces[l.id]))
+      .sort((a, b) => Math.min(...distances(provinces[b.id])) - Math.min(...distances(provinces[a.id])) || a.id - b.id)[0];
+    if (home && people && home.people !== people) home.people = people;
+    if (!home) {
+      const free = (p) => !p.ownerId && p.passable && !p.spire && !p.clan && suits(p) && !active.has(p.id) && (kind === 'empire' ? K.sites.includes(p.poi) && p.garrison?.length
+        : !p.poi && (kind === 'pirates' ? sea[p.id] <= 2 : lands.includes(p.terrain)) && W.lairs.every((l) => chebyshev(provinces[l.id], p) >= 3));
+      const spots = provinces.filter((p) => free(p) && roomy(p));
+      const open = spots.length ? spots : provinces.filter((p) => free(p) && roomy(p, 2));
+      if (!open.length) continue;
+      home = makeHome(state, rng.pick(open), kind, { people });
+    }
+    if (!people && !home.people) delete home.people;
+    const tile = provinces[home.id], who = whoIs(home);
+    Object.assign(home, { pop: .8, look: who.look, next: state.turn + rng.int(4, 8), ...(!tile.poi && { name: who.home }) });
+    ctx.homes.add(home.id);
+    guardHome(state, home, GREAT_POWER);
+    seats.push(tile);
     crown(state, home, rng, ctx, { special: true });
   }
-  return ctx;
+}
+
+/** Points a lord and his men at one realm for a while. */
+export function setQuarry(state, clan, nationId, turns = 14) {
+  if (!clan?.alive) return;
+  clan.quarry = { id: nationId, until: state.turn + turns };
+  clan.nextRide = state.turn;
+  const home = state.wilds.lairs.find((l) => l.id === clan.homeId);
+  if (home) home.next = Math.min(home.next, state.turn + 1);
+  for (const band of state.warbands) if (band.alive && band.clan === clan.id) Object.assign(band, { quarry: nationId, angry: true });
+}
+
+/** The realm a lord is marching on, if any. */
+export function quarryOf(state, clan) {
+  const q = clan?.quarry;
+  return q && q.until > state.turn && state.nations[q.id]?.alive !== false && !hasTruce(state, clan.id, q.id) ? q.id : null;
 }
 
 const lordAt = (tile, clan) => tile.garrison?.findIndex((g) => g.unitId === clan.unitId) ?? -1;
@@ -237,6 +273,8 @@ export function enlist(state, band, clan, led) {
   band.clan = clan.id;
   band.name = led ? withMen(clan) : clanMen(clan);
   if (led) band.lord = true;
+  const quarry = quarryOf(state, clan);
+  if (quarry) Object.assign(band, { quarry, angry: true });
 }
 
 /** How a lord goes into battle: with his own arms and years behind him. */

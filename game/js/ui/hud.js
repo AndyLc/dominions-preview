@@ -14,7 +14,7 @@ import { cost, escapeHtml, ourWords, troopsIn, unitArt } from './format.js';
 import { icon, pathIcon, seasonIcon, factionCrest, realmName } from './icons.js';
 import { MusterScreen } from './musterScreen.js';
 import { nextLevel, rowGoal, rowShare } from './researchPanel.js';
-import { followers, talkerName, talkPatience, TRUCE_TURNS } from '../engine/parley.js';
+import { followers, talkerName, peaceTurns, talkPatience, withLord } from '../engine/parley.js';
 import { TilePanel } from './tilePanel.js';
 import { inspectInto, UnitCardSlot, veteranAttr } from './unitCard.js';
 
@@ -336,9 +336,9 @@ export class CampaignHUD {
     const place = (id, text) => `<button class="text-link" data-action="inspect-target" data-prov-id="${id}" type="button">${escapeHtml(text)}</button>`;
     const talkCard = (t) => {
       const id = escapeHtml(t.id), name = talkerName(this.state, t), tile = this.state.map.provinces[t.tileId], left = talkPatience(this.state, t);
-      const clan = t.kind === 'truce' ? this.state.wilds.clans.find((c) => c.id === t.clanId) : null;
+      const clan = withLord(t) ? this.state.wilds.clans.find((c) => c.id === t.clanId) : null;
       const party = clan ? null : followers(tile, t.kind), lead = clan?.unitId || party.unitId, unit = getUnitDef(lead);
-      const says = clan ? `Will leave us alone for ${TRUCE_TURNS} turns${tile ? `. Camped at ${place(tile.id, tile.name)}` : ''}`
+      const says = clan ? `${t.kind === 'tribute' ? `Demands gold. Pay, and we are safe for ${peaceTurns(t)} turns. Refuse, and it comes to burn our land` : `Will leave us alone for ${peaceTurns(t)} turns`}${tile ? `. ${t.kind === 'tribute' ? 'Lairs' : 'Camped'} at ${place(tile.id, tile.name)}` : ''}`
         : `Will join us with ${place(tile.id, tile.name)}${t.kind === 'deed' ? ` once we take ${place(t.targetId, this.state.map.provinces[t.targetId].name)} from ${escapeHtml(t.targetName.replace(/ at .*/, ''))}` : ''}`;
       const troops = party?.squads.map((s) => `${s.count} × ${escapeHtml(getUnitDef(s.unitId)?.name || '')}`).join(', ');
       return `

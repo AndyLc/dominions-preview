@@ -4,12 +4,16 @@ import { getUnitDef } from '../data/units.js';
 import { getPeople, PEOPLES } from '../data/peoples.js';
 import { SeededRNG } from '../rng.js';
 import { chebyshev, guardsPower, isActive } from './wildBands.js';
-import { hasTruce, livingClan, nearClan, shortName } from './warlords.js';
+import { hasTruce, livingClan, nearClan, setQuarry, shortName } from './warlords.js';
 
 export const MAX_TALKS = 3;
-export const TRUCE_TURNS = 8;
+export const TRUCE_TURNS = 8, TRIBUTE_TURNS = 10;
+
+/** Talks held with a lord rather than with the people of a place. */
+export const withLord = (talk) => talk.kind === 'truce' || talk.kind === 'tribute';
+export const peaceTurns = (talk) => (talk.kind === 'tribute' ? TRIBUTE_TURNS : TRUCE_TURNS);
 const FIRST = 3, GAP = [2, 4], REACH = 5, DEED_REACH = 6, STRONGEST = 1500;
-const PATIENCE = { join: 8, deed: 12, truce: 4 };
+const PATIENCE = { join: 8, deed: 12, truce: 4, tribute: 3 };
 const FOLLOW = { join: .5, deed: .7 };
 
 // Those who can be reasoned with. Cults, monsters, the dead and those who guard old secrets can not.
@@ -46,10 +50,11 @@ export const trucePrice = (state) => 50 + state.turn * 4;
 const isFree = (state, tile) => !tile.ownerId && tile.garrison?.length && !tile.clan && !(state.wilds?.lairs || []).some((l) => l.id === tile.id && !l.cleared);
 
 /** The one who speaks for a talk, by name. */
-export const talkerName = (state, talk) => (talk.kind === 'truce' ? livingClan(state, talk.clanId)?.lord : state.map.provinces[talk.tileId].people?.name) || 'They';
+export const talkerName = (state, talk) => (withLord(talk) ? livingClan(state, talk.clanId)?.lord : state.map.provinces[talk.tileId].people?.name) || 'They';
 
 /** What they want, in a line. */
 export function talkTerms(state, talk) {
+  if (talk.kind === 'tribute') return `demands ${talk.gold} gold, or it will burn our land`;
   if (talk.kind === 'truce') return `will leave us alone for ${TRUCE_TURNS} turns for ${talk.gold} gold`;
   const at = state.map.provinces[talk.tileId].name;
   return talk.kind === 'join' ? `will join us and bring ${at} for ${talk.gold} gold` : `will join us and bring ${at} if we deal with ${talk.targetName}`;
@@ -88,8 +93,11 @@ export function holdTalks(state, join, tell) {
     const kept = [];
     for (const talk of nation.talks || []) {
       const late = state.turn - talk.turn >= PATIENCE[talk.kind];
-      if (talk.kind === 'truce') {
-        if (!late && livingClan(state, talk.clanId) && !hasTruce(state, talk.clanId, nation.id)) kept.push(talk);
+      if (withLord(talk)) {
+        const clan = livingClan(state, talk.clanId);
+        if (!clan || hasTruce(state, clan.id, nation.id)) continue;
+        if (!late) kept.push(talk);
+        else if (talk.kind === 'tribute') tell(nation, refuse(state, nation, talk), { provinceId: clan.homeId ?? nation.capitalProvinceId, raid: 'power' });
         continue;
       }
       const tile = provinces[talk.tileId], who = tile.people?.name;
@@ -122,7 +130,14 @@ export function holdTalks(state, join, tell) {
 
 export function closeTalk(nation, talk) {
   nation.talks = (nation.talks || []).filter((t) => t !== talk);
-  if (talk.kind !== 'truce') nation.noTalk = [...(nation.noTalk || []).slice(-20), talk.tileId];
+  if (!withLord(talk)) nation.noTalk = [...(nation.noTalk || []).slice(-20), talk.tileId];
+}
+
+/** What comes of leaving a demand unpaid, in words. */
+export function refuse(state, nation, talk) {
+  const clan = livingClan(state, talk.clanId);
+  setQuarry(state, clan, nation.id);
+  return `${clan.lord} got no gold from us. It is coming to burn our land.`;
 }
 
 export const truceText = (clan, until) => `${clan.lord} has sworn to leave us alone until turn ${until}. If we attack ${shortName(clan)} first, the peace is over.`;

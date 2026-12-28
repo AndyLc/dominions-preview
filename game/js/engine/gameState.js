@@ -79,7 +79,7 @@ import { lootOf } from '../data/treasures.js';
 import { canHoldWork, growFarms, nextCapital, takesRoom, workRoom, worksFor, workYield } from './land.js';
 import { drillMilitia, militiaHost, militiaPower, postMilitia, settleMilitia } from './militia.js';
 import { offerTitle, receiveWanderers } from './offers.js';
-import { closeTalk, followers, holdTalks, TRUCE_TURNS, truceText } from './parley.js';
+import { closeTalk, followers, holdTalks, peaceTurns, refuse, truceText, withLord } from './parley.js';
 import { ageArmies, battleXp, gainXp, HEROICS, leftForDead, mendWounds, pourSquad, takeWound, veteran } from './veterans.js';
 import { breakClan, breakTruce, getClan, isLady, livingClan, lordHome, lordKit, shortName } from './warlords.js';
 import {
@@ -2006,11 +2006,11 @@ export function acceptTalk(state, nationId, talkId) {
   if (!talk || talk.kind === 'deed') return { ok: false, reason: 'They have moved on.' };
   const spare = Math.max(0, Math.floor(nation.gold - reservedByOrders(state, nationId, 'gold')));
   if (spare < talk.gold) return { ok: false, reason: `They ask for ${talk.gold} gold. You have ${spare} to spare.` };
-  if (talk.kind === 'truce') {
+  if (withLord(talk)) {
     const clan = getClan(state, talk.clanId);
     if (!clan?.alive) return { ok: false, reason: 'They have moved on.' };
     nation.gold -= talk.gold;
-    clan.truce[nationId] = state.turn + TRUCE_TURNS;
+    clan.truce[nationId] = state.turn + peaceTurns(talk);
     closeTalk(nation, talk);
     addEvent(state, 'conquest', truceText(clan, clan.truce[nationId]), { nationId, provinceId: clan.homeId });
     return { ok: true };
@@ -2023,7 +2023,10 @@ export function acceptTalk(state, nationId, talkId) {
 
 export function dismissTalk(state, nationId, talkId) {
   const nation = state.nations[nationId], talk = nation?.talks?.find((t) => t.id === talkId);
-  if (talk) closeTalk(nation, talk);
+  if (!talk) return;
+  closeTalk(nation, talk);
+  const clan = talk.kind === 'tribute' && getClan(state, talk.clanId);
+  if (clan?.alive) addEvent(state, 'conquest', refuse(state, nation, talk), { nationId, provinceId: clan.homeId ?? nation.capitalProvinceId, raid: 'power' });
 }
 
 export function dismissOffer(state, nationId, offerId) {

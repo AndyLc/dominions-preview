@@ -17,7 +17,7 @@ const SIGHT = { land: 2, landmark: 3, fort: 5, capital: 6, host: 4, flyers: 6 };
 // Facts that change as rivals plunder, build or settle, so they are kept as last seen.
 const LAND_FACTS = ['goldIncome', 'ironIncome', 'population'];
 // Rare enough that only the tiles that have them say so. Saves stay small.
-const LAND_MARKS = { looted: false, library: false, bookRead: false, building: undefined, capLevel: undefined };
+const LAND_MARKS = { looted: false, library: false, bookRead: false, blight: undefined, building: undefined, capLevel: undefined };
 const cache = new WeakMap();
 
 function hash(...parts) {

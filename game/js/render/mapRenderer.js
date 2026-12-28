@@ -2766,7 +2766,8 @@ export class MapRenderer {
       for (const u of b.units) lines.push({ text: `  ${countLabel(u.count, b.estimated)} ${getUnitDef(u.unitId)?.name || u.unitId}`, color: '#e8decc', size: 12 });
       lines.push({ text: `  ${b.intent}`, color: '#d9b39c', size: 11 });
     }
-    if (threats?.pillagedTurns) {
+    if (threats?.blight) lines.push({ text: threats.blight.kind === 'fire' ? 'Burned land. Pays nothing' : 'Wildwood. Armies that stop here lose men', color: threats.blight.kind === 'fire' ? '#e0705f' : '#9dbb78', size: 11, bold: true });
+    if (threats?.pillagedTurns && threats.blight?.kind !== 'fire') {
       lines.push({ text: `Pillaged: no income for ${threats.pillagedTurns} turn${threats.pillagedTurns === 1 ? '' : 's'}`, color: '#d99355', size: 11, bold: true });
     }
     for (const h of report?.hosts || []) {
