@@ -60,3 +60,4 @@ export const CAPITAL_LEVELS = [
 export const TOP_CAPITAL = CAPITAL_LEVELS.length;
 /** Saves from before capitals had levels keep the full one. */
 export const capitalLevel = (tile) => CAPITAL_LEVELS[(tile?.capLevel || TOP_CAPITAL) - 1];
+export const capitalTitle = (tile) => `${capitalLevel(tile).name}, level ${capitalLevel(tile).level} of ${TOP_CAPITAL}`;

@@ -3291,6 +3291,14 @@ function razeWork(tile) {
   delete tile.building;
 }
 
+/** Whether a nation holds its capital and can pay for its next level now, after what it has already ordered. */
+export function canRaiseCapital(state, nationId = state?.playerNationId) {
+  const tile = state?.map?.provinces?.[state.nations?.[nationId]?.capitalProvinceId], next = tile && nextCapital(tile);
+  if (!next || tile.ownerId !== nationId || state.orders?.some((o) => o.kind === 'capital' && o.nationId === nationId)) return false;
+  const { remainingGold, remainingIron } = planMuster(state, nationId).totals;
+  return remainingGold >= next.gold && remainingIron >= next.iron;
+}
+
 /** The next step for a capital: more income, more recruits, higher walls and room for two more buildings. */
 export function raiseCapital(state, nationId = state.playerNationId) {
   const nation = state.nations[nationId], tile = state.map.provinces[nation?.capitalProvinceId];
@@ -4072,7 +4080,7 @@ function scheduleVampireRespawnIfEligible(state, nation, unitId, { name, items, 
   addEvent(
     state,
     'magic',
-    `${name || getUnitDef(unitId)?.name || 'Vampire Lord'} dissolves into crimson mist and will reform at the Capital Spire in 2 turns!`,
+    `${name || getUnitDef(unitId)?.name || 'Vampire Lord'} dissolves into crimson mist and will reform at your capital in 2 turns!`,
     { nationId: nation.id }
   );
 }

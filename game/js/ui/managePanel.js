@@ -1,4 +1,5 @@
 // The realm at a glance: every holding with its income and training, and every commander.
+import { capitalTitle } from '../data/buildings.js';
 import * as GameState from '../engine/gameState.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
 import { MAGIC_PATHS, POI_TYPES } from '../data/constants.js';
@@ -76,7 +77,7 @@ export function renderManage(body, state) {
     return `
       <button class="manage-row" data-action="locate-prov" data-prov-id="${tile.id}" type="button">
         <span class="manage-art" data-portrait="${tile.id}"></span>
-        <span class="manage-name"><strong>${escapeHtml(tile.name)}</strong><span>${tile.id === player.capitalProvinceId ? 'Capital, ' : ''}${escapeHtml(poi.name)}</span></span>
+        <span class="manage-name"><strong>${escapeHtml(tile.name)}</strong><span>${escapeHtml(tile.id === player.capitalProvinceId ? capitalTitle(tile) : poi.name)}</span></span>
         <span class="manage-income num">${money('gold', gold(tile))}${money('iron', iron(tile))}${gems}</span>
         <span class="manage-guard num" title="Troops in the garrison">${icon('shield', 12)}${guards}</span>
         <span class="manage-training num">${trainingOf(plan.byHub.get(tile.id), tile)}</span>

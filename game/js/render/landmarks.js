@@ -175,8 +175,44 @@ export class Mason {
     }
   }
 
+  /** A realm's first seat: a stake wall, timber watchtowers, a few roofs and one small stone keep. */
+  foundingHold() {
+    const side = 19;
+    this.block(0, 0, -12, side * 2 + 13, side * 2 + 13, 14, basalt, 0, -1, .87);
+    for (const k of [-1, 1]) {
+      for (const horizontal of [true, false]) {
+        this.block(horizontal ? 0 : k * side, horizontal ? k * side : 0, 9.4, side * 2, 1.3, 1.1, iron, horizontal ? 0 : TAU / 4);
+        for (let j = -5; j <= 5; j++) {
+          if (horizontal && k > 0 && Math.abs(j) < 2) continue;
+          const x = horizontal ? j * 3.2 : k * side, z = horizontal ? k * side : j * 3.2, h = 9.5 + (j * j + 3 * k) % 3 * .7;
+          this.round(x, z, 1, 1.75, 1.6, h, j % 2 ? timber : oak, 6);
+          this.round(x, z, 1 + h, 1.6, 0, 2.6, oak, 6);
+        }
+      }
+      for (const l of [-1, 1]) {
+        const x = k * side, z = l * side;
+        for (const a of [-1, 1]) for (const b of [-1, 1]) this.block(x + a * 3, z + b * 3, 1, 1.5, 1.5, 17, timber);
+        this.block(x, z, 14, 8.4, 8.4, 1.2, oak);
+        this.block(x, z, 15.2, 8.4, 8.4, 2.6, timber);
+        this.block(x, z, 20.5, 10, 10, 6.5, this.roof, 0, 0, .12);
+        this.light(x, 19, z, 8, lamp);
+      }
+      this.block(k * 5.2, side + .5, 1, 2.6, 3.4, 15, timber);
+    }
+    this.block(0, side + .5, 13.5, 14, 4, 2.4, oak);
+    this.block(0, side, 1, 8, 1, 11, voidColor);
+    for (let i = 0; i < 4; i++) this.block(0, side + 6 + i * 2, -8, 10, 2.1, 9 - i, ashlar);
+    this.cottage(-9.5, 5, 9, 11, 6, this.roof, 0, true);
+    this.cottage(10, 6, 8, 9, 5.5, this.roof, TAU / 4);
+    this.tower(0, -6, 1, 7.2, 27);
+    this.round(0, -6, 28, 6.4, 0, 11, this.roof);
+    this.banner(-side, side, 27);
+  }
+
   castle() {
-    const capital = this.tile.poi === 'great_spire', keep = this.tile.poi === 'border_keep';
+    if (this.tile.poi === 'great_spire' && this.tile.capLevel === 1) return this.foundingHold();
+    // A capital only gets its inner towers and crowning jewel at its last level.
+    const capital = this.tile.poi === 'great_spire', grand = capital && (this.tile.capLevel ?? 3) > 2, keep = this.tile.poi === 'border_keep';
     const side = keep ? 16 : 20, wall = keep ? 11 : 15;
     this.block(0, 0, -12, side * 2 + 15, side * 2 + 15, 15, basalt, 0, -1, .87);
     this.block(0, 0, 3, side * 2 + 8, side * 2 + 8, 1.2, ashlar);
@@ -192,7 +228,7 @@ export class Mason {
             2, 2, 3.1, wall - 3, basalt, angle, -1, .53);
         }
       }
-      for (const l of [-1, 1]) this.tower(k * side, l * side, 3, 5.1, (capital ? 26 : 21) - l*2, capital || l < 0);
+      for (const l of [-1, 1]) this.tower(k * side, l * side, 3, 5.1, (grand ? 26 : 21) - l*2, grand || l < 0);
     }
     this.block(0, side + 1, 3, 15, 10, wall + 4, limestone, 0, -1);
     this.block(0, side + 1, wall + 7, 17, 12, 7, this.roof, 0, 0, .28);
@@ -203,9 +239,9 @@ export class Mason {
       this.light(k * 5.5, 12, side + 7, 10, lamp);
     }
     for (let i = 0; i < 4; i++) this.block(0, side + 7 + i * 2, -8, 12, 2.1, 11 - i, ashlar);
-    const h = capital ? 48 : keep ? 25 : 32;
+    const h = grand ? 48 : capital ? 36 : keep ? 25 : 32;
     this.tower(0, -3, 4, 9.5, h, capital);
-    if (capital) {
+    if (grand) {
       for (const k of [-1, 1]) {
         this.tower(k * 10, -5, 4, 4.3, 38 + 3*k, true);
         this.tower(k * 8, 6, 4, 3.5, 32, true);
@@ -215,7 +251,7 @@ export class Mason {
       this.crystal(0, -3, h + 36, 1.48, 7.2, this.trim);
       this.light(0, h + 39, -3, 18, this.trim);
     }
-    this.banner(capital ? side : 0, capital ? side : -3, capital ? 44 : h + 4);
+    this.banner(capital ? side : 0, capital ? side : -3, grand ? 44 : capital ? 22 : h + 4);
     if (keep && this.tile.structureW > 1) {
       for (const k of [-1,1]) {
         this.block(k*47,0,-10,54,35,13,basalt,0,-1,.88);

@@ -31,7 +31,8 @@ function yieldsHtml(y, state, tile) {
 const priceHtml = (state, want) => {
   const have = GameState.planMuster(state, state.playerNationId).totals;
   const part = (kind, need, own) => (need ? cost(kind, need, need > own ? ' is-short' : '') : '');
-  return { html: `${part('gold', want.gold, have.remainingGold)} ${part('iron', want.iron, have.remainingIron)}`, ok: have.remainingGold >= want.gold && have.remainingIron >= want.iron };
+  return { html: `${part('gold', want.gold, have.remainingGold)} ${part('iron', want.iron, have.remainingIron)}`, ok: have.remainingGold >= want.gold && have.remainingIron >= want.iron,
+    short: [['gold', want.gold - have.remainingGold], ['iron', want.iron - have.remainingIron]].filter(([, n]) => n > 0).map(([kind, n]) => `${Math.ceil(n)} more ${kind}`).join(' and ') };
 };
 
 const optionHtml = (state, { action, data = '', name, mark, desc, want, full = false }) => {
@@ -81,18 +82,32 @@ export function worksHtml(state, tile, own) {
     </section>`;
 }
 
-/** The capital's level, the price of the next, and the best places left to build. */
+const isCapital = (state, tile) => tile.id === state.nations[state.playerNationId].capitalProvinceId;
+
+/** The capital's level and the way to raise it, first of all in its panel. */
 export function capitalHtml(state, tile) {
-  if (tile.id !== state.nations[state.playerNationId].capitalProvinceId) return '';
+  if (!isCapital(state, tile)) return '';
   const now = capitalLevel(tile), next = nextCapital(tile);
-  const ordered = state.orders.some((o) => o.kind === 'capital');
+  const pips = `<span class="seat-pips" aria-hidden="true">${[1, 2, 3].map((n) => `<i${n <= now.level ? ' class="is-on"' : ''}></i>`).join('')}</span>`;
+  const head = `<div class="holding-line num"><strong>${now.name}</strong><span>${pips} Level ${now.level} of 3</span></div>`;
+  if (!next) return `<section class="tile-section seat">${head}<p class="tile-note">Your capital is at its greatest.</p></section>`;
+  if (state.orders.some((o) => o.kind === 'capital')) return `<section class="tile-section seat">${head}<p class="tile-note">Rising to ${next.name}. Ready next turn.</p></section>`;
+  const price = priceHtml(state, next);
+  return `
+    <section class="tile-section seat">
+      ${head}
+      <button class="btn btn-bronze" data-action="raise-capital" type="button"${price.ok ? '' : ' disabled'}>${icon('arrowUp', 14)} <span>Upgrade to ${next.name}</span><span class="num">${price.html}</span></button>
+      ${price.ok ? '' : `<p class="seat-short num">You need ${price.short}.</p>`}
+      <p class="seat-gains num"><span title="Gold each turn">${cost('gold', `+${next.goldBonus - now.goldBonus}`)}</span> <span title="Iron each turn">${cost('iron', `+${next.ironBonus - now.ironBonus}`)}</span> <span class="cost" title="More troops can be trained here each turn">${icon('helmet', 11)}+${next.muster - now.muster}</span> Higher walls, more guards, two more buildings</p>
+    </section>`;
+}
+
+/** The best places left to build, listed at the capital. */
+export function bestWorksHtml(state, tile) {
+  if (!isCapital(state, tile)) return '';
   const best = bestWorks(state, state.playerNationId, 4), { room, used } = workRoom(state, state.playerNationId);
-  const gains = next && [`<span title="Gold each turn">${cost('gold', `+${next.goldBonus - now.goldBonus}`)}</span>`, `<span title="Iron each turn">${cost('iron', `+${next.ironBonus - now.ironBonus}`)}</span>`,
-    `<span class="cost" title="More troops can be trained here each turn">${icon('helmet', 11)}+${next.muster - now.muster}</span>`].join(' ') + ', higher walls, room for two more buildings';
   return `
     <section class="tile-section works">
-      <div class="holding-line num"><strong>${now.name}</strong><span>Level ${now.level} of 3</span></div>
-      ${next && !ordered ? optionHtml(state, { action: 'raise-capital', name: `Raise to ${next.name}`, mark: 'castle', desc: gains, want: next }) : ''}
       <div class="holding-line num"><strong>Best places to build</strong><span title="Two for each level of your capital, and one for each other settlement or castle">${used} of ${room} buildings</span></div>
       ${best.length ? `<ul class="best-works">${best.map(({ tile: at, work }) => `
         <li><button class="best-work" data-action="inspect-target" data-prov-id="${at.id}" type="button">${icon(work.icon, 13)}<span>${escapeHtml(work.name)}, ${escapeHtml(at.name)} <small>${bearing(tile, at)}</small></span><span class="num">${yieldsHtml(work.yields, state, at)}</span></button></li>`).join('')}</ul>`

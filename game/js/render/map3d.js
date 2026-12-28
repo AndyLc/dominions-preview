@@ -960,7 +960,7 @@ export class Map3D {
     }
     const siteSig = provinces.filter(p => p.poi && p.isStructureAnchor !== false).map(p => {
       const owner = state.nations?.[p.throneClaimedBy || p.ownerId];
-      return `${p.id}:${p.poi}:${owner?.color}:${owner?.secondaryColor}`;
+      return `${p.id}:${p.poi}:${p.capLevel || ''}:${owner?.color}:${owner?.secondaryColor}`;
     }).join('|');
     const homes = mapHomes(state).sort((a,b) => a.id-b.id);
     const homeSig = homes.map(h => `${h.id}:${h.look}:${Boolean(h.cleared)}:${h.color || ''}`).join('|');

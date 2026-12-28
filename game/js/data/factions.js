@@ -800,7 +800,7 @@ export const FACTIONS = [
     },
     passive: {
       name: 'Sanguine Feast',
-      desc: 'Vampire warriors drain life on melee hits, and fallen Vampire commanders reform at your Capital Spire instead of perishing.',
+      desc: 'Vampire warriors drain life on melee hits, and fallen Vampire commanders reform at your capital instead of perishing.',
     },
     startingGems: { B: 4, D: 4, A: 1 },
     startingPaths: ['B', 'D', 'A'],

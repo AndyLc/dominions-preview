@@ -12,14 +12,16 @@ import { getHomePortrait, getPoiPortrait } from '../render/poiPortraits.js';
 import { commandersOn } from './commandPanel.js';
 import { bannerOf, cost, escapeHtml, tileDetails, troopTotal, troopsIn, unitArt, unitMark } from './format.js';
 import { lootOf } from '../data/treasures.js';
+import { capitalTitle } from '../data/buildings.js';
+import { emblemHtml } from '../render/emblems.js';
 import { icon, pathIcon } from './icons.js';
-import { capitalHtml, clanHtml, lordGear, landFactsHtml, militiaHtml, treasureHtml, worksHtml } from './landPanel.js';
+import { bestWorksHtml, capitalHtml, clanHtml, lordGear, landFactsHtml, militiaHtml, treasureHtml, worksHtml } from './landPanel.js';
 import { inspectInto, itemsAttr, unitKind, veteranAttr } from './unitCard.js';
 
 const TILE_ORDERS = ['claim', 'build', 'construct', 'work', 'capital'];
 
 /** One named group on a tile that is not ours, with a row to inspect for each kind of unit in it. */
-function groupHtml({ name, kind = '', doing = '', desc = '', units, count, estimated = false, banner = '', threat = false, clan = null }) {
+function groupHtml({ who, color, name, kind = '', doing = '', desc = '', units, count, estimated = false, banner = '', threat = false, clan = null }) {
   const row = (u) => {
     const unit = getUnitDef(u.unitId);
     if (!unit) return '';
@@ -35,7 +37,7 @@ function groupHtml({ name, kind = '', doing = '', desc = '', units, count, estim
   const sub = [kind, doing].filter(Boolean).map(escapeHtml).join('. ');
   return `
     <section class="foe-group${threat ? ' is-threat' : ''}"${banner.startsWith('#') ? ` style="--people:${banner}"` : ''}>
-      <header><h3>${escapeHtml(name)}</h3><span class="unit-count-pill num">${countLabel(count, estimated)}</span></header>
+      <header>${who ? emblemHtml(who, color) : ''}<h3>${escapeHtml(name)}</h3><span class="unit-count-pill num">${countLabel(count, estimated)}</span></header>
       ${sub ? `<p class="foe-kind">${sub}</p>` : ''}
       ${desc ? `<p class="foe-desc">${escapeHtml(desc)}</p>` : ''}
       <ul>${units.map(row).join('')}</ul>
@@ -112,7 +114,7 @@ export class TilePanel {
 
     this.hero.classList.toggle('hidden', !poi && !lair);
     const { clientWidth: width, clientHeight: height } = this.hero;
-    const key = poi ? `${tile.id}|${tile.poi}|${owner?.id}|${tile.looted ? 1 : 0}|${width}x${height}`
+    const key = poi ? `${tile.id}|${tile.poi}|${owner?.id}|${tile.looted ? 1 : 0}|${tile.capLevel}|${width}x${height}`
       : lair ? `${tile.id}|${lair.look}|${lair.active}|${width}x${height}` : null;
     if (key !== this.portraitKey) {
       this.portraitKey = key;
@@ -125,7 +127,8 @@ export class TilePanel {
 
     const terrain = TERRAIN_TYPES[tile.terrain] || {};
     this.title.textContent = unseen ? 'Unexplored land' : tile.name || poi?.name || terrain.name;
-    const kind = poi ? `${poi.name}${poi.isThrone ? ` · +${poi.ascensionPoints} pts` : ''}` : lair ? `${lair.name} · ${terrain.name}` : terrain.name || '';
+    const seat = tile.poi === 'great_spire' && tile.capLevel ? capitalTitle(tile) : null;
+    const kind = seat || (poi ? `${poi.name}${poi.isThrone ? ` · +${poi.ascensionPoints} pts` : ''}` : lair ? `${lair.name} · ${terrain.name}` : terrain.name || '');
     const holder = own
       ? ''
       : owner
@@ -197,8 +200,9 @@ export class TilePanel {
     const inTraining = [...queue, ...(tile.training || [])].reduce((n, it) => n + (it.count || 1), 0);
     const units = info.canRecruit ? info.units.map(getUnitDef).filter(Boolean) : [];
     const local = militiaHtml(tile), capital = capitalHtml(state, tile);
-    if (!units.length && !guards) return `${local ? `<section class="tile-section">${local}</section>` : ''}${capital}`;
+    if (!units.length && !guards) return `${capital}${local ? `<section class="tile-section">${local}</section>` : ''}${bestWorksHtml(state, tile)}`;
     return `
+      ${capital}
       <section class="tile-section">
         ${local}
         <div class="holding-line num">
@@ -211,7 +215,7 @@ export class TilePanel {
         <button class="btn ${units.length ? 'btn-bronze' : 'btn-line'}" data-action="open-muster" type="button"
           title="Recruit, move troops and plan battles [R]">${icon('helmet', 14)} <span>${units.length ? 'Recruit' : 'Manage troops'}</span></button>
       </section>
-      ${capital}
+      ${bestWorksHtml(state, tile)}
     `;
   }
 
@@ -224,7 +228,7 @@ export class TilePanel {
       ...[...lords.values()].map((c) => clanHtml(state, { clan: c, here: this._lordIsHere(c, tile) }, tile)),
       lair ? this._lairHtml(lair) : '',
       ...bands.map((band) => groupHtml({
-        name: band.name, kind: band.people, desc: band.desc, count: band.count, estimated: band.estimated, threat: band.threat, banner: band.color,
+        who: band.who, color: band.clan?.color || band.color, name: band.name, kind: band.people, desc: band.desc, count: band.count, estimated: band.estimated, threat: band.threat, banner: band.color,
         doing: `${band.intent}${band.home ? `, from ${band.home}` : ''}`, units: band.units, clan: band.lord ? band.clan : null,
       })),
       pillagedTurns > 0 ? `<div class="tile-note pillaged">${icon('flame', 13)} Pillaged. No income for ${pillagedTurns} more ${pillagedTurns === 1 ? 'turn' : 'turns'}.</div>` : '',
@@ -279,7 +283,7 @@ export class TilePanel {
     const { clan } = this.threats;
     if (indie.hasIndies) {
       groups.push(groupHtml({
-        name: indie.name || 'Independents', kind: indie.people, desc: this.threats.lair?.active || clan ? '' : indie.peopleDesc, banner: clan?.color || indie.color || '',
+        who: clan ? clan.people || clan.kind : tile.people?.id || 'guards', color: clan?.color || indie.color, name: indie.name || 'Independents', kind: indie.people, desc: this.threats.lair?.active || clan ? '' : indie.peopleDesc, banner: clan?.color || indie.color || '',
         units: indie.units, count: indie.totalCount, estimated, clan,
       }));
     }

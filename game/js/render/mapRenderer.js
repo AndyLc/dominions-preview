@@ -14,13 +14,15 @@
 //  - Clean clutter-free viewport (no floating minimap or decorative compass rose)
 
 import { TERRAIN_TYPES, SPIRE_TYPES, POI_TYPES, MAGIC_PATHS, ARMY_STANCES } from '../data/constants.js';
+import { capitalTitle } from '../data/buildings.js';
 import { canEnterTile, floodGrid, frontierMask, getNeighborCrossability, getStructureAnchor,
   gridPath, hostileStops, structureCenter, tileAt, tileCorners, tileMoveCost, turnPath, marchTurns } from '../engine/grid.js';
 import { getUnitDef } from '../data/units.js';
-import { whoIs } from '../data/independents.js';
-import { getArmyCapabilities, getLeadUnitId, isLeaderless, getProvinceIndieInfo, getArmyTotalCount, getProvinceDefensePower } from '../engine/gameState.js';
+import { describePeople, whoIs } from '../data/independents.js';
+import { drawEmblem } from './emblems.js';
+import { getArmyCapabilities, getLeadUnitId, isLeaderless, canRaiseCapital, getProvinceIndieInfo, getArmyTotalCount, getProvinceDefensePower } from '../engine/gameState.js';
 import { getTileThreats } from '../engine/wilds.js';
-import { livingClan, shortName } from '../engine/warlords.js';
+import { clanMen, livingClan, shortName } from '../engine/warlords.js';
 import { getWork, heatName } from '../data/buildings.js';
 import { lootOf } from '../data/treasures.js';
 import { climateOf } from '../engine/land.js';
@@ -236,8 +238,10 @@ function summarizeIndies(prov, clan = null) {
   const entries = info.units.map((entry) => ({
     ...entry, size: getUnitDef(entry.unitId)?.size || 2,
   }));
+  const who = clan ? clan.people || clan.kind : prov.people?.id;
   return {
-    name: info.name, people: info.people, color: clan?.color || info.color, clan,
+    name: info.name, people: info.people, color: clan?.color || info.color, clan, who,
+    noun: clan?.noun || describePeople(who)?.noun || 'guards',
     totalCount: info.totalCount,
     style: THREAT_STYLE[info.threatLevel],
     lead: entries.find(e => e.isCommander) || entries.find(e => e.unitId === info.leadUnitId),
@@ -250,7 +254,9 @@ function summarizeIndies(prov, clan = null) {
 export function musterFormation(army, indie) {
   const count = indie?.totalCount ?? getArmyTotalCount(army);
   const tier = count <= 5 ? 0 : count <= 18 ? 1 : count <= 45 ? 2 : 3;
-  const retinue = [Math.floor(count / 2), count < 12 ? 3 : 4,
+  // Independents stand fewer and larger, so it shows at a glance who they are.
+  const wild = Boolean(indie || army.kind);
+  const retinue = wild ? [Math.min(2, count >> 1), 3, 5, 7][tier] : [Math.floor(count / 2), count < 12 ? 3 : 4,
     count < 29 ? 5 : 7, count < 65 ? 9 : 11][tier];
   const leader = army ? getLeadUnitId(army) : indie?.lead.unitId;
   const roster = new Map();
@@ -276,8 +282,9 @@ export function musterFormation(army, indie) {
     [3,3,3], [3,4,3], [3,4,4], [5,4,3]][drawn.length];
   const commander = leader && getUnitDef(leader);
   const wide = [commander, ...drawn].some(u => u && NON_HUMANOID_ARCHETYPES.has(u.spriteArchetype));
-  const file = wide ? 23 : drawn.some(u => u.size >= 4) ? 18 : 15;
-  const spacing = wide ? 16 : 13;
+  const roomy = wild ? 1.25 : 1;
+  const file = (wide ? 23 : drawn.some(u => u.size >= 4) ? 18 : 15) * roomy;
+  const spacing = (wide ? 16 : 13) * roomy;
   const depth = (rows.length - 1) * spacing;
   const width = (Math.max(...rows) - 1) * file + 25;
   const slots = [];
@@ -474,6 +481,7 @@ export class MapRenderer {
     // formation buffer and ground shadows until an actual muster changes.
     this._sight = state.nations ? sightLevels(state) : map.provinces.map(() => VISIBLE);
     this._homes = new Map(mapHomes(state).map(h => [h.id,h]));
+    this._raisable = canRaiseCapital(state) ? state.nations[state.playerNationId].capitalProvinceId : null;
     const armies = (state.armies || []).filter(a => a.alive !== false);
     const guards = map.provinces.filter(p => !p.ownerId && p.garrison?.length);
     const roster = JSON.stringify([
@@ -1832,7 +1840,7 @@ export class MapRenderer {
         const flip = p.x > map.width/2;
         const tokens = plan.figures.map(({unit,leader,x:dx,z:dz}) => {
           const sprite = getUnitSprite(unit.spriteArchetype, pCol, sCol, 'idle', unit.size);
-          const size = leader ? (army?.isPretender ? 37 : 30 + plan.tier) : 22;
+          const size = army ? leader ? (army.isPretender ? 37 : 30 + plan.tier) : 22 : leader ? 37 + plan.tier : 29;
           return {x:x+dx*pack, z:z+dz*pack, sprite, flip, baseline:SPRITE_BASELINE,
             height:size*pack*(unit.size>=4 ? 1.19 : 1)};
         });
@@ -1981,7 +1989,9 @@ export class MapRenderer {
     // A foreground ridge's defenders may obscure part of a distant commander,
     // but its selectable shield must always remain above the sprite layer.
     armyBadges.sort((a,b) => b.proj.depth - a.proj.depth);
-    for (const badge of armyBadges) this._drawArmyShield(ctx, badge);
+    this._bandChips = [];
+    for (const badge of armyBadges) if (!badge.band) this._drawArmyShield(ctx, badge);
+    for (const badge of armyBadges) if (badge.band) this._drawBandChip(ctx, badge);
     this._drawPillage(ctx, bounds);
 
     this._blockedGrid.clear();
@@ -2351,7 +2361,65 @@ export class MapRenderer {
     ctx.stroke();
   }
 
-  _drawArmyShield(ctx, { army, band, clan, proj, s, troops, isSelected, isHovered, pCol, poleTopY, width, site }) {
+  /** Who holds a place or marches there: the mark of the people, their name when there is room, and how many. */
+  _folkChip(ctx, { who, noun, clan, color, count, accent }, size, name) {
+    ctx.font = `700 ${size}px "Alegreya Sans", system-ui, sans-serif`;
+    if (name === true) name = clan ? clanMen(clan) : noun;
+    name = name ? name[0].toUpperCase() + name.slice(1) : '';
+    const h = size + 6, numX = h + 3 + (name ? this._labelWidth(ctx, name) + 5 : 0);
+    return { who, clan, color, count, accent, name, size, h, numX, w: numX + this._labelWidth(ctx, count) + 7 };
+  }
+
+  _drawFolkChip(ctx, x, y, { who, clan, color, count, accent, name, size, h, numX, w }) {
+    const mid = y + h / 2;
+    ctx.font = `700 ${size}px "Alegreya Sans", system-ui, sans-serif`;
+    roundedRectPath(ctx, x, y, w, h, h / 2);
+    // A warlord's men wear his colour whole. Those who answer to nobody only show it behind their mark.
+    ctx.fillStyle = clan ? rgbStr(parseHex(color).map((c, i) => Math.round(lerp(c, [16, 14, 13][i], .52))), .96) : 'rgba(15,16,17,.86)';
+    ctx.fill();
+    ctx.strokeStyle = clan ? light(color) : 'rgba(150,142,128,.4)';
+    ctx.lineWidth = clan ? 1.5 : 1;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x + h / 2, mid, h / 2 - (clan ? 1.5 : .5), 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.fillStyle = 'rgba(12,11,10,.24)';
+    ctx.fill();
+    drawEmblem(ctx, who, x + h / 2, mid, h * .7, '#f6eedc');
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    if (name) {
+      ctx.fillStyle = '#f0e9da';
+      ctx.fillText(name, x + h + 3, mid + .5);
+    }
+    ctx.fillStyle = accent;
+    ctx.fillText(count, x + numX, mid + .5);
+  }
+
+  _drawBandChip(ctx, { band, clan, proj, s, troops, poleTopY, width, site }) {
+    const size = Math.round(clamp(10.5 * s, 11, 13)), K = whoIs(band);
+    const facts = { who: band.people || band.kind, noun: K.noun, clan, color: clan?.color || K.color, count: countLabel(troops, band.estimated), accent: '#e6be98' };
+    const taken = [...this.armyHitboxes, ...this._bandChips];
+    ctx.save();
+    for (const name of this.cam.zoom < .62 ? [''] : [clan && band.lord ? clan.lord : true, '']) {
+      const chip = this._folkChip(ctx, facts, size, name);
+      let x = proj.x - chip.w / 2, y = proj.y + 2 * s;
+      if (site && proj.depth > site.depth && Math.abs(proj.x - site.x) < 34 * s + chip.w / 2) y = poleTopY - chip.h - 3;
+      const hit = taken.find((o) => overlaps({ x, y, w: chip.w, h: chip.h }, o));
+      if (hit && name) continue;
+      if (hit) x = proj.x < hit.x + hit.w / 2 ? hit.x - chip.w - 2 : hit.x + hit.w + 2;
+      this._drawFolkChip(ctx, x, y, chip);
+      this._bandChips.push({ x, y, w: chip.w, h: chip.h });
+      const left = Math.min(x, proj.x - width / 2), top = Math.min(y, poleTopY - 4 * s);
+      this.provinceHitboxes.push({ prov: this._byId.get(band.provinceId), x: left, y: top,
+        w: Math.max(x + chip.w, proj.x + width / 2) - left, h: Math.max(y + chip.h, proj.y) - top });
+      break;
+    }
+    ctx.restore();
+  }
+
+  _drawArmyShield(ctx, { army, proj, s, troops, isSelected, isHovered, pCol, poleTopY, width, site }) {
     const countStr = countLabel(troops, army.estimated);
     const fSize = Math.round(clamp(10.5 * s, 11, 13));
     ctx.save();
@@ -2380,7 +2448,7 @@ export class MapRenderer {
     roundedRectPath(ctx, bx, by, pw, ph, 2);
     ctx.fillStyle = isSelected ? 'rgba(30, 32, 34, 0.97)' : isHovered ? 'rgba(36, 33, 26, 0.96)' : 'rgba(13, 16, 18, 0.90)';
     ctx.fill();
-    ctx.strokeStyle = isSelected ? '#e8d098' : isHovered ? '#f7e4a8' : clan ? clan.color : band ? 'rgba(150, 142, 128, 0.7)' : 'rgba(178, 154, 110, 0.42)';
+    ctx.strokeStyle = isSelected ? '#e8d098' : isHovered ? '#f7e4a8' : 'rgba(178, 154, 110, 0.42)';
     ctx.lineWidth = isSelected || isHovered ? 1.6 : 1;
     ctx.stroke();
 
@@ -2406,8 +2474,8 @@ export class MapRenderer {
     ctx.restore();
 
     const left = Math.min(bx, proj.x - width/2);
-    (band ? this.provinceHitboxes : this.armyHitboxes).push({
-      ...(band ? { prov: this._byId.get(band.provinceId) } : { army }),
+    this.armyHitboxes.push({
+      army,
       x: left,
       y: Math.min(by,poleTopY - 4*s),
       w: Math.max(bx + pw, proj.x + width/2) - left,
@@ -2431,29 +2499,34 @@ export class MapRenderer {
     const nameAlpha = !prov.poi && !hold ? 0 : priority >= 3 ? 1 : this.cam.zoom < (hold ? .5 : .72) ? 0 : .94;
     const name = hold ? shortName(clan) + (/s$/.test(shortName(clan)) ? '’' : '’s') + (clan.kind === 'dragon' ? ' lair' : ' hold') : prov.poi && !isThrone && prov.spire !== 'great_spire' && prov.ownerId !== this.state.playerNationId ? POI_TYPES[prov.poi].name : prov.name;
     const nameFont = `600 ${nameFontSize}px "Cinzel", Georgia, serif`;
-    const bFont = Math.round(clamp(10.5 * s, 10, 12));
-    const badgeFont = `700 ${bFont}px "Alegreya Sans", system-ui, sans-serif`;
-    const bh = bFont + 4;
+    const far = this.cam.zoom < .62, guarded = indieInfo && !prov.ownerId;
     const focused = priority === 4 || (this.pointerInside && Math.hypot(proj.x - this.mouseX, proj.y - this.mouseY) < 135);
     ctx.save();
     ctx.font = nameFont;
     const crownW = isThrone ? 14 : 0;
-    const nameWidth = this._labelWidth(ctx, name) + 8 + crownW;
-    ctx.font = badgeFont;
-    if (this.cam.zoom < .62 && !focused && priority < 3) { ctx.restore(); return; }
+    const raiseW = prov.id === this._raisable ? nameFontSize + 6 : 0;
+    const nameWidth = this._labelWidth(ctx, name) + 8 + crownW + raiseW;
+    if (far && !focused && priority < 3 && !guarded) { ctx.restore(); return; }
     const anchor = this._anchors.get(prov.id);
-    const countTxt = indieInfo ? countLabel(indieInfo.totalCount, prov.estimated) : '';
-    const subW = indieInfo ? 12 + this._labelWidth(ctx, countTxt) + 6 : 0;
+    const chips = {};
+    if (guarded) {
+      const facts = { ...indieInfo, count: countLabel(indieInfo.totalCount, prov.estimated), accent: indieInfo.style.text };
+      const size = Math.round(clamp(10.5 * s, 10, 13));
+      chips.short = this._folkChip(ctx, facts, size, '');
+      chips.long = this._folkChip(ctx, facts, size, hold ? indieInfo.noun : true);
+    }
+    // Each try gives up a little: first room around it, then who they are, then the name of the place.
+    const named = nameAlpha > 0;
+    const tries = !guarded ? named ? [['name', 0], ['name', 1]] : []
+      : far && !focused && priority < 3 ? [['short', 0], ['short', 1]]
+      : [...(named ? [['name long', 0], ['name long', 1], ['name short', 1]] : []), ['long', 0], ['long', 1], ['short', 1]];
     let plate;
-    for (let mode = 0; mode < 5 && !plate; mode++) {
-      if (mode === 1 && (priority >= 3 || !indieInfo || nameAlpha === 0)) continue;
-      if (mode === 3 && (!indieInfo || focused)) continue;
-      if (mode === 4 && (priority < 3 || !indieInfo)) break;
-      const showName = nameAlpha > 0 && (mode === 0 || !indieInfo || (priority >= 3 && mode < 4));
-      const bw = indieInfo ? subW : 0;
-      const nameW = mode >= 2 ? Math.ceil(nameWidth * .86) : nameWidth;
-      const w = Math.max(showName ? nameW : 0, bw);
-      const h = (showName ? nameFontSize + 3 : 0) + (indieInfo && !prov.ownerId ? bh : 0);
+    for (const [parts, wide] of tries) {
+      if (plate) break;
+      const showName = parts.startsWith('name'), chip = chips[parts.split(' ').at(-1)];
+      const nameW = wide ? Math.ceil(nameWidth * .86) : nameWidth;
+      const w = Math.max(showName ? nameW : 0, chip?.w || 0);
+      const h = (showName ? nameFontSize + 3 : 0) + (chip?.h || 0);
       if (!h || proj.x < 0 || proj.x > this.width || proj.y > this.height + 60) break;
       const y = Math.round(proj.y + 5);
       const x = Math.round(clamp(proj.x - w / 2, 3, this.width - w - 3));
@@ -2469,13 +2542,13 @@ export class MapRenderer {
         shifts.push([right,-h], [left,-h], [0,above], [right,middle], [left,middle],
           [-w*.25,above], [w*.25,above], [right,0], [left,0]);
       }
-      if (priority >= 3 || focused || mode >= 2) {
+      if (priority >= 3 || focused || wide) {
         for (const dy of [14, 24, -h - 32, -h - 50]) {
           for (const dx of [0, -16, 16, -32, 32]) shifts.push([dx, dy]);
         }
       }
       const maxShift = Math.min(88, this.state.map.tileSize * proj.scale * .56);
-      if (mode >= 2 && (!this._moving || priority >= 3 || isHovered)) {
+      if (wide && (!this._moving || priority >= 3 || isHovered)) {
         const stepR = this._moving ? 16 : 8;
         const spokes = this._moving ? 8 : 16;
         for (let distance = 32; distance <= maxShift; distance += stepR) {
@@ -2486,7 +2559,7 @@ export class MapRenderer {
         }
       }
       for (const [dx, dy] of shifts) {
-        const candidate = { prov, x: Math.round(x + dx), y: Math.round(y + dy), w, h, bw, badge: countTxt, showName };
+        const candidate = { prov, x: Math.round(x + dx), y: Math.round(y + dy), w, h, chip, showName };
         if (candidate.x < 0 || candidate.y < 0 || candidate.x + w > this.width || candidate.y + h > this.height) continue;
         // Omit a crowded label rather than placing it over another tile or at sea.
         if (!isHovered && Math.hypot(clamp(proj.x, candidate.x, candidate.x + w) - proj.x,
@@ -2534,15 +2607,15 @@ export class MapRenderer {
       }
       ctx.font = nameFont;
       ctx.globalAlpha = nameAlpha;
-      const textX = isThrone ? proj.x + 6 : proj.x;
+      const textX = isThrone ? proj.x + 6 : proj.x - raiseW / 2;
       ctx.lineWidth = 3.6;
       ctx.strokeStyle = 'rgba(7, 9, 11, 0.92)';
       ctx.lineJoin = 'round';
-      ctx.strokeText(name, textX, yCursor, plate.w - 4 - crownW);
+      ctx.strokeText(name, textX, yCursor, plate.w - 4 - crownW - raiseW);
       ctx.fillStyle = isHovered ? '#fff3cc' : hold ? light(clan.color) : isThrone || isSelected ? '#e2cd9f' : '#ebe4d5';
-      ctx.fillText(name, textX, yCursor, plate.w - 4 - crownW);
+      ctx.fillText(name, textX, yCursor, plate.w - 4 - crownW - raiseW);
       if (isThrone) {
-        const tw = Math.min(this._labelWidth(ctx, name), plate.w - 4 - crownW);
+        const tw = Math.min(this._labelWidth(ctx, name), plate.w - 4 - crownW - raiseW);
         const cx = Math.round(textX - tw * 0.5 - 12);
         const cy = yCursor + Math.round(nameFontSize * 0.52);
         ctx.beginPath();
@@ -2560,51 +2633,25 @@ export class MapRenderer {
         ctx.fillStyle = '#e2cd9f';
         ctx.fill();
       }
+      if (raiseW) {
+        // The capital can be raised now: a gold arrow beside its name.
+        const r = nameFontSize / 2, cx = textX + Math.min(this._labelWidth(ctx, name), plate.w - 4 - raiseW) / 2 + r + 4, cy = yCursor + r;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r + 1, 0, Math.PI * 2);
+        ctx.fillStyle = '#e0b95c';
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.beginPath();
+        for (const [dx, dy] of [[0, -.66], [.6, .02], [.22, .02], [.22, .62], [-.22, .62], [-.22, .02], [-.6, .02]]) ctx.lineTo(cx + dx * r, cy + dy * r);
+        ctx.fillStyle = '#1a1409';
+        ctx.fill();
+      }
       ctx.globalAlpha = 1;
       yCursor += nameFontSize + 3;
     }
 
-    // Keep the headcount legible over both snow and rock.
-    if (indieInfo && !prov.ownerId) {
-      ctx.font = badgeFont;
-      const numW = this._labelWidth(ctx, countTxt);
-      const rowW = 13 + numW;
-      let rx = Math.round(proj.x - rowW * 0.5);
-      const midY = Math.round(yCursor + bh * 0.5);
-      roundedRectPath(ctx, rx-3, yCursor, rowW+6, bh, 3);
-      ctx.fillStyle = 'rgba(18,17,16,.74)';
-      ctx.fill();
-      if (clan) {
-        ctx.strokeStyle = clan.color;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-      }
-
-      // Tiny bone skull icon
-      ctx.fillStyle = 'rgba(7, 9, 11, 0.9)';
-      ctx.beginPath();
-      ctx.arc(rx + 4.5, midY - 0.5, 4.6, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = indieInfo.style.accent;
-      ctx.beginPath();
-      ctx.arc(rx + 4.5, midY - 1, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillRect(rx + 2.8, midY + 1.2, 3.4, 2);
-      ctx.fillStyle = '#090b0d';
-      ctx.fillRect(rx + 2.8, midY - 1.6, 1.3, 1.3);
-      ctx.fillRect(rx + 5.0, midY - 1.6, 1.3, 1.3);
-      rx += 13;
-
-      // Troop count
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(7, 9, 11, 0.92)';
-      ctx.strokeText(countTxt, rx, midY + 0.5);
-      ctx.fillStyle = '#ebe4d5';
-      ctx.fillText(countTxt, rx, midY + 0.5);
-    }
-
+    if (plate.chip) this._drawFolkChip(ctx, Math.round(proj.x - plate.chip.w / 2), yCursor, plate.chip);
     ctx.restore();
   }
 
@@ -2675,7 +2722,7 @@ export class MapRenderer {
       lines.push({ text: yields.join('  ·  '), color: '#d9c496', size: 11, bold: false });
     }
     if (spireDef) {
-      lines.push({ text: spireDef.isThrone ? `${spireDef.name} (${spireDef.ascensionPoints} PT)` : spireDef.name,
+      lines.push({ text: spireDef.isThrone ? `${spireDef.name} (${spireDef.ascensionPoints} PT)` : prov.capLevel ? capitalTitle(prov) : spireDef.name,
         color: '#efd08a', size: 12, bold: true });
     }
 

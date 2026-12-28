@@ -160,7 +160,7 @@ function snapshot(gl, width, height, key) {
   return output;
 }
 
-function render(poi, ownerColor, secondaryColor, width, height, key, home) {
+function render(poi, capLevel, ownerColor, secondaryColor, width, height, key, home) {
   if (!canvas) {
     canvas = document.createElement('canvas');
     canvas.width = 800;
@@ -187,7 +187,7 @@ function render(poi, ownerColor, secondaryColor, width, height, key, home) {
   if (canvas.height < height) canvas.height = height;
 
   // The builder uses the tile ID to rotate the masonry. Keep its gate in view.
-  const tile = { id: 8, x: WORLD/2, y: WORLD/2, poi, passable: true, terrain: 'plains',
+  const tile = { id: 8, x: WORLD/2, y: WORLD/2, poi, capLevel, passable: true, terrain: 'plains',
     ownerId: ownerColor ? 'owner' : null };
   const owner = { color: ownerColor, secondaryColor };
   const batch = home
@@ -267,7 +267,7 @@ function render(poi, ownerColor, secondaryColor, width, height, key, home) {
  * painting. Returns null for plain terrain or if WebGL is unavailable. */
 export function getPoiPortrait(tile, options) {
   if (!Object.hasOwn(POI_TYPES, tile.poi)) return null;
-  return portrait(tile.poi, options);
+  return portrait(tile.poi, { ...options, capLevel: tile.capLevel });
 }
 
 export function getHomePortrait(look, {cleared = false, width, height} = {}) {
@@ -275,10 +275,10 @@ export function getHomePortrait(look, {cleared = false, width, height} = {}) {
   return portrait(null, {width,height}, {look,cleared});
 }
 
-function portrait(poi, { ownerColor, secondaryColor, width = 400, height = 130 } = {}, home) {
+function portrait(poi, { capLevel, ownerColor, secondaryColor, width = 400, height = 130 } = {}, home) {
   width = Math.max(1, Math.round(width*2));
   height = Math.max(1, Math.round(height*2));
-  const key = [home ? `home:${home.look}:${home.cleared}` : poi, ownerColor, ownerColor && secondaryColor, width, height].join(':');
+  const key = [home ? `home:${home.look}:${home.cleared}` : poi, capLevel, ownerColor, ownerColor && secondaryColor, width, height].join(':');
   const cached = cache.get(key);
   if (cached) {
     if (!cached.parentNode) return cached;
@@ -292,7 +292,7 @@ function portrait(poi, { ownerColor, secondaryColor, width = 400, height = 130 }
     });
     return copy;
   }
-  const result = render(poi, ownerColor, secondaryColor, width, height, key, home);
+  const result = render(poi, capLevel, ownerColor, secondaryColor, width, height, key, home);
   if (result) {
     if (cache.size >= 64) cache.delete(cache.keys().next().value);
     cache.set(key, result);

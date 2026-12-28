@@ -731,7 +731,7 @@ export function getVisibleWarbands(state) {
     const home = known.wilds?.lairs?.find(l => l.id === b.lairId && tileSight(state, l.id) !== UNSEEN);
     return {
       color: K.color,
-      id: b.id, name: b.name, kind: b.kind, noun: K.noun, people: K.name, desc: K.desc, provinceId: b.provinceId, count: heads(b), estimated: Boolean(b.estimated),
+      id: b.id, name: b.name, kind: b.kind, who: b.people || b.kind, noun: K.noun, people: K.name, desc: K.desc, provinceId: b.provinceId, count: heads(b), estimated: Boolean(b.estimated),
       units: [...(b.commanderUnitId ? [{ unitId: b.commanderUnitId, count: 1 }] : []), ...b.squads.map(s => ({ unitId: s.unitId, count: s.count }))],
       ...clanFacts(state, b.clan), lord: Boolean(b.lord), power: getBandPower(b), dragon: Boolean(b.dragon), home: home?.name || null, intent: describeOrder(known, b), threat: isThreat(state, b, state.playerNationId),
     };
@@ -752,7 +752,7 @@ export function getTileThreats(state, tileId) {
     ...facts,
     lordHome: inSightOf(sight, facts.clan, tile),
     lair: record ? {
-      kind: record.kind, look: record.look || K.look, name: K.dragon ? K.home : record.name === tile.name ? K.home : record.name, people: K.name, group: K.group,
+      kind: record.kind, who: record.people || record.kind, look: record.look || K.look, name: K.dragon ? K.home : record.name === tile.name ? K.home : record.name, people: K.name, group: K.group,
       desc: K.desc, habits: K.habits, mood: K.mood, active, threat: active && isThreat(state, record, state.playerNationId),
       numbers: inSight ? numbers(record.pop ?? .6) : null, cleared: !active,
       nextRaidIn: inSight && K.mood === 'hostile' ? Math.max(1, record.next - state.turn) : null,
