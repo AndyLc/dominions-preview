@@ -14,10 +14,12 @@ import { getUnitDef } from './data/units.js';
 import { SetupView, SAVE_STORAGE_KEY } from './ui/setupView.js';
 import { CampaignHUD } from './ui/hud.js';
 import { commandersOn } from './ui/commandPanel.js';
+import { groupHere, groupTogether, ungroup } from './ui/hostGroups.js';
 import { escapeHtml } from './ui/format.js';
 import { Deployment } from './ui/battlePlan.js';
 import { ModalManager, confirmAction } from './ui/modals.js';
 import { TurnReport } from './ui/turnReport.js';
+import { ledgerHtml } from './ui/battleLedger.js';
 import { bindTips, fighterHtml } from './ui/unitCard.js';
 import { icon, realmName } from './ui/icons.js';
 import { TERRAIN_TYPES } from './data/constants.js';
@@ -192,6 +194,15 @@ class ThronesOfAshApp {
       onLocateProvince: locate,
       onOpenReport: () => this._openReport(),
       onSelectArmy: (armyId, provId, opts) => this.selectArmy(armyId, provId, opts),
+      onHaltGroup: () => {
+        for (const a of this._selectedArmies()) GameState.clearArmyMove(this.state, a.id);
+        sound.playClick();
+        this._refreshUI();
+      },
+      onUngroup: () => {
+        ungroup(this.state, this._selectedArmies());
+        this._setSelection(this.selectedProvinceId);
+      },
       onCancelArmyMove: (armyId) => this._cancelArmyMove(armyId),
       onCancelOrder: index => this._cancelOrder(index),
       onClaimThrone: (provId, armyId) => this._apply(GameState.claimThrone(this.state, provId, armyId)),
@@ -229,6 +240,7 @@ class ThronesOfAshApp {
         this._refreshUI();
       },
       onBuildWork: (provId, work) => this._apply(GameState.buildWork(this.state, provId, work), { clank: true }),
+      onBuildRoad: (provId) => this._apply(GameState.buildRoad(this.state, provId), { clank: true }),
       onRaiseCapital: () => this._apply(GameState.raiseCapital(this.state), { clank: true }),
       onOrderUnits: (provId, unitId, count) => this._apply(GameState.orderUnits(this.state, provId, unitId, count), { clank: true }),
       onTakeBackUnits: (provId, unitId, count, from, at) => this._apply(GameState.takeBackUnits(this.state, provId, unitId, count, from, at)),
@@ -744,8 +756,11 @@ class ThronesOfAshApp {
     this._setSelection(provId ?? null);
   }
 
-  /** `toggle` adds or removes a host from a group. `collapse` lets a second click deselect. */
-  selectArmy(armyId, provId = null, { toggle = false, collapse = false } = {}) {
+  /**
+   * Picking a commander picks everyone grouped with him. Picking from within a picked group narrows it to him alone.
+   * `toggle` adds or removes one from the group, `alone` leaves his group out and `collapse` lets a second click deselect.
+   */
+  selectArmy(armyId, provId = null, { toggle = false, collapse = false, alone = false } = {}) {
     if (!this.state) return;
     const army = this.state.armies.find((a) => a.id === armyId && a.alive !== false);
     if (!army) {
@@ -757,14 +772,23 @@ class ThronesOfAshApp {
       return;
     }
     const ids = this.selectedArmyIds;
-    if (toggle && ids.includes(army.id)) {
-      this._setSelection(this.selectedProvinceId, ids.filter((id) => id !== army.id));
-    } else if (toggle) {
-      this._setSelection(army.provinceId, [...ids, army.id]);
-    } else if (collapse && ids.length === 1 && ids[0] === army.id) {
+    if (toggle) {
+      const adding = !ids.includes(army.id);
+      if (!adding && ids.length > 1) ungroup(this.state, [army]);
+      const next = adding ? [...ids, army.id] : ids.filter((id) => id !== army.id);
+      if (adding && next.length > 1) groupTogether(this.state, next.map((id) => this.state.armies.find((a) => a.id === id)));
+      this._setSelection(army.provinceId, next);
+      return;
+    }
+    const group = alone ? [army] : groupHere(this.state, army);
+    const again = ids.length === 1 && ids[0] === army.id;
+    const inside = !again && ids.length > 0 && ids.every((id) => group.some((a) => a.id === id));
+    if (collapse && again && group.length === 1) {
       this._setSelection(army.provinceId);
     } else {
-      this._setSelection(army.provinceId, [army.id]);
+      // The one clicked comes last, as the lead.
+      const picked = inside ? [] : group.filter((a) => a !== army).map((a) => a.id);
+      this._setSelection(army.provinceId, [...picked, army.id]);
       const dock = document.getElementById('host-dock');
       this.mapRenderer.revealTile(army.provinceId, { width: dock.offsetWidth, height: dock.offsetHeight });
     }
@@ -782,7 +806,11 @@ class ThronesOfAshApp {
       this.selectProvince(tile.id);
       return;
     }
-    this.selectArmy(here[(here.findIndex((a) => a.id === this.selectedArmyId) + 1) % here.length].id);
+    // One step for each group, or lone commander, standing here.
+    const steps = here.filter((a, i) => !a.group || here.findIndex((b) => b.group === a.group) === i);
+    const lead = here.find((a) => a.id === this.selectedArmyId);
+    const at = steps.findIndex((a) => a === lead || (lead?.group && a.group === lead.group));
+    this.selectArmy(steps[(at + 1) % steps.length].id);
   }
 
   _onMapSelectProvince(provId) {
@@ -922,8 +950,11 @@ class ThronesOfAshApp {
       this.toast('Every commander has orders.');
       return;
     }
-    const next = idle[(idle.findIndex((a) => a.id === this.selectedArmyId) + 1) % idle.length];
-    this.selectArmy(next.id);
+    const from = idle.findIndex((a) => a.id === this.selectedArmyId) + 1;
+    const order = [...idle.slice(from), ...idle.slice(0, from)];
+    const next = order.find((a) => !this.selectedArmyIds.includes(a.id)) || order[0];
+    // The rest of his group come along only if they are waiting too.
+    this.selectArmy(next.id, null, { alone: !groupHere(this.state, next).every((a) => idle.some((b) => b.id === a.id)) });
     this._centerMap(next.provinceId);
   }
 
@@ -1027,8 +1058,13 @@ class ThronesOfAshApp {
   _syncSelectionAfterMovement() {
     this.mapRenderer.setState(this.state);
     const army = this.state.armies.find(a => a.id === this.selectedArmyId && a.alive);
-    if (army) this.selectArmy(army.id);
-    else this.selectProvince(this.selectedProvinceId);
+    if (!army) {
+      this.selectProvince(this.selectedProvinceId);
+      return;
+    }
+    // Whoever arrived with him stays picked.
+    const here = new Set(commandersOn(this.state, GameState.resolveStructureAnchor(this.state, army.provinceId)).map((a) => a.id));
+    this._setSelection(army.provinceId, this.selectedArmyIds.filter((id) => here.has(id)));
   }
 
   /** The news of the turn just played, or word that there is none. */
@@ -1553,9 +1589,7 @@ class ThronesOfAshApp {
     const playerId = this.state?.playerNationId;
     const attName = b.attacker?.nationName || b.attackerName || 'Attacker';
     const defName = b.defender?.nationName || b.defenderName || 'Defender';
-    const attStart = b.attacker?.startCount ?? 0;
     const attLeft = b.attacker?.survivedCount ?? 0;
-    const defStart = b.defender?.startCount ?? 0;
     const defLeft = b.defender?.survivedCount ?? 0;
     const winnerNationId =
       b.winner === 'attacker'
@@ -1569,19 +1603,6 @@ class ThronesOfAshApp {
     const totalRounds = b.totalRounds ?? b.rounds ?? 0;
     const isPlayerVictory = winnerNationId === playerId;
     const hasNext = Boolean(this.turn?.next);
-    const survivorLabel = (side, left, start) => {
-      let note = '';
-      if (left > 0 && b.winner && b.winner !== side) {
-        const routed = b.frames?.at(-1)?.units?.some(u => u.side === side && !u.isSummon &&
-          u.hp > 0 && (u.routing || u.fled || u.alive === false));
-        note = routed ? ' (routed)' : ' (retreated)';
-      }
-      return `${left} / ${start} left${note}`;
-    };
-    const gemsLine = (side) => {
-      const spent = GameState.describeGems(b[side]?.gemsSpent);
-      return spent ? `<div class="outcome-stat-label">Gems spent: ${escapeHtml(spent)}</div>` : '';
-    };
     this.elBattleAttCount.textContent = `(${attLeft})`;
     this.elBattleDefCount.textContent = `(${defLeft})`;
 
@@ -1591,18 +1612,7 @@ class ThronesOfAshApp {
       <div class="outcome-card">
         <h2 class="outcome-title ${isPlayerVictory ? 'victory' : 'defeat'}">${isPlayerVictory ? 'Victory' : winnerName ? `${escapeHtml(winnerName)} Prevails` : 'Defeat'}</h2>
         <div class="outcome-sub">${escapeHtml(b.provinceName || 'Battlefield')} · ${totalRounds} rounds${mvpName ? ` · MVP: ${escapeHtml(mvpName)}` : ''}</div>
-        <div class="outcome-stats">
-          <div class="outcome-stat-box">
-            <div class="outcome-stat-label">${escapeHtml(attName)}</div>
-            <div class="outcome-stat-val num">${survivorLabel('attacker', attLeft, attStart)}</div>
-            ${gemsLine('attacker')}
-          </div>
-          <div class="outcome-stat-box">
-            <div class="outcome-stat-label">${escapeHtml(defName)}</div>
-            <div class="outcome-stat-val num">${survivorLabel('defender', defLeft, defStart)}</div>
-            ${gemsLine('defender')}
-          </div>
-        </div>
+        ${ledgerHtml(b, playerId)}
         <div class="outcome-actions">
           ${b.frames?.length > 1 ? `<button class="btn btn-iron" id="btn-outcome-replay" type="button">${icon('refresh', 13)} <span>Replay</span></button>` : ''}
           ${this.debugBattleMode ? `<button class="btn btn-bronze" id="btn-outcome-next-epic" type="button">${icon('sword', 13)} <span>Next Epic Clash</span></button>` : ''}

@@ -155,11 +155,12 @@ function heal(state, clan) {
 function moveCamp({ W, clan, hold, home, rng, T }) {
   const { state } = W, { provinces, grid } = state.map;
   if (hold.poi || !lordHome(state, clan) || !due(state, clan, 5, 6)) return;
-  const prey = realms(state).filter((n) => !hasTruce(state, clan.id, n.id)).sort((a, b) => b.gold - a.gold || (a.id < b.id ? -1 : 1))[0], goal = prey && provinces[prey.capitalProvinceId];
+  // He has fed on the realms beside him, so he looks to the richest one further off.
+  const prey = realms(state).filter((n) => !hasTruce(state, clan.id, n.id) && chebyshev(provinces[n.capitalProvinceId], hold) >= 11).sort((a, b) => b.gold - a.gold || (a.id < b.id ? -1 : 1))[0], goal = prey && provinces[prey.capitalProvinceId];
   if (!goal) return;
   const far = Math.max(1, chebyshev(goal, hold)), step = Math.min(8, Math.max(0, far - 8));
   const toward = provinces[grid[Math.round(hold.row + (goal.row - hold.row) * step / far)]?.[Math.round(hold.col + (goal.col - hold.col) * step / far)]];
-  const to = step >= 3 && toward && findHomeGround(state, getIndependent(clan.kind), toward, 5, rng, { gap: 4 });
+  const to = step >= 3 && toward && findHomeGround(state, getIndependent(clan.kind), toward, 6, rng, { gap: 3 });
   if (!to || to.id === hold.id) return;
   // The outlying tents go with them, and the ground they stood on is free again.
   for (const p of provinces) if (p.clan === clan.id && !state.wilds.lairs.some((l) => l.id === p.id && l.id !== hold.id)) {

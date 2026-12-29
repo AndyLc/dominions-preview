@@ -28,7 +28,7 @@ export const WILDS_LEVELS = {
 export const BAND_COST = .35;
 const KIN_CALL = 3; // tiles from which kin answer a call to march together
 // Independents leave each other's towns alone until the kingdoms have found their feet.
-const STORMS_FROM = 7, STORMS_PER_TURN = 2, WATCHED_FEUDS = 2;
+const STORMS_FROM = 7, STORMS_PER_TURN = 3, WATCHED_FEUDS = 2;
 
 export const chebyshev = (a, b) => Math.max(Math.abs(a.col - b.col), Math.abs(a.row - b.row));
 export const heads = band => band.squads.reduce((n, s) => n + s.count, band.commanderUnitId ? 1 : 0);
@@ -333,14 +333,19 @@ function stormSite(W, band, tile, rng) {
   band.squads = thin(band.squads, Math.max(.4, 1 - (defence / power) ** 1.5 * .6));
   if (!band.squads.length) return retire(W, band);
   if (isActive(state, home)) ruinHome(state, home);
+  const war = band.war === tile.id && state.wilds.feuds.find(f => f.a === tile.id || f.b === tile.id);
+  if (war) war.fell = tile.id;
   if (K.captors) band.captives = Math.min(3, (band.captives || 0) + 1);
-  if (K.holds && tile.poi) {
+  // A warlord's men keep whatever they take, so a lord who wins his wars grows.
+  if ((K.holds && tile.poi) || (war && band.clan)) {
     tell(`${band.name} took ${tile.name}. ${K.mood === 'hostile' ? 'Raiders will come from there now.' : 'It is under their guard.'}`);
     settleSite(W, band, tile);
     return;
   }
   // Those who hid in the cellars come back up when the raiders are gone.
+  if (tile.poi) tile.guardBase ??= guardsPower(tile);
   tile.garrison = tile.poi ? thin(tile.garrison, .35) : [];
+  if (!tile.garrison.length) tile.people = null;
   tell(`${band.name} sacked ${tile.name} and moved on.`);
   if (canRest(W, tile.id, K)) enter(W, band, tile.id);
   band.order = { type: 'prowl', targetId: null };
@@ -436,7 +441,7 @@ function batter(W, band, fort) {
 // Choosing what to do
 // ---------------------------------------------------------------------------
 
-const OTHERS_REACH = 10; // how far a warlord's men go for a realm that is not his chosen victim
+const OTHERS_REACH = 7; // how far a warlord's men go for a realm that is not his chosen victim
 const DEFAULT_WANTS = { land: 1, rich: .5, site: 3, hosts: 4, corpses: 0 };
 
 /** Land, settlements and hosts of the kingdoms. */
@@ -472,11 +477,14 @@ function* nationTargets(W, band, K, power, flood) {
       Math.min(4, (tile.corpses || 0) * wants.corpses) + (tile.id === band.lairId ? 5 : 0) + (foe ? 0 : 4);
     // A warlord has one victim in mind, and troubles others only when they are on his way.
     if (quarry) worth = quarry === tile.ownerId ? worth + 6 + (walled && band.kind === 'giants' ? 8 : 0) : worth * .25;
-    else if (clan?.near && state.nations[clan.near]?.alive !== false) worth = clan.near === tile.ownerId ? worth + 4 : worth * .4;
+    else if (clan?.near && state.nations[clan.near]?.alive !== false) worth = clan.near === tile.ownerId ? worth + 5 : worth * .2;
     if ((W.danger.get(tile.id) || 0) - hosts > power * 1.3) worth *= .3;
     yield { tile, cost, worth, type: walled ? 'siege' : hosts ? 'hunt' : 'raid' };
   }
 }
+
+/** In a war between independents anything goes but a warlord's own hold: every realm keeps its enemy. */
+const canBurn = (W, tile, power) => livingClan(W.state, tile.clan)?.homeId !== tile.id && Boolean(tile.garrison?.length) && !W.hosts.has(tile.id) && guardsPower(tile) * 1.1 < power;
 
 function canStorm(W, tile, power) {
   return !livingClan(W.state, tile.clan) && W.state.turn >= STORMS_FROM && W.storms < STORMS_PER_TURN && !tile.spire && Boolean(tile.garrison?.length) &&
@@ -487,14 +495,18 @@ function canStorm(W, tile, power) {
 function* wildTargets(W, band, K, power, flood) {
   if (K.mood === 'wary') return;
   const { state } = W, { provinces } = state.map, home = provinces[band.lairId];
-  const reach = Math.max(5, K.range), hostile = K.mood === 'hostile';
+  const reach = Math.max(5, K.range), hostile = K.mood === 'hostile', enemy = band.war != null && getHome(state, band.war);
+  if (enemy && !band.hidden && isActive(state, enemy) && Number.isFinite(flood.cost[enemy.id]) && canBurn(W, provinces[enemy.id], power)) {
+    yield { tile: provinces[enemy.id], cost: flood.cost[enemy.id], worth: 14, type: 'storm', war: true };
+  }
   const near = tile => Number.isFinite(flood.cost[tile.id]) && chebyshev(tile, home) <= reach && W.sea[tile.id] <= (K.inland ?? 9);
   for (const rival of state.warbands) {
     if (!rival.alive || rival === band || rival.hidden || rival.kind === band.kind || W.shunned.has(rival.provinceId)) continue;
     const R = getIndependent(rival.kind), tile = provinces[rival.provinceId];
+    const atWar = enemy && rival.lairId === enemy.id && Number.isFinite(flood.cost[tile.id]);
     const intruder = !hostile && R.mood === 'hostile' && chebyshev(tile, home) <= 2;
-    if (!(K.foes.includes(R.side) || intruder) || !near(tile) || getBandPower(rival) * 1.1 >= power) continue;
-    yield { tile, cost: flood.cost[tile.id], worth: hostile || R.side === 'game' ? 5 : 7, type: 'stalk', rival };
+    if (!atWar && (!(K.foes.includes(R.side) || intruder) || !near(tile)) || getBandPower(rival) * 1.1 >= power) continue;
+    yield { tile, cost: flood.cost[tile.id], worth: atWar ? 10 : hostile || R.side === 'game' ? 5 : 7, type: 'stalk', rival, war: atWar };
   }
   if (band.hidden) return;
   for (const den of state.wilds.lairs) {
@@ -517,7 +529,7 @@ function chooseTarget(W, band, K, power, flood, rng) {
   for (const targets of [nationTargets, wildTargets]) for (const o of targets(W, band, K, power, flood)) {
     let score = o.worth / (o.cost + 4) * (.8 + rng.next() * .4);
     // The lord himself rides for one reason only.
-    if (hunting && o.tile.ownerId !== victim) score *= band.lord ? .1 : targets === wildTargets ? .4 : 1;
+    if (hunting && !o.war && o.tile.ownerId !== victim) score *= band.lord ? .1 : targets === wildTargets ? .4 : 1;
     if (band.order.targetId === o.tile.id) score *= 1.6;
     if (score > bestScore) { best = o; bestScore = score; }
   }
@@ -649,7 +661,19 @@ function decide(W, band, K, power, flood, rng, { settling, homeward }) {
 /** Raiders from the sea who have what they came for go back to their boats. */
 const setSail = (W, band, here) => Boolean(band.landed) && !here.ownerId && W.sea[here.id] <= 3 && (retire(W, band, true), true);
 
+const STALLED = 3; // turns a band waits outside one place before it gives up
+const ERRANDS = ['raid', 'hunt', 'storm', 'stalk', 'feed'];
+
 export function* marchBand(W, band, rng) {
+  const from = band.provinceId, aim = band.order.targetId;
+  yield* takeTurn(W, band, rng);
+  if (!band.alive) return;
+  const { type, targetId } = band.order;
+  band.stalled = band.provinceId === from && targetId === aim && ERRANDS.includes(type) ? (band.stalled || 0) + 1 : 0;
+  if (band.stalled >= STALLED) fallBack(W, band);
+}
+
+function* takeTurn(W, band, rng) {
   const { state } = W, L = levelOf(state), { provinces } = state.map, K = getIndependent(band.kind);
   const me = state.playerNationId, seen = id => inSight(state, id);
   let here = provinces[band.provinceId];
@@ -719,7 +743,7 @@ export function* marchBand(W, band, rng) {
     if (!fair && seen(id) && canRest(W, id, K, mayTrespass(state, band, tile))) break;
     if (W.fortGround.has(id)) break;
   }
-  const eager = type === 'hunt' || K.mood === 'hostile' || band.angry;
+  const eager = type === 'hunt' || type === 'raid' || K.mood === 'hostile' || band.angry;
   if (foe && (!eager || defence(W, foe.id) * L.odds >= power)) foe = null;
   if (rival && (K.mood === 'wary' || getBandPower(rival) * 1.1 >= power)) rival = null;
   // Bands never stop on top of a host, another band, held ground, or land they mean to leave in peace.

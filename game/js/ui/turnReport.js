@@ -5,9 +5,13 @@ import { getSeasonForTurn } from '../engine/gameState.js';
 import { knownState } from '../engine/vision.js';
 import { escapeHtml, ourWords } from './format.js';
 import { icon, seasonIcon } from './icons.js';
+import { openPrizes } from '../engine/prizes.js';
+import { fillOnOpen, tollHtml, tollText } from './battleLedger.js';
 
 const SECTIONS = [
+  ['season', 'The season', 'leaf'],
   ['battles', 'Battles', 'swords'],
+  ['race', 'Up for grabs', 'flag'],
   ['wilds', 'Raids and warlords', 'skull'],
   ['finds', 'Discoveries and treasure', 'gem'],
   ['court', 'At your court', 'crown'],
@@ -20,11 +24,13 @@ const SECTIONS = [
 /** More rows than this in the news from abroad are folded away. */
 const WORLD_ROWS = 4;
 
-const LOOTED = /pillaged|plundered|sacked|took .* from|broke|defeated|cut off|nearly died|fallen/;
+const LOOTED = /pillaged|plundered|sacked|took .* from|broke|defeated|cut off|nearly died|fallen|ice will break/;
 
 function sectionOf(event, me, name) {
   const mine = event.nationId === me || event.foeId === me;
   if (!mine) return !event.nationId && !event.foeId && !['battle', 'system'].includes(event.category) ? 'wilds' : 'world';
+  if (event.prize) return 'race';
+  if (event.season) return 'season';
   if (event.raid || event.warlord) return 'wilds';
   if (event.item || event.found || event.category === 'site') return 'finds';
   if (event.built) return 'works';
@@ -35,7 +41,13 @@ function sectionOf(event, me, name) {
 }
 
 /** One line for all the empty land taken in a turn, however much of it there was. */
-function mergeLand(rows, name) {
+function mergeLand(all, name) {
+  const same = new Map();
+  for (const e of all) same.set(e.text, [...(same.get(e.text) || []), e]);
+  const rows = [...same.values()].flatMap((group) => {
+    const [e] = group, seized = `seized ${e.place} from`;
+    return group.length > 1 && e.text.includes(seized) ? [{ ...e, text: e.text.replace(seized, `seized ${group.length} tiles of ${e.place} from`) }] : group;
+  });
   const taken = rows.filter((e) => e.nationId && e.text === `${name} seized ${e.place}!`);
   if (taken.length < 2) return rows;
   const count = new Map();
@@ -55,6 +67,12 @@ export function turnNews(state) {
     if (e.nationId && e.nationId !== me && e.text.endsWith('no hidden sites there.')) continue;
     news[sectionOf(e, me, name)].unshift({ ...e, place: state.map.provinces[e.provinceId]?.name });
   }
+  // What is still out there is worth a line each turn, until somebody has it.
+  for (const p of openPrizes(state)) {
+    if (news.race.some((e) => e.prize === p.id)) continue;
+    const place = state.map.provinces[p.tileId].name;
+    news.race.push({ id: `evt0_${p.id}`, nationId: me, provinceId: p.tileId, prize: p.id, place, text: `The ${p.name.toLowerCase()} near ${place} is still there for ${p.turns} more ${p.turns === 1 ? 'turn' : 'turns'}.` });
+  }
   news.land = mergeLand(news.land, name);
   return SECTIONS.map(([id, title, look]) => ({ id, title, look, rows: news[id] })).filter((s) => s.rows.length);
 }
@@ -64,6 +82,7 @@ export class TurnReport {
     this.callbacks = callbacks;
     this.el = document.getElementById('turn-report');
     this.el.addEventListener('click', (e) => this._click(e.target.closest('[data-report]')));
+    fillOnOpen(this.el, () => this.state);
   }
 
   get isOpen() {
@@ -81,14 +100,21 @@ export class TurnReport {
     const news = turnNews(state);
     if (!news.length) return false;
     const { name } = state.nations[state.playerNationId];
-    const fought = new Set((state.battleHistory || []).map((b) => String(b.id)));
+    const fought = new Map((state.battleHistory || []).map((b) => [String(b.id), b]));
+    const told = new Set();
+    this.state = state;
     const season = getSeasonForTurn(state.turn);
     const row = (e, about) => {
       const bad = (e.foeId === state.playerNationId && e.nationId !== state.playerNationId) || (about !== 'world' && LOOTED.test(e.text) && !e.text.startsWith(name));
       const text = escapeHtml(ourWords(e.text, name));
+      const battle = fought.get(String(e.battleId));
+      // One battle can make several lines of news. The first of them carries the account.
+      const tell = battle && !told.has(battle.id);
+      if (tell) told.add(battle.id);
       return `<li class="${e.wound || bad ? 'bad' : ''}">
         ${e.place ? `<button class="report-line" data-report="go" data-id="${e.provinceId}" type="button">${text}</button>` : `<span class="report-line">${text}</span>`}
-        ${fought.has(String(e.battleId)) ? `<button class="text-link" data-report="watch" data-id="${escapeHtml(e.battleId)}" type="button">Watch</button>` : ''}
+        ${battle ? `<button class="text-link" data-report="watch" data-id="${escapeHtml(e.battleId)}" type="button">Watch</button>` : ''}
+        ${tell ? tollHtml(battle, tollText(battle, state.playerNationId)) : ''}
       </li>`;
     };
     const section = (s) => {

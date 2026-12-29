@@ -282,7 +282,7 @@ export function knownState(state) {
     map: v.map,
     armies: state.armies.map(a => a.nationId === me ? a : a.alive !== false && v.estimates.get(a.id)).filter(Boolean),
     warbands: (state.warbands || []).filter(b => b.alive && v.visible[b.provinceId] && (!b.hidden || nearestHost(v, state.map.provinces[b.provinceId]) <= 1)).map(b => knownBand(state, v, b)),
-    ...(state.wilds?.lairs && { wilds: { ...state.wilds, lairs: knownHomes(state, v), nextEvent: null } }),
+    ...(state.wilds?.lairs && { wilds: { ...state.wilds, lairs: knownHomes(state, v), feuds: (state.wilds.feuds || []).filter(f => f.told), prizes: (state.wilds.prizes || []).filter(q => q.told || v.visible[q.tileId]), nextEvent: null, nextPrize: null } }),
     events: state.events?.filter(e => !(e.nationId || e.foeId || e.battleId) || e.nationId === me || e.foeId === me || PUBLIC_EVENTS.has(e.category) ||
       (e.provinceId != null && v.memory.lastSeen[e.provinceId] >= e.turn)),
   };

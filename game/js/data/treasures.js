@@ -58,6 +58,24 @@ const LIST = [
     desc: 'Torn from the last of its kind by a man who wanted the sky.' },
   { id: 'find_heart_stone', name: 'Heart of the Hill', worth: 3, slot: 'misc', bonuses: { hp: 25, regen: 12, prot: 3, pathBoost: { E: 1 } },
     desc: 'It beats, slowly. Wounds close fast for whoever carries it.' },
+
+  // --- Raced for: see prizes.js ----------------------------------------------
+  { id: 'find_skyfall', name: 'Skyfall', worth: 2, from: 'star', slot: 'one_hand', weaponStats: weapon('Skyfall', 16, 'slash', 2, { types: ['slash', 'fire'] }), bonuses: { att: 3, morale: 2 },
+    desc: 'Beaten out of the star while it was still soft. It never quite cools.' },
+  { id: 'find_star_iron', name: 'Star-Iron Plate', worth: 2, from: 'star', slot: 'body', armorStats: { bodyProt: 20, enc: 2 }, bonuses: { mr: 2, fireRes: 30 },
+    desc: 'Black, pitted and warm to the touch.' },
+  { id: 'find_crater_glass', name: 'Crater Glass', worth: 1, from: 'star', slot: 'misc', bonuses: { mr: 2, pathBoost: { S: 1 } },
+    desc: 'Sand from the crater, fused into a lens. Mages see further through it.' },
+  { id: 'find_ember_heart', name: 'Ember Heart', worth: 1, from: 'star', slot: 'misc', bonuses: { coldRes: 40, pathBoost: { F: 1 } },
+    desc: 'The middle of the star. It has not gone out.' },
+  { id: 'find_king_under', name: 'Blade of the King Below', worth: 2, from: 'barrow', slot: 'two_hand', weaponStats: weapon('Blade of the King Below', 21, 'slash', 3, { ap: true }), bonuses: { att: 2, fear: true },
+    desc: 'Buried with a king who was not done with it.' },
+  { id: 'find_barrow_shield', name: 'Barrow Shield', worth: 2, from: 'barrow', slot: 'shield', shieldStats: { name: 'Barrow Shield', parry: 8, prot: 19, enc: 2, magic: true }, bonuses: { mr: 2 },
+    desc: 'It held the door of the tomb shut for four hundred years.' },
+  { id: 'find_torc', name: 'Torc of Old Oaths', worth: 1, from: 'barrow', slot: 'misc', bonuses: { morale: 4, hp: 8 },
+    desc: 'Twisted gold, cut from a neck that would not bend.' },
+  { id: 'find_burial_mask', name: 'Burial Mask', worth: 1, from: 'barrow', slot: 'head', armorStats: { headProt: 16, enc: 0 }, bonuses: { mr: 2, fear: true },
+    desc: 'The face on it is not the face of the man who wore it.' },
 ];
 
 // The rest of the game reads the fields a forged item has.
@@ -67,11 +85,17 @@ export const TREASURES = LIST.map((t) => ({ path: PATHS[t.slot] || 'E', pathLeve
 /** The treasures kept or lost on a tile. */
 export const lootOf = (tile) => [tile.treasure ?? []].flat();
 
-/** A treasure nobody has yet, or null. `side` is who would be carrying it. */
-export function pickTreasure(rng, used, worth, side = null) {
-  const free = TREASURES.filter((t) => !used.has(t.id) && t.worth === worth && (!side || !t.carry || t.carry.includes(side)));
+function pickFrom(rng, used, fits) {
+  const free = TREASURES.filter((t) => !used.has(t.id) && fits(t));
   if (!free.length) return null;
   const { id } = rng.pick(free);
   used.add(id);
   return id;
 }
+
+/** A treasure nobody has yet, or null. `side` is who would be carrying it. */
+export const pickTreasure = (rng, used, worth, side = null) =>
+  pickFrom(rng, used, (t) => !t.from && t.worth === worth && (!side || !t.carry || t.carry.includes(side)));
+
+/** The same, from a fallen star or an open barrow. */
+export const findTreasure = (rng, used, from) => pickFrom(rng, used, (t) => t.from === from);

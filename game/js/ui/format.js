@@ -2,6 +2,7 @@
 import { getUnitArtDataURL } from '../render/sprites.js';
 import { icon } from './icons.js';
 import * as GameState from '../engine/gameState.js';
+import { tileMoveCost } from '../engine/grid.js';
 import { tileSight, UNSEEN } from '../engine/vision.js';
 import { UNITS } from '../data/units.js';
 import { FACTIONS_BY_ID } from '../data/factions.js';
@@ -141,7 +142,9 @@ export function tileDetails(tile) {
   if ((tile.structureW || 1) * (tile.structureH || 1) > 1) {
     details.push(`${tile.structureW}×${tile.structureH} Footprint`);
   }
-  if (tile.isRiver || terrain.isRiver) {
+  if (tile.frozen) {
+    details.push(`Ice · ${tileMoveCost(tile)} MP`);
+  } else if (tile.isRiver || terrain.isRiver) {
     details.push('Impassable River (Flying / Amphibious)');
   } else if (tile.terrain === 'peak') {
     details.push('High Peak (Flying / Mountaineer)');
@@ -150,7 +153,7 @@ export function tileDetails(tile) {
   } else if (!tile.passable && terrain.passable === false) {
     details.push('Impassable (Flying / Amphibious)');
   } else {
-    details.push(`${tile.road ? 'Road · ' : ''}${tile.moveCost} MP`);
+    details.push(`${tile.road ? 'Road · ' : tile.snow ? 'Snow · ' : ''}${tileMoveCost(tile)} MP`);
   }
   if (tile.library) details.push('Library');
   if (def?.researchBonus) details.push(`+${def.researchBonus} research`);

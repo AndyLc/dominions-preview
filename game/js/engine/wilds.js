@@ -20,10 +20,11 @@ import {
 import { clanMen, enlist, livingClan, lordBand, lordHome, nearClan, bearing, hideTreasures, isLady, raiseWarlords, RIDE_GAP, rideOut, shortName } from './warlords.js';
 import { blightLord, deedNote, greatDeeds } from './greatDeeds.js';
 import { greatPower } from '../data/greatPowers.js';
+import { enemyOf, wageWars, warFacts } from './feuds.js';
 
 export { bandsOn, DEFAULT_WILDS, getBandPower, isThreat, offend, WILDS_LEVELS } from './wildBands.js';
 
-const MAX_BANDS = 36, MAX_HOMES = 42;
+const MAX_BANDS = 36, MAX_HOMES = 42, CLAN_SPARE = 10; // room kept for warlords once the map is full
 const HOSTILE = Object.values(INDEPENDENTS).filter(K => K.mood === 'hostile' && !K.dragon).map(K => K.id);
 const LOCAL = Object.values(INDEPENDENTS).filter(K => K.mood !== 'hostile').map(K => K.id);
 
@@ -32,7 +33,7 @@ const LOCAL = Object.values(INDEPENDENTS).filter(K => K.mood !== 'hostile').map(
 // ---------------------------------------------------------------------------
 
 /** Troops of one people worth about `power`. */
-function lineUp(K, turn, power, element = null, cut = 0) {
+export function lineUp(K, turn, power, element = null, cut = 0) {
   const mix = element ? [[element, 1]] : (K.mixes ? K.mixes[cut % K.mixes.length] : K.mix).filter(([, , from]) => (from || 0) <= turn);
   const whole = mix.reduce((n, [, share]) => n + share, 0);
   const line = mix.map(([unitId, share]) => ({ unitId, count: Math.round(power * share / whole / getUnitPower(unitId)) })).filter(s => s.count > 0);
@@ -166,7 +167,7 @@ function strengthenGuards(state) {
 
 export function initWilds(state, level = DEFAULT_WILDS) {
   state.wilds = {
-    level: WILDS_LEVELS[level] ? level : DEFAULT_WILDS, lairs: [], nextBandSeq: 1, grudges: {}, nextEvent: 0,
+    level: WILDS_LEVELS[level] ? level : DEFAULT_WILDS, lairs: [], feuds: [], prizes: [], nextBandSeq: 1, grudges: {}, nextEvent: 0,
     stats: { spawned: 0, destroyed: 0, wasted: 0, sitesTaken: 0, fortsTaken: 0, capitalsTaken: 0, lairsCleared: 0, feuds: 0, battles: 0,
       storms: 0, extinct: 0, founded: 0, merged: 0, events: 0 },
   };
@@ -214,6 +215,8 @@ export function restoreWilds(state) {
   for (const key of ['spawned', 'destroyed', 'wasted', 'sitesTaken', 'fortsTaken', 'capitalsTaken', 'lairsCleared', 'feuds', 'battles']) state.wilds.stats[key] ??= 0;
   state.wilds.nextBandSeq ??= 1;
   state.wilds.grudges ??= {};
+  state.wilds.feuds ??= [];
+  state.wilds.prizes ??= [];
   state.wilds.nextEvent ??= state.turn + 4;
   for (const b of state.warbands) {
     b.kind = b.dragon ? 'dragon' : OLD_KINDS[b.kind] || b.kind;
@@ -284,12 +287,13 @@ function spawnBands(W, rng) {
     }
     if (state.turn < home.next) continue;
     // A warlord always finds men, whatever else is abroad, and in time keeps two bands out at once.
-    const full = K.mood === 'hostile' && !clan ? hostile >= cap : all >= MAX_BANDS, out = alive.filter(b => b.lairId === home.id).length;
-    if (full || home.pop < cost || (K.winter === 0 && W.winter) || out > (clan && (state.turn >= 14 || state.turn >= clan.nextRide) ? 1 : 0)) {
+    const war = enemyOf(state, home.id);
+    const full = K.mood === 'hostile' && !clan && war == null ? hostile >= cap : all >= MAX_BANDS + (clan || war != null ? CLAN_SPARE : 0), out = alive.filter(b => b.lairId === home.id).length;
+    if (full || home.pop < cost || (K.winter === 0 && W.winter) || out > (war != null || (clan && (state.turn >= 14 || state.turn >= clan.nextRide)) ? 1 : 0)) {
       home.next = state.turn + 1;
       continue;
     }
-    if (K.spreads && !clan && home.pop >= .9 && state.turn >= 6 && homes.length < MAX_HOMES && rng.chance(.35)) {
+    if (K.spreads && !clan && war == null && home.pop >= .9 && state.turn >= 6 && homes.length < MAX_HOMES && rng.chance(.35)) {
       const ground = findHomeGround(state, K, tile, 10, rng, { of: home });
       if (ground && sendSettlers(W, home, rng, .4, ground)) {
         home.pop -= .4;
@@ -306,7 +310,8 @@ function spawnBands(W, rng) {
     const rider = clan && !K.solitary ? rideOut(state, home) : null;
     const led = Boolean(rider) || lord >= 0;
     if (lord >= 0 && clan) clan.nextRide = state.turn + RIDE_GAP;
-    const band = raiseBand(state, home, rng, spot, { lord: rider, size: clan?.special && led ? 1.9 : rider ? 1.35 : 1 });
+    const band = raiseBand(state, home, rng, spot, { lord: rider, size: clan?.special && led ? 1.9 : rider ? 1.35 : war != null ? 1.25 : 1 });
+    if (war != null && !led) band.war = war;
     W.bandAt.set(spot, band);
     if (clan) enlist(state, band, clan, led);
     if (band.lord) tellOfRide(W, clan, tile);
@@ -365,7 +370,7 @@ const tellPlayer = (W, tile, text) => {
 
 function regrow(state, home, tile) {
   const L = levelOf(state);
-  if (isWater(tile) || !home.base || state.turn > 45) return;
+  if (isWater(tile) || !home.base) return;
   const clan = livingClan(state, home.clan), target = home.base * (clan ? 1 : .6 + .6 * home.pop);
   if (clan && clan.homeId === home.id && tile.garrison?.length && tile.garrison.every(g => getUnitDef(g.unitId)?.isCommander)) {
     tile.garrison.push(...lineUp(whoIs(home), state.turn, home.base * .25, home.element, home.id));
@@ -385,7 +390,7 @@ function abandon(W, home, rng, reach, min) {
   const band = ground && sendSettlers(W, home, rng, home.pop, ground);
   if (!band) return null;
   ruinHome(state, home);
-  home.left = true;
+  Object.assign(home, { left: true, moved: true });
   tile.garrison = [];
   tile.people = null;
   return band;
@@ -438,6 +443,55 @@ function liveOn(W, rng) {
     } else if (K.id === 'fae') {
       feelTheAxe(W, home, tile);
     }
+  }
+}
+
+// As in Conquest of Elysium, independents come back, but only to places that suit them and that no realm
+// holds. Taking the place stops it for good; losing it starts the clock again.
+const REFILL = 7, REFILL_SPREAD = 4, REFILL_SIZE = .6;
+const EXTRA_SITES = { monster_lair: ['trolls', 'spiders'], old_battlefield: ['dead'], mercenary_camp: ['brigands'] };
+const SETTLERS = {};
+for (const K of Object.values(INDEPENDENTS)) if (!K.solitary && !K.dragon) for (const poi of K.sites || []) (SETTLERS[poi] ??= []).push(K.id);
+for (const [poi, kinds] of Object.entries(EXTRA_SITES)) SETTLERS[poi] = [...(SETTLERS[poi] || []), ...kinds];
+
+const refillWait = tile => REFILL + tile.id * 7 % REFILL_SPREAD;
+
+/** Who would move in here if the place were left alone: a kind of independent, or null. */
+export function heirsOf(state, tile) {
+  const home = state.wilds.lairs.find(l => l.id === tile.id && l.cleared && !l.moved);
+  if (home) {
+    if (home.kind === 'infernals') return 'cultists';
+    if (!getIndependent(home.kind).solitary) return home.kind;
+  }
+  const kinds = home || tile.poi ? SETTLERS[tile.poi] || (home && COMMON_KINDS.filter(kind => !getIndependent(kind).solitary && isHabitat(getIndependent(kind), tile))) : null;
+  return kinds?.length ? kinds[tile.id % kinds.length] : null;
+}
+
+function refill(W) {
+  const { state } = W, { provinces } = state.map, L = levelOf(state), records = new Set(state.wilds.lairs.filter(l => l.cleared).map(l => l.id));
+  for (const tile of provinces) {
+    // A town that was sacked and left fills up again.
+    if (tile.guardBase) {
+      if (tile.ownerId || guardsPower(tile) >= tile.guardBase) delete tile.guardBase;
+      else for (const g of tile.garrison || []) if (!getUnitDef(g.unitId)?.isCommander) g.count += Math.ceil(g.count * .08);
+    }
+    if (!(records.has(tile.id) || SETTLERS[tile.poi]) || tile.ownerId || tile.spire || tile.garrison?.length || (tile.structureAnchorId ?? tile.id) !== tile.id ||
+      (!records.has(tile.id) && state.wilds.lairs.some(l => l.id === tile.id))) {
+      if (tile.vacant) delete tile.vacant;
+      continue;
+    }
+    tile.vacant ??= state.turn;
+    if (state.turn - tile.vacant < refillWait(tile) || W.hosts.has(tile.id) || W.bandAt.has(tile.id) || nearestCapital(tile, W.capitals) < 4) continue;
+    const kind = heirsOf(state, tile), K = kind && getIndependent(kind);
+    if (!K || (K.winter === 0 && W.winter) || (!tile.passable && !K.caps?.sea)) continue;
+    const was = state.wilds.lairs.find(l => l.id === tile.id);
+    delete tile.vacant;
+    const home = makeHome(state, tile, kind, { pop: .4, next: state.turn + L.gap[0], ...(was?.kind === kind && was.people && { people: was.people }) });
+    Object.assign(home, { look: whoIs(home).look, ...(!tile.poi && { name: whoIs(home).home }) });
+    guardHome(state, home, denPower(state, K, tile, W.capitals) * REFILL_SIZE);
+    state.wilds.stats.refilled = (state.wilds.stats.refilled || 0) + 1;
+    const word = `${was?.kind === kind ? 'are back' : 'have moved in'} ${tile.poi ? `at ${tile.name}` : `near ${tile.name}`}`;
+    tellPlayer(W, tile, `${whoIs(home).name} ${word}. No realm was holding the place.`);
   }
 }
 
@@ -569,7 +623,7 @@ const WORLD_EVENTS = [
 
 function worldEvents(W, rng) {
   const { state } = W;
-  if (state.turn < state.wilds.nextEvent || state.warbands.length >= MAX_BANDS) return;
+  if (state.turn < state.wilds.nextEvent || state.warbands.length >= MAX_BANDS + CLAN_SPARE) return;
   const open = rng.shuffle(WORLD_EVENTS.filter(e => state.turn >= e.from && e.id !== state.wilds.lastEvent));
   const event = open.find(e => e.run(W, rng));
   if (event) {
@@ -582,7 +636,7 @@ function worldEvents(W, rng) {
 /** Unburied dead do not always stay down. */
 function raiseTheUnburied(W, rng) {
   const { state } = W, K = getIndependent('dead');
-  if (state.turn < 5 || state.warbands.length >= MAX_BANDS) return;
+  if (state.turn < 5 || state.warbands.length >= MAX_BANDS + CLAN_SPARE) return;
   // They rise on anyone's land, but never inside walls, under a host or on a capital's doorstep.
   const field = state.map.provinces.filter(p => (p.corpses || 0) >= 30 && canRest(W, p.id, K) && nearestCapital(p, W.capitals) >= 4)
     .sort((a, b) => b.corpses - a.corpses || a.id - b.id)[0];
@@ -627,6 +681,8 @@ function* runWilds(state, H) {
     band.fought = state.turn;
   }
   liveOn(W, rng);
+  refill(W);
+  wageWars(W, rng);
   greatDeeds(W, rng, { makeHome, guardHome, lineUp, raiseBand, announce, quarter });
   for (const band of rng.shuffle([...state.warbands])) {
     if (band.alive && band.fought !== state.turn && band.born !== state.turn) yield* marchBand(W, band, rng);
@@ -762,6 +818,7 @@ export function getTileThreats(state, tileId) {
   const record = sight !== UNSEEN && known.wilds?.lairs?.find(l => l.id === tileId), K = record && whoIs(record);
   const active = Boolean(record) && !record.cleared && !tile.ownerId, inSight = active && sight === VISIBLE;
   const facts = clanFacts(state, sight === UNSEEN ? null : tile.clan);
+  const heir = record && !active ? heirsOf(state, state.map.provinces[tileId]) : null, vacant = state.map.provinces[tileId].vacant;
   return {
     ...facts,
     lordHome: inSightOf(sight, facts.clan, tile),
@@ -769,6 +826,9 @@ export function getTileThreats(state, tileId) {
       kind: record.kind, who: record.people || record.kind, look: record.look || K.look, name: K.dragon ? K.home : record.name === tile.name ? K.home : record.name, people: K.name, group: K.group,
       desc: K.desc, habits: K.habits, mood: K.mood, active, threat: active && isThreat(state, record, state.playerNationId),
       numbers: inSight ? numbers(record.pop ?? .6) : null, cleared: !active,
+      war: active ? warFacts(state, record.id) : null,
+      // Who comes back to an empty place nobody holds, and when.
+      owned: Boolean(tile.ownerId), heir: heir && whoIs({ kind: heir, people: heir === record.kind ? record.people : null }).name, back: heir && !tile.ownerId && sight === VISIBLE ? Math.max(1, refillWait(tile) - (state.turn - (vacant ?? state.turn))) : null,
       nextRaidIn: inSight && K.mood === 'hostile' ? Math.max(1, record.next - state.turn) : null,
     } : null,
     bands: getVisibleWarbands(state).filter(b => b.provinceId === tileId),

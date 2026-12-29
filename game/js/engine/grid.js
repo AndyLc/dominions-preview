@@ -47,6 +47,7 @@ export function frontierMask(map, tile) {
 
 export function canEnterTile(tile, caps = null) {
   if (!tile) return false;
+  if (tile.frozen) return true;
   if (tile.isSea || tile.terrain === 'ocean') return Boolean(caps?.sea);
   if (tile.passable) return true;
   if (tile.isRiver || tile.terrain === 'river') return Boolean(caps?.flying || caps?.amphibious || caps?.sea);
@@ -55,9 +56,10 @@ export function canEnterTile(tile, caps = null) {
 }
 
 export function tileMoveCost(tile, caps = null) {
+  if (tile.frozen) return caps?.flying || caps?.amphibious || caps?.sea ? 1 : 2;
   if (tile.isRiver || tile.terrain === 'river' || tile.isSea || tile.terrain === 'ocean') return 1;
   if (tile.terrain === 'peak') return caps?.flying ? 2 : 3;
-  return caps?.flying ? 1 : tile.moveCost || 1;
+  return caps?.flying ? 1 : (tile.moveCost || 1) + (tile.snow && !tile.road ? 1 : 0);
 }
 
 // The same corner check drives the static ground graph, special movement and
@@ -78,7 +80,7 @@ function neighbors(map, tileId, caps, details) {
       continue;
     }
     const reason = !allowed ? (q.isRiver ? 'river' : q.isSea ? 'ocean' : q.terrain) : corner ? 'corner' : null;
-    const special = !passable ? null : q.isBridge || q.terrain === 'ford' ? 'bridge' :
+    const special = !passable ? null : q.frozen ? 'ice' : q.isBridge || q.terrain === 'ford' ? 'bridge' :
       !q.passable ? (caps?.flying ? 'flying' : q.terrain === 'peak' ? 'mountaineer' : 'amphibious') :
       caps?.flying && dx && dy && (!tileAt(map, q.col, p.row)?.passable || !tileAt(map, p.col, q.row)?.passable) ? 'flying' : null;
     result.push({ id: q.id, dx, dy, passable, reason, special });
@@ -88,7 +90,7 @@ function neighbors(map, tileId, caps, details) {
   return result;
 }
 
-// Ground never changes shape once a map is made, so each way of moving has one lasting graph.
+// Each way of moving has one lasting graph, rebuilt by connectGrid when ice forms or breaks.
 // Keyed by the tiles: the player's fogged map shares the real one's grid but not its terrain.
 const graphs = new WeakMap();
 

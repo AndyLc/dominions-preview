@@ -2708,6 +2708,7 @@ function resolveRangedAttack(atk, target, field, round, context, rng, effects, l
     if (def.hp <= 0) {
       slay(field, def, effects, projInfo.heavy && activeType === 'blunt' ? 'crushed' : activeType, impact);
       if (def.side !== atk.side) atk.kills++;
+      else def.strayShot = true;
     }
 
     const strayTag = def.side === atk.side ? ' [STRAY FIRE!]' : '';
@@ -3370,6 +3371,24 @@ function snapshotFrame(round, combatants, effects, logs, activeBattleEnchantment
   };
 }
 
+/**
+ * What each kind of unit on one side did and suffered. Every leader of a host has a line of their own.
+ * Returns the lines and a function that finds or starts one.
+ */
+function openLedger(sideSpec) {
+  const lines = new Map();
+  const line = (unitId, { armyId, sub = -1, leader = false, summon = false }) => {
+    const key = leader ? `${armyId}|${sub}|${unitId}` : `${summon}|${unitId}`;
+    if (!lines.has(key)) {
+      const host = leader && armyId && sideSpec.armies?.find((a) => a?.id === armyId);
+      const name = host && (sub < 0 ? host.name : host.subCommanders?.[sub]?.name);
+      lines.set(key, { unitId, ...(name && { name }), ...(leader && { leader }), ...(summon && { summon }), fought: 0, lost: 0, fled: 0, kills: 0, damage: 0 });
+    }
+    return lines.get(key);
+  };
+  return { lines, line };
+}
+
 // ---------------------------------------------------------------------------
 // Survivor Summary Mapper (Maps Combatants Back to Strategic Armies)
 // ---------------------------------------------------------------------------
@@ -3420,12 +3439,20 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
     }
   };
 
+  const { lines, line } = openLedger(sideSpec);
   for (const u of combatants) {
-    if (u.side === side && u.armyId && !u.isSummon && !u.isCommander) {
+    if (u.side !== side) continue;
+    const row = line(u.unitId, { armyId: u.armyId, sub: u.subCommanderIndex, leader: u.isCommander, summon: u.isSummon });
+    row.fought += u.headCount;
+    row.kills += u.kills;
+    row.damage += u.damageDealt;
+    if (!u.isSummon || !u.alive) row.lost += u.headCount;
+    if (u.strayShot) row.strays = (row.strays || 0) + 1;
+    if (u.armyId && !u.isSummon && !u.isCommander) {
       const squad = (kills[u.armyId] ??= {});
       squad[u.unitId] = (squad[u.unitId] || 0) + u.kills;
     }
-    if (u.side !== side || u.isSummon || !u.alive) continue;
+    if (u.isSummon || !u.alive) continue;
 
     // Real pursuit happens on the battlefield until fleeing units exit the map;
     // only apply fallback 25% pursuit loss if MAX_ROUNDS ended a battle mid-pursuit.
@@ -3440,9 +3467,12 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
       if (survivingHeads <= 0) continue;
     }
     survivedCount += survivingHeads;
+    row.lost -= survivingHeads;
+    if (u.fled || u.routing) row.fled += survivingHeads;
 
     if (u.isCommander) {
       const hp = Math.max(1, Math.min(u.campaignMaxHp, Math.round(u.hp - u.tempBattleHpBonus)));
+      if (row.fought === 1) Object.assign(row, { hp, maxHp: u.campaignMaxHp });
       addCommander(u.armyId, u.subCommanderIndex, u.unitId, hp, u.kills);
     } else {
       addTroops(u.armyId, u.unitId, survivingHeads);
@@ -3455,12 +3485,20 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
   const survivalFrac = clamp(survivedCount / Math.max(1, deployedStartCount), 0, 1);
   for (const cmd of reserves.commanders) {
     const alive = survivalFrac >= 1 || (sideWon && survivalFrac > 0) || rng.chance(survivalFrac);
-    if (!alive) continue;
+    const row = line(cmd.unitDef.id, { armyId: cmd.armyId, sub: cmd.subCommanderIndex, leader: true });
+    row.fought++;
+    if (!alive) {
+      row.lost++;
+      continue;
+    }
     survivedCount += 1;
     addCommander(cmd.armyId, cmd.subCommanderIndex, cmd.unitDef.id, Math.max(1, cmd.currentHp || cmd.unitDef.hp || 10));
   }
   for (const sq of reserves.troops) {
     const kept = survivalFrac >= 1 ? sq.count : Math.round(sq.count * survivalFrac);
+    const row = line(sq.unitDef.id, { armyId: sq.armyId });
+    row.fought += sq.count;
+    row.lost += sq.count - Math.max(0, kept);
     if (kept <= 0) continue;
     survivedCount += kept;
     addTroops(sq.armyId, sq.unitDef.id, kept);
@@ -3471,7 +3509,9 @@ function buildSideSurvivorSummary(side, sideSpec, combatants, sideWon, rng, buil
     army.subCommanders.sort((a, b) => a.subCommanderIndex - b.subCommanderIndex);
     return { ...army, squads: listCounts(squadCounts).map((s) => ({ ...s, kills: kills[army.armyId]?.[s.unitId] || 0 })) };
   });
-  return { survivedCount, armySummaries, garrisonSurvivors: listCounts(nonArmyCounts) };
+  const ledger = [...lines.values()].map((row) => ({ ...row, damage: Math.round(row.damage) }))
+    .sort((a, b) => Number(Boolean(b.leader)) - Number(Boolean(a.leader)) || Number(Boolean(a.summon)) - Number(Boolean(b.summon)) || b.fought - a.fought);
+  return { survivedCount, armySummaries, garrisonSurvivors: listCounts(nonArmyCounts), ledger };
 }
 
 // ---------------------------------------------------------------------------
@@ -4221,6 +4261,7 @@ export function simulateBattle(attackerSpec, defenderSpec, context = {}, seed = 
       survivedCount: summary.survivedCount,
       permanentSurvivors: summary.survivedCount,
       losses,
+      ledger: summary.ledger,
       gemsSpent: gems.totals,
       gemsByCommander: gems.byCommander,
     };

@@ -103,7 +103,7 @@ function makeStudio(gl) {
   const depth = createSunBuffer(gl, texture(1), SHADOW);
   texture(2);
   // The same fully visible texel for every sight() lookup, including smoke.
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, 1, 1, 0, gl.RG, gl.UNSIGNED_BYTE, new Uint8Array([255,255]));
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255,255,0,0]));
   texture(3);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pineTexture());
   gl.generateMipmap(gl.TEXTURE_2D);

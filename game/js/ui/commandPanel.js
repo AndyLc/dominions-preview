@@ -72,6 +72,12 @@ export class CommandPanel {
       case 'pick-army':
         this.hud.callbacks.onSelectArmy?.(armyId, null, { toggle: e.ctrlKey || e.metaKey || e.shiftKey, collapse: true });
         break;
+      case 'group-halt':
+        this.hud.callbacks.onHaltGroup?.();
+        break;
+      case 'group-split':
+        this.hud.callbacks.onUngroup?.();
+        break;
       case 'command-tab':
         this.tab = this.tab === btn.dataset.tab ? null : btn.dataset.tab;
         this.rerender();
@@ -114,12 +120,22 @@ export class CommandPanel {
     const scroll = at === this.scrollKey ? this.root.querySelector('.command-body')?.scrollTop || 0 : 0;
     this.scrollKey = at;
     const focus = this._selectorFor(document.activeElement);
+    const listScroll = tile?.id === this.listTile ? this.root.querySelector('.host-cards')?.scrollTop || 0 : 0;
+    this.listTile = tile?.id;
+    const groups = [...new Set(hosts.map((a) => a.group).filter((g, i, all) => g && all.indexOf(g) !== i))];
     this.root.innerHTML = `
-      ${army ? this._panelHtml(state, tile, army) : picked.length ? this._groupHtml(picked) : ''}
-      ${army && hosts.length === 1 ? '' : `<div class="host-cards" role="group" aria-label="Commanders here">${hosts.map((a, i) => this._cardHtml(state, a, i, picked)).join('')}</div>`}
+      ${army ? this._panelHtml(state, tile, army) : picked.length ? this._groupHtml(state, picked) : ''}
+      ${army && hosts.length === 1 ? '' : `<div class="host-cards" role="group" aria-label="Commanders here">${hosts.map((a, i) => this._cardHtml(state, a, i, picked, groups.indexOf(a.group) + 1)).join('')}</div>`}
     `;
     const body = this.root.querySelector('.command-body');
     if (body) body.scrollTop = scroll;
+    const list = this.root.querySelector('.host-cards');
+    if (list) {
+      list.scrollTop = listScroll;
+      const last = this.hud.selectedArmyId;
+      if (last !== this.shownArmy) list.querySelector(`[data-army-id="${CSS.escape(String(last))}"]`)?.scrollIntoView({ block: 'nearest' });
+    }
+    this.shownArmy = this.hud.selectedArmyId;
     if (focus) this.root.querySelector(focus)?.focus({ preventScroll: true });
   }
 
@@ -135,31 +151,39 @@ export class CommandPanel {
     return FACTIONS_BY_ID[state.nations[state.playerNationId].factionId] || {};
   }
 
-  _cardHtml(state, army, index, picked) {
+  /** `group` is the number shown on commanders who are picked together, 0 for none. */
+  _cardHtml(state, army, index, picked, group) {
     const unit = getUnitDef(GameState.getLeadUnitId(army));
     const selected = picked.includes(army);
     const status = armyOrderStatus(state, army);
     const key = index < 9 ? ` [${index + 1}]` : '';
+    const text = status.awaiting ? 'Awaiting orders' : status.text;
     return `
       <button class="host-card${selected ? ' selected' : ''}" data-action="pick-army" data-army-id="${escapeHtml(army.id)}" type="button"
-        aria-pressed="${selected}" title="${escapeHtml(army.name)}${key}">
-        <span class="host-card-art"><img src="${unitArt(unit, this._faction(state), 'knight')}" alt="" /></span>
+        aria-pressed="${selected}" title="${escapeHtml(`${army.name}${key}\n${text}${group ? `\nGroup ${group}. Click again to pick only this one.` : ''}\nShift-click to add or remove`)}">
+        <span class="host-card-art"><img src="${unitArt(unit, this._faction(state), 'knight')}" alt="" />${group ? `<span class="host-card-group num" aria-label="Group ${group}">${group}</span>` : ''}</span>
         <span class="host-card-body">
           <span class="host-card-top">
             <span class="host-card-name">${escapeHtml(army.name || unit?.name)}</span>
             <span class="host-card-count num">${GameState.getArmyTotalCount(army)}</span>
           </span>
-          <span class="host-status ${status.cls}">${escapeHtml(status.awaiting ? 'Awaiting orders' : status.text)}</span>
+          <span class="host-status ${status.cls}">${escapeHtml(text)}</span>
         </span>
       </button>
     `;
   }
 
-  _groupHtml(picked) {
+  _groupHtml(state, picked) {
+    const troops = picked.reduce((n, a) => n + GameState.getArmyTotalCount(a), 0);
+    const moving = picked.some((a) => a.movePath?.length || a.targetProvinceId != null || a.interceptArmyId);
     return `
       <section class="command-panel is-group" aria-label="Selected commanders">
-        <strong>${picked.length} commanders selected</strong>
-        <span class="tile-note">Right-click the map to march them together.</span>
+        <strong>${picked.length} commanders, <span class="num">${troops}</span> strong</strong>
+        <span class="group-acts">
+          ${moving ? '<button class="btn btn-xs btn-line" data-action="group-halt" type="button">Cancel marches</button>' : ''}
+          <button class="btn btn-xs btn-line" data-action="group-split" type="button" title="They will be picked one by one again">Ungroup</button>
+        </span>
+        <span class="tile-note">Right-click the map to march them together. Click a commander to give him orders alone.</span>
       </section>
     `;
   }

@@ -83,7 +83,7 @@ function roadPaths(map) {
       const b = map.provinces[id];
       if (id <= a.id || !b.road) continue;
       if (a.col !== b.col && a.row !== b.row &&
-          (tileAt(map, a.col, b.row).road || tileAt(map, b.col, a.row).road)) continue;
+          [tileAt(map, a.col, b.row), tileAt(map, b.col, a.row)].some((p, i, both) => p.road || (!p.passable && !both[1 - i].passable))) continue;
       const dx = b.x - a.x, dz = b.y - a.y;
       const phase = rand() * 6.28;
       const path = [];
@@ -92,7 +92,7 @@ function roadPaths(map) {
         const bend = Math.sin(t * Math.PI) * (.065 * Math.sin(7 * t + phase) + .012 * Math.sin(21 * t + phase));
         path.push({ x: a.x + t * dx - dz * bend, y: a.y + t * dz + dx * bend });
       }
-      paths.push(path);
+      paths.push(Object.assign(path, { ends: [a.id, id] }));
     }
   }
   return paths;
@@ -216,11 +216,12 @@ const BIOMES = {
 };
 
 // Fog of war, one soft-edged texture shared by every surface: red is how well the
-// land is known, green whether anyone is watching it now.
+// land is known, green whether anyone is watching it now. Blue holds snow and alpha ice.
 const sight = `
 uniform sampler2D uFog;
 uniform vec2 uFogSize;
 vec2 sight(vec2 p) { return textureLod(uFog,p/uFogSize,0.).rg; }
+vec2 winter(vec2 p) { return textureLod(uFog,p/uFogSize,0.).ba; }
 `;
 
 const atmosphere = `
@@ -515,11 +516,14 @@ void main(){
   float frost=smoothstep(76.,112.,P.y+snowBias*47.+grain*75.);
   frost*=smoothstep(.48,.87,normal.y+grain*.28)*snowBias;
   albedo=mix(albedo,vec3(.81,.84,.89)+grain*.32,clamp(frost*1.23,0.,1.));
+  // Winter snow lies thick on level ground and leaves steep faces and tufts bare.
+  float cover=smoothstep(.26,.70,winter(p).x+grain*1.5-.06*tufts)*smoothstep(.50,.84,normal.y+grain*.4)*(1.-.75*coast);
+  albedo=mix(albedo,vec3(.74,.78,.84)+grain*.40,cover*.86);
 
   float ripple=sin(p.y*.97+p.x*.33+broad.g*14.+grit.b*2.);
   albedo*=1.+dunes*ripple*.023*(1.-smoothstep(.7,2.,fwidth(p.y)));
   float peat=field.b*.52+broad.g*.40+grit.g*.08;
-  float pool=smoothstep(.56,.68,peat)*smoothstep(.46,.87,fen);
+  float pool=smoothstep(.56,.68,peat)*smoothstep(.46,.87,fen)*(1.-cover*.8);
   albedo=mix(albedo,vec3(.17,.29,.26)+grain*.2,pool);
   normal=mix(normal,vec3(0.,1.,0.),pool);
   float seam=(1.-smoothstep(.006,.047,abs(grit.a-.5+grain*.23)))*smoothstep(.37,.85,waste)*smoothstep(.37,.72,broad.r);
@@ -664,7 +668,18 @@ void main(){
   ocean+=vec3(.12,.14,.135)*flow*smoothstep(.12,.30,braid)*(1.-smoothstep(3.,12.,depth));
   float riverLip=(1.-smoothstep(.2,1.5+aa,depth+braid*1.6))*.24;
   foam=mix(foam,riverLip,flow);
-  color=vec4(haze(mix(ocean,vec3(.84,.92,.87),foam),P),1.);
+  ocean=mix(ocean,vec3(.84,.92,.87),foam);
+  // Winter ice: a dull, cracked sheet with drifts of snow blown across it.
+  float ice=smoothstep(.36,.56,winter(P.xz).y+(reef.r-.5)*.22);
+  if(ice>0.){
+    vec4 floe=texture(uNoise,P.xz/6100.), chip=texture(uNoise,P.zx/1500.);
+    float drift=smoothstep(.36,.68,floe.g*.72+chip.b*.28);
+    vec3 sheet=mix(vec3(.42,.54,.61),vec3(.70,.76,.81),drift)*(.94+.14*chip.r);
+    float crack=1.-smoothstep(.003,.016+aa*.02,abs(floe.r*.8+chip.g*.2-.5));
+    sheet=mix(sheet,vec3(.15,.25,.33),crack*(.75-.45*drift));
+    ocean=mix(ocean,sheet,ice*.95);
+  }
+  color=vec4(haze(ocean,P),1.);
 }`;
 
 const pineVS = `#version 300 es
@@ -698,7 +713,7 @@ void main(){
   vec3 col=pine.rgb/pine.a;
   float cap=smoothstep(.21,.52,col.g+.12*(1.-uv.y));
   vec3 needles=mix(vec3(.18,.22,.26),vec3(.82,.86,.91),cap);
-  col=mix(col,needles,smoothstep(.18,.90,color.y));
+  col=mix(col,needles,smoothstep(.18,.90,max(color.y,winter(P.xz).x*.80)));
   fragColor=vec4(haze(col*color.x,P),1.);
 }`;
 
@@ -943,7 +958,8 @@ export class Map3D {
     if (!this.ready || !provinces?.length) return;
     // Rebuild relief mesh only when map geometry/biomes change, not on ownership flips.
     const sig = JSON.stringify([map.seed, map.width, map.height,
-      provinces.map(p => [p.terrain, p.elevation, p.road, !!p.poi, p.structureAnchorId])]);
+      provinces.map(p => [p.terrain, p.elevation, !!p.poi, p.structureAnchorId])]);
+    const roadSig = provinces.map(p => p.road ? 1 : 0).join('');
     if (this.lastMapSig !== sig) {
       this.worldW = map.width;
       this.worldH = map.height;
@@ -956,7 +972,14 @@ export class Map3D {
       for (const p of provinces) if (!p.isSea) this.borders.set(p.id, tileCorners(p, map.tileSize));
       this._buildRelief(map);
       this.lastMapSig = sig;
+      this.lastRoads = roadSig;
       this.lastInk = this.lastMask = this.lastSites = this.lastHomes = this.lastCohorts = null;
+    }
+    // A new road is only ink on the ground, and trees moved out of its way.
+    if (this.lastRoads !== roadSig) {
+      this.roads = roadPaths(map);
+      this.lastRoads = roadSig;
+      this.lastHomes = this.lastInk = null;
     }
     const siteSig = provinces.filter(p => p.poi && p.isStructureAnchor !== false).map(p => {
       const owner = state.nations?.[p.throneClaimedBy || p.ownerId];
@@ -991,25 +1014,27 @@ export class Map3D {
     }
   }
 
-  // `levels` holds UNSEEN, REMEMBERED or VISIBLE for each tile.
-  syncFog(levels, cols, rows) {
+  // `levels` holds UNSEEN, REMEMBERED or VISIBLE for each tile, `frost` 1 for snow, 2 for ice and 3 for both.
+  syncFog(levels, frost, cols, rows) {
     if (!this.ready) return false;
-    const sig = levels.join('');
+    const sig = levels.join('') + frost.join('');
     if (sig === this.lastFog) return false;
     this.lastFog = sig;
-    this._fog = [levels, cols, rows];
+    this._fog = [levels, frost, cols, rows];
     const scale = 4, w = cols * scale, h = rows * scale;
-    let field = new Float32Array(w * h * 2), next = new Float32Array(w * h * 2);
-    for (let y = 0, n = 0; y < h; y++) for (let x = 0; x < w; x++, n += 2) {
-      const level = levels[Math.floor(y / scale) * cols + Math.floor(x / scale)];
+    let field = new Float32Array(w * h * 4), next = new Float32Array(w * h * 4);
+    for (let y = 0, n = 0; y < h; y++) for (let x = 0; x < w; x++, n += 4) {
+      const tile = Math.floor(y / scale) * cols + Math.floor(x / scale), level = levels[tile];
       field[n] = level ? 255 : 0;
       field[n + 1] = level === 2 ? 255 : 0;
+      field[n + 2] = frost[tile] & 1 ? 255 : 0;
+      field[n + 3] = frost[tile] & 2 ? 255 : 0;
     }
     for (let pass = 0; pass < 4; pass++) {
       const [dx, dy] = pass % 2 ? [0, 1] : [1, 0];
-      for (let y = 0, n = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 2; c++, n++) {
+      for (let y = 0, n = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 4; c++, n++) {
         let sum = 0;
-        for (let k = -2; k <= 2; k++) sum += field[(clamp(y + dy * k, 0, h - 1) * w + clamp(x + dx * k, 0, w - 1)) * 2 + c];
+        for (let k = -2; k <= 2; k++) sum += field[(clamp(y + dy * k, 0, h - 1) * w + clamp(x + dx * k, 0, w - 1)) * 4 + c];
         next[n] = sum / 5;
       }
       [field, next] = [next, field];
@@ -1020,7 +1045,7 @@ export class Map3D {
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     for (const [key, value] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE],
       [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, key, value);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG8, w, h, 0, gl.RG, gl.UNSIGNED_BYTE, Uint8Array.from(field));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, Uint8Array.from(field));
     return true;
   }
 
@@ -1394,9 +1419,13 @@ export class Map3D {
     const gl = this.gl, trees = this.treeInstances, size = map.tileSize;
     const indices = new Uint32Array(trees.length);
     this.hiddenTrees = new Uint8Array(trees.length / 6);
+    const roads = new Map();
+    for (const path of this.roads) for (const id of path.ends) roads.set(id, [...roads.get(id) || [], path]);
+    const onRoad = (tile, x, z) => tile?.road && roads.get(tile.id)?.some(path =>
+      path.some((b, k) => k && distanceSq(x, z, path[k - 1], b) < 25));
     for (let i = 0; i < trees.length; i += 6) {
       const tile = tileAt(map, Math.floor(trees[i]/size), Math.floor(trees[i+2]/size));
-      if (this.homeBatch.sites.has(tile?.id)) {
+      if (this.homeBatch.sites.has(tile?.id) || onRoad(tile, trees[i], trees[i+2])) {
         this.hiddenTrees[i/6] = 1;
         continue;
       }

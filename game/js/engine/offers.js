@@ -34,8 +34,8 @@ const TEACHERS = {
   deep_roads: ['ind_captain', 'a dwarf surveyor', [['khaz_ironclad', 3]]],
   healing: ['ind_abbot', 'an abbot without an abbey', [['ind_monk', 3]]],
 };
-const CAPTAINS = ['ind_captain', 'ind_outlaw_chief', 'ind_clan_chief', 'ind_amazon_queen', 'ind_centaur_chief', 'ind_giant_chief'];
-const FOLLOWERS = {
+export const CAPTAINS = ['ind_captain', 'ind_outlaw_chief', 'ind_clan_chief', 'ind_amazon_queen', 'ind_centaur_chief', 'ind_giant_chief'];
+export const FOLLOWERS = {
   ind_captain: ['ind_crossbowman', 'ind_heavy_inf', 'ind_spearman', 'ind_knight'], ind_outlaw_chief: ['ind_outlaw'],
   ind_clan_chief: ['ind_clansman', 'ind_barbarian'], ind_amazon_queen: ['ind_amazon', 'ind_amazon_archer'],
   ind_centaur_chief: ['ind_centaur'], ind_giant_chief: ['ind_ogre', 'ind_hill_giant'],
@@ -43,7 +43,7 @@ const FOLLOWERS = {
 
 let mages = null;
 /** Hired mages, and exiles from the courts of other realms. */
-function mageIds() {
+export function mageIds() {
   mages ??= [...new Set([...Object.keys(UNITS).filter((id) => id.startsWith('ind_')), ...FACTIONS.flatMap((f) => f.commanders || [])])]
     .filter((id) => {
       const u = getUnitDef(id);

@@ -12,6 +12,7 @@ import {
   SEASONS,
   MAGIC_PATHS,
   SITE_MAX_LEVEL,
+  MINE_POIS, SETTLEMENT_POIS,
 } from '../data/constants.js';
 import { FACTIONS, FACTIONS_BY_ID, PRETENDER_BY_ID } from '../data/factions.js';
 import { getUnitDef } from '../data/units.js';
@@ -76,9 +77,12 @@ import { BORN_WITH, getLoreTroops, getUnitLore, getWorkshopLore, hasLore, isUnit
 import { claimHinterland, growSettlements, learnFromSite, learnLore, onLeyline, peopleTroops, raisedDead, siteTroops, unlockedBy } from './discovery.js';
 import { capitalLevel, getWork, TOP_CAPITAL } from '../data/buildings.js';
 import { lootOf } from '../data/treasures.js';
+import { iceBreaks, turnSeasons } from './seasons.js';
+import { layRoads, paysTrade, planRoad, ROAD_TRADE, roadNet, roadWork, startRoad } from './roads.js';
 import { canHoldWork, growFarms, nextCapital, takesRoom, workRoom, worksFor, workYield } from './land.js';
 import { drillMilitia, militiaHost, militiaPower, postMilitia, settleMilitia } from './militia.js';
 import { offerTitle, receiveWanderers } from './offers.js';
+import { runPrizes } from './prizes.js';
 import { closeTalk, followers, holdTalks, peaceTurns, refuse, truceText, withLord } from './parley.js';
 import { ageArmies, battleXp, gainXp, HEROICS, leftForDead, mendWounds, pourSquad, takeWound, veteran } from './veterans.js';
 import { breakClan, breakTruce, getClan, isLady, livingClan, lordHome, lordKit, shortName } from './warlords.js';
@@ -1350,10 +1354,6 @@ export function computeFactionUniqueIncome(state, nationId) {
 // Economy, Research, Spells, Rituals & Artifacts Queries
 // ---------------------------------------------------------------------------
 
-const SETTLEMENT_POIS = new Set([
-  'great_spire', 'citadel', 'city', 'town', 'village', 'hamlet', 'border_keep', 'watchtower',
-]);
-const MINE_POIS = new Set(['iron_mine', 'gold_mine', 'deep_quarry']);
 const FARM_POIS = new Set(['hamlet', 'village', 'town', 'city']);
 
 export function isGarrisonArmy(army) {
@@ -1527,6 +1527,8 @@ function computeNationEconomy(state, nationId) {
   let goldBuilt = 0, ironBuilt = 0, builtCount = 0;
   let goldModDelta = 0, domGoldTiles = 0;
   let goldThrones = 0;
+  const joined = roadNet(state, nationId);
+  let goldRoads = 0, roadCount = 0;
 
   let ironBaseMines = 0, ironMineCount = 0;
   let ironBaseSettlements = 0, ironSettlementCount = 0;
@@ -1602,6 +1604,11 @@ function computeNationEconomy(state, nationId) {
       ironPillaged -= provIron;
       pillagedCount++;
       provGold = provIron = 0;
+    }
+    if (joined.has(p.id) && paysTrade(state, p) && !isSecondaryStructureTile(p) && !(p.pillagedUntil > state.turn)) {
+      roadCount++;
+      goldRoads += ROAD_TRADE;
+      provGold += ROAD_TRADE;
     }
     gold += provGold;
     iron += provIron;
@@ -1738,6 +1745,7 @@ function computeNationEconomy(state, nationId) {
     { key: 'landmarks', label: 'Mines & Landmarks', detail: `${goldLandmarkCount} site${goldLandmarkCount === 1 ? '' : 's'}`, amount: Math.round(goldBaseLandmarks) },
     { key: 'rural', label: 'Rural Territories', detail: `${goldRuralCount} tile${goldRuralCount === 1 ? '' : 's'}`, amount: Math.round(goldBaseRural) },
     { key: 'buildings', label: 'Buildings', detail: `${builtCount} built`, amount: Math.round(goldBuilt) },
+    { key: 'roads', label: 'Road Trade', detail: `${roadCount} place${roadCount === 1 ? '' : 's'} joined to the capital`, amount: goldRoads },
     { key: 'modifiers', label: 'Dominion, Scales & Season', detail: goldModTags.slice(0, 3).join(' · ') || 'Base rate', amount: Math.round(goldModDelta + diffGoldDelta), isModifier: true },
     { key: 'thrones', label: 'Ascension Thrones', detail: 'Throne blessing', amount: Math.round(goldThrones) },
     { key: 'pillaged', label: 'Pillaged Land', detail: `${pillagedCount} tile${pillagedCount === 1 ? '' : 's'}`, amount: Math.round(goldPillaged) },
@@ -2998,7 +3006,7 @@ function queueOrder(state, order) {
   if (others.some(item => (
     (order.kind === 'construct' && (item.kind === 'construct' || item.kind === 'build' || item.kind === 'build_shrine') && (item.tile === order.tile || item.army === order.army)) ||
     (item.kind === order.kind && (
-      (['build', 'claim', 'build_shrine', 'work', 'capital'].includes(order.kind)) ? item.tile === order.tile :
+      (['build', 'claim', 'build_shrine', 'work', 'capital', 'road'].includes(order.kind)) ? item.tile === order.tile :
       (order.kind === 'sanctify_host') ? item.army === order.army :
       order.kind === 'ritual' && item.spell === order.spell && SPELLS_BY_ID[order.spell].kind === 'global'
     ))
@@ -3039,6 +3047,7 @@ function* resolveOrders(state, turnBattles, siegedThisTurn) {
     else if (o.kind === 'build') res = buildCitadel(state, o.tile, o.nationId);
     else if (o.kind === 'construct') res = constructStructure(state, o.army, o.structureKind, o.tile);
     else if (o.kind === 'work') res = buildWork(state, o.tile, o.work, o.nationId);
+    else if (o.kind === 'road') res = buildRoad(state, o.tile, o.nationId);
     else if (o.kind === 'capital') res = raiseCapital(state, o.nationId);
     else if (o.kind === 'build_shrine') res = consecrateShrine(state, o.tile, o.army);
     else if (o.kind === 'sanctify_host') res = sanctifyHost(state, o.army);
@@ -3284,6 +3293,22 @@ export function buildWork(state, provinceId, workId, nationId = state.playerNati
   tile.building = workId;
   if (work.guard) tile.guardBonus = (tile.guardBonus || 0) + work.guard;
   addEvent(state, 'economy', `${work.name} built at ${tile.name}.`, { provinceId: tile.id, nationId, built: true });
+  return { ok: true };
+}
+
+/** Order a road from the capital to land that is held. Crews lay it over the next turns. */
+export function buildRoad(state, provinceId, nationId = state.playerNationId) {
+  const tile = state.map.provinces[provinceId], nation = state.nations[nationId];
+  if (!tile || !nation || tile.ownerId !== nationId) return { ok: false, reason: 'You do not hold this land.' };
+  if (roadWork(state, provinceId, nationId)) return { ok: false, reason: 'Crews are already at work on this road.' };
+  const road = planRoad(state, provinceId, nationId);
+  if (!road) return { ok: false, reason: 'No way to your capital through your own land.' };
+  if (nation.gold < road.gold) return { ok: false, reason: `Requires ${road.gold} Gold.` };
+  if (state.phase === 'planning') {
+    return queueOrder(state, { kind: 'road', nationId, tile: tile.id, gold: road.gold, label: `Road to ${tile.name}` });
+  }
+  nation.gold -= road.gold;
+  startRoad(state, nationId, tile.id, road.tiles);
   return { ok: true };
 }
 
@@ -4380,7 +4405,7 @@ function occupyTile(state, tile, nation) {
     anchor.folk ??= lair.lair.people || lair.lair.kind;
     nation.gold += lair.gold;
     nation.gems[lair.path] = (nation.gems[lair.path] || 0) + lair.gems;
-    addEvent(state, 'conquest', `${nation.name} cleared the ${whoIs(lair.lair).home.toLowerCase()} at ${anchor.name}: +${lair.gold} gold, +${lair.gems} ${MAGIC_PATHS[lair.path].gemName}. No more ${whoIs(lair.lair).noun} will come from it.`,
+    addEvent(state, 'conquest', `${nation.name} cleared the ${whoIs(lair.lair).home.toLowerCase()} at ${anchor.name}: +${lair.gold} gold, +${lair.gems} ${MAGIC_PATHS[lair.path].gemName}. Hold the land and no ${whoIs(lair.lair).noun} can come back.`,
       { nationId: nation.id, provinceId: anchor.id });
   }
   learnFromSite(state, anchor, nation, addEvent);
@@ -4404,7 +4429,7 @@ function battleContext(state, tile, extra) {
     turn: state.turn,
     provinceId: tile.id,
     provinceName: tile.name,
-    terrain: tile.terrain,
+    terrain: tile.frozen ? 'tundra' : tile.terrain,
     spire: tile.spire,
     coldShift: season.coldShift,
     climateHeat: computeProvinceClimateHeat(state, tile, season),
@@ -4802,7 +4827,7 @@ function* meetWarbands(state, plannedMoves, remaining, turnBattles) {
         // Driven off its ground: back toward the lair, away from hosts.
         const home = state.map.provinces[band.lairId];
         const free = tile.neighbors.map((id) => state.map.provinces[id])
-          .filter((p) => canEnterTile(p, getIndependent(band.kind).caps) && !(p.ownerId && p.fortHp > 0) && (p.ownerId || !p.garrison?.length) && !state.armies.some((a) => a.alive && a.provinceId === p.id) && !bandsOn(state, p.id).length)
+          .filter((p) => canEnterTile(p, getIndependent(band.kind).caps) && !p.frozen && !(p.ownerId && p.fortHp > 0) && (p.ownerId || !p.garrison?.length) && !state.armies.some((a) => a.alive && a.provinceId === p.id) && !bandsOn(state, p.id).length)
           .sort((a, b) => Math.hypot(a.col - home.col, a.row - home.row) - Math.hypot(b.col - home.col, b.row - home.row) || a.id - b.id)[0];
         if (free) {
           band.provinceId = free.id;
@@ -4929,7 +4954,7 @@ function processAutomatedStances(state, rng) {
       let bestScore = -Infinity;
       for (const nId of curProv.neighbors || []) {
         const np = state.map.provinces[nId];
-        if (!np || np.ownerId === nation.id) continue;
+        if (!np || np.ownerId === nation.id || np.frozen) continue;
         if (!canEnterTile(np, caps)) continue;
         const defPow = getProvinceDefensePower(state, nId, nation.id);
         const ratio = myPow / Math.max(1, defPow);
@@ -4952,7 +4977,7 @@ function processAutomatedStances(state, rng) {
       if (bestId === null) {
         let bestFarScore = -Infinity;
         for (const p of state.map.provinces) {
-          if (p.ownerId === nation.id) continue;
+          if (p.ownerId === nation.id || p.frozen) continue;
           if (!canEnterTile(p, caps)) continue;
           const defPow = getProvinceDefensePower(state, p.id, nation.id);
           const ratio = myPow / Math.max(1, defPow);
@@ -5291,7 +5316,10 @@ function* resolveMarchStep(state, plannedMoves, remaining, turnSeed, turnBattles
   for (const mv of plannedMoves) {
     const destProv = state.map.provinces[mv.destProvId];
     if (!destProv) continue;
-    if (destProv.ownerId === mv.army.nationId) {
+    // Nobody owns ice. Hosts that meet on it are fought by the sweep after the march.
+    const onIce = !destProv.passable && !destProv.ownerId;
+    if (destProv.ownerId === mv.army.nationId || onIce) {
+      if (onIce && state.armies.some((a) => a.alive && a.provinceId === destProv.id && a.nationId !== mv.army.nationId)) remaining.delete(mv.army.id);
       mv.army.provinceId = mv.destProvId;
       // Army arrived safely at friendly destination and CAN defend destProv if attacked this turn
       departedArmyIds.delete(mv.army.id);
@@ -5432,6 +5460,18 @@ export function resolveTurn(state) {
   return drain(resolveTurnSteps(state));
 }
 
+/** Rivals know when the thaw is due, and march their hosts to the bank in time. */
+function leaveThinIce(state) {
+  const { provinces } = state.map;
+  for (const army of state.armies) {
+    if (!army.alive || state.nations[army.nationId].isPlayer || !iceBreaks(provinces[army.provinceId])) continue;
+    if (army.movePath.length && !provinces[army.movePath[0]].frozen) continue;
+    const bank = provinces[army.provinceId].neighbors.map((id) => provinces[id])
+      .filter((p) => !p.frozen && (p.ownerId === army.nationId || (!p.ownerId && !p.garrison?.length))).sort((a, b) => (b.ownerId ? 1 : 0) - (a.ownerId ? 1 : 0))[0];
+    if (bank) setArmyMove(state, army.id, bank.id);
+  }
+}
+
 /** The whole turn, pausing before each battle the player fights. See `stageBattle` for what it yields. */
 export function* resolveTurnSteps(state) {
   const activeWinner = state.winnerId || state.winner || null;
@@ -5457,6 +5497,7 @@ export function* resolveTurnSteps(state) {
   const siegedThisTurn = new Set();
   yield* resolveOrders(state, turnBattles, siegedThisTurn);
   processAutomatedStances(state, rng);
+  leaveThinIce(state);
 
   // PHASE 1 — Standard Movement: all non-intercepting armies resolve their planned routes first.
   const remaining = new Map(state.armies.map(a => [a.id, a.movePoints]));
@@ -5473,7 +5514,8 @@ export function* resolveTurnSteps(state) {
       const originProvId = army.provinceId;
       const next = state.map.provinces[army.movePath[0]];
       const caps = army.capabilities || getArmyCapabilities(army);
-      if (!canEnterTile(next, caps) || !getPassableNeighbors(state.map, originProvId, caps).includes(next.id)) {
+      const thinIce = !state.nations[army.nationId].isPlayer && !canEnterTile({ ...next, frozen: false }, caps) && iceBreaks(next);
+      if (thinIce || !canEnterTile(next, caps) || !getPassableNeighbors(state.map, originProvId, caps).includes(next.id)) {
         clearArmyMove(state, army.id);
         continue;
       }
@@ -5570,7 +5612,7 @@ export function* resolveTurnSteps(state) {
 
       const nationIds = [...byNation.keys()];
       const intruderId = nationIds.find((id) => id !== prov.ownerId);
-      if (!intruderId) continue;
+      if (!intruderId || (nationIds.length === 1 && !prov.passable && !prov.ownerId)) continue;
       const intruders = byNation.get(intruderId).map((a) => ({ army: a, originProvId: null }));
 
       // Pit an intruder against the province or its owner; two foreign hosts settle it between themselves first
@@ -5779,12 +5821,16 @@ export function* resolveTurnSteps(state) {
 
   // --- STEP 7: Advance Turn & Season, Awaken/Respawn Pretenders & Auto-Claim Thrones ---
   state.turn += 1;
+  layRoads(state, addEvent);
+  turnSeasons(state, addEvent);
   processPretenderAwakeningAndRespawn(state);
   processAutoClaimThrones(state);
   receiveWanderers(state, (nation, offer) => welcomeWanderer(state, nation, offer),
     (nation, text) => addEvent(state, 'recruit', text, { nationId: nation.id, provinceId: nation.capitalProvinceId, offer: true }));
   holdTalks(state, (nation, talk) => bringIn(state, nation, talk),
     (nation, text, meta) => addEvent(state, 'recruit', text, { nationId: nation.id, offer: true, ...meta }));
+  runPrizes(state, (nation, offer) => welcomeWanderer(state, nation, offer),
+    (text, prize, winner) => addEvent(state, 'conquest', text, { nationId: winner?.id || state.playerNationId, foeId: state.playerNationId, provinceId: prize.tileId, prize: prize.id }));
   // Whoever has just joined can teach their element from the start.
   for (const nation of Object.values(state.nations)) {
     if (nation.alive) learnFromTeachers(state, nation.id);

@@ -27,6 +27,7 @@ import { getArmyMagePaths, getCommanderPaths } from './commandPanel.js';
 import { renderManage } from './managePanel.js';
 import { renderResearch } from './researchPanel.js';
 import { starsHtml } from './unitCard.js';
+import { fillOnOpen, tollHtml } from './battleLedger.js';
 import { sound } from '../audio.js';
 
 const pendingConfirmations = new WeakMap();
@@ -114,6 +115,7 @@ export class ModalManager {
     });
 
     this.elBody.addEventListener('click', (e) => this._handleBodyClick(e));
+    fillOnOpen(this.elBody, () => this.state);
     this.elBody.addEventListener('change', (e) => this._handleBodyChange(e));
     this.elBody.addEventListener('input', (e) => this._handleBodyInput(e));
   }
@@ -738,6 +740,7 @@ export class ModalManager {
               ${escapeHtml(defName)} (${defStart} &rarr; ${defLeft})
               ${mvpName ? `<br/><span class="dim">MVP: ${escapeHtml(mvpName)}</span>` : ''}
             </div>
+            ${tollHtml(b, 'Losses and kills')}
             <div class="ledger-card-foot">
               <span class="dim">${rounds} rounds</span>
               <button class="btn btn-sm btn-bronze" data-action="watch-battle" data-battle-id="${escapeHtml(b.id)}" type="button">
@@ -908,7 +911,7 @@ export class ModalManager {
         <div class="ledger-card">
           <div class="ledger-card-title">1. Left-Click Select · Right-Click March or Intercept</div>
           <div class="ledger-card-desc">
-            <strong>Left-click</strong> selects a tile. Pick one of its commanders (Shift-click for several), then <strong>Right-click</strong> a tile to plot a march, or <strong>Right-click an enemy army</strong> to issue a crimson <strong>Follow &amp; Attack</strong> order. Standard marches resolve first, then pursuers track their target's new position along the shortest passable path. <strong>V</strong> turns full visibility on or off.
+            <strong>Left-click</strong> selects a tile. Pick one of its commanders, then <strong>Right-click</strong> a tile to plot a march, or <strong>Right-click an enemy army</strong> to issue a crimson <strong>Follow &amp; Attack</strong> order. Standard marches resolve first, then pursuers track their target's new position along the shortest passable path. <strong>Shift-click</strong> commanders to group them: picking one later picks them all, and clicking him again picks him alone. <strong>V</strong> turns full visibility on or off.
           </div>
         </div>
         <div class="ledger-card">
@@ -946,7 +949,7 @@ export class ModalManager {
         <div class="ledger-card">
           <div class="ledger-card-title">7. Independents</div>
           <div class="ledger-card-desc">
-            Every den, camp, crypt and cove on the map has a population. It grows, sends out bands, and settles new ground when it is crowded. March onto the home to end it for good; each one pays gold and gems. Raiders pillage open land and capture villages and mines left unguarded, so garrison your borders. Each people keeps to its own country and every group goes by a name of its own, so the Amazons of a deep wood and the hill clans above it field quite different troops. Not everyone wants a fight: hoburgs, stags and the fae leave you alone until you strike first or crowd their woods. They all fight each other too, and what you clear out may have been keeping something worse away.
+            Every den, camp, crypt and cove on the map has a population. It grows, sends out bands, and settles new ground when it is crowded. March onto the home to end it for good; each one pays gold and gems. Raiders pillage open land and capture villages and mines left unguarded, so garrison your borders. Each people keeps to its own country and every group goes by a name of its own, so the Amazons of a deep wood and the hill clans above it field quite different troops. Not everyone wants a fight: hoburgs, stags and the fae leave you alone until you strike first or crowd their woods. They also go to war with each other: crossed swords mark their homes on the map. A cleared home fills again after <strong>7 to 10 turns</strong> unless a realm holds the land.
           </div>
         </div>
         <div class="ledger-card">
@@ -970,6 +973,14 @@ export class ModalManager {
             A named <strong>warlord</strong> lives near every realm. Everything of his carries his name and color. His bands keep coming until he is dead; then they break up and you take what he carried.
             <br />Places you hold keep a small <strong>local guard</strong> for free. A band that beats it carries off gold and stops the income for a few turns. If it is sacked again soon after, you lose it. A warlord who rides out himself may <strong>camp outside your capital</strong> and rob it for up to three turns. Beat him, or bring a host too large for him to face.
             <br />Farther out live the <strong>great powers</strong>, a different handful in every game. Each one changes the map until its leader dies. Select its land to see what it does and how to stop it.
+          </div>
+        </div>
+        <div class="ledger-card">
+          <div class="ledger-card-title">11. Winter, Roads &amp; Races</div>
+          <div class="ledger-card-desc">
+            In <strong>winter</strong> snow slows marches in cold lands, and rivers and lakes freeze hard enough to cross. Be off the ice before the thaw or lose 3 men in 10.
+            <br />A <strong>road</strong> to your capital makes every step cost one, and each settlement or mine it joins pays more. Select a tile you hold to order one.
+            <br />Gold flags on the map mark things <strong>up for grabs</strong>, with the turns left. The first host to end its turn there keeps what it finds.
           </div>
           </div>
         </div>

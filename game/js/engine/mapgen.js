@@ -767,6 +767,10 @@ function place(map, anchor, type) {
 // The three places next to every capital, and what holding each one takes.
 const HOME_SITES = { easy: [575, 715], fair: [940, 1090], hard: [1060, 1230] };
 
+// Tiles between a capital and its nearest rival: close enough to meet early, far enough to settle first.
+const RIVAL_GAP = [11.6, 15];
+const spacing = (gap, ideal) => gap < ideal ? (gap - ideal) * 2 : (ideal - gap) * .8;
+
 function settle(map, land, ids, factions, rng) {
   const capitals = [], homeSites = [], candidates = rng.shuffle(land);
 
@@ -826,13 +830,14 @@ function settle(map, land, ids, factions, rng) {
   };
 
   for (const owner of ids) {
+    const gap = rng.range(...RIVAL_GAP);
     const capital = highest(candidates, p => {
       if (!footprint(map, p, 'great_spire')) return -Infinity;
       const nearby = ring(p);
       if (nearby.length < 9) return -Infinity;
       const hasOpen = Boolean(opening(p));
       const hasMine = Boolean(findMineAnchor(p, nearby));
-      const separation = capitals.length ? Math.min(...capitals.map(c => distance(p, c))) :
+      const separation = capitals.length ? spacing(Math.min(...capitals.map(c => distance(p, c))), gap) :
         -Math.abs(distance(p, { col: map.cols * .5, row: map.rows * .5 }) - map.rows * .30);
       return separation + .45 * Math.min(nearby.length, 16) + defenseScore(p) + (hasOpen ? 2.5 : -6) + (hasMine ? 3 : -8);
     });

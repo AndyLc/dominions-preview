@@ -121,11 +121,13 @@ export function raiseWarlords(state, tools) {
   const seats = Object.values(state.nations).filter((n) => n.alive !== false).map((n) => ({ nation: n, at: provinces[n.capitalProvinceId] })).filter((s) => s.at);
 
   for (const { nation, at } of seats) {
-    const spots = provinces.filter((p) => {
+    const spotsWith = (room, from = NEAR[0]) => provinces.filter((p) => {
       const d = chebyshev(p, at);
-      return d >= NEAR[0] && d <= NEAR[1] && !p.ownerId && !p.poi && !p.spire && p.passable && !isWater(p) && Math.min(...distances(p)) === d &&
-        W.lairs.every((l) => chebyshev(provinces[l.id], p) >= 3) && !p.neighbors.some((id) => provinces[id].ownerId || provinces[id].poi);
+      return d >= from && d <= NEAR[1] && !p.ownerId && !p.poi && !p.spire && p.passable && !isWater(p) && Math.min(...distances(p)) === d &&
+        W.lairs.every((l) => chebyshev(provinces[l.id], p) >= room) && !p.neighbors.some((id) => provinces[id].ownerId || (room > 2 && provinces[id].poi));
     });
+    // Where realms sit close together he takes a tighter spot rather than none.
+    const spots = [[3], [2], [1], [1, 4]].reduce((found, args) => found.length ? found : spotsWith(...args), []);
     if (!spots.length) continue;
     const taken = new Set(W.clans.map((c) => c.people || c.kind));
     const fits = (kind, people) => {

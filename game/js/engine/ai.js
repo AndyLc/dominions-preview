@@ -7,7 +7,7 @@ import { getUnitDef } from '../data/units.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
 import { DISCOVERIES, getLoreTroops, isUnitLocked, LORE } from '../data/discoveries.js';
 import {
-  acceptOffer, acceptTalk, buildCitadel, buildWork, raiseCapital, castStrategicRitual, claimThrone, clearArmyMove, constructStructure,
+  acceptOffer, acceptTalk, buildCitadel, buildRoad, buildWork, raiseCapital, castStrategicRitual, claimThrone, clearArmyMove, constructStructure,
   equipArtifact, forgeArtifact, getArmyPower, getArmyTotalCount, getArtifactForgeCost,
   getAvailableArtifactsForNation, getAvailableRitualsForNation, getCitadelCost, getConstructionOptions,
   getProvinceDefensePower,
@@ -16,6 +16,7 @@ import {
   setCommanderDoctrine,
 } from './gameState.js';
 import { bestWorks, canHoldWork, nextCapital, workRoom } from './land.js';
+import { paysTrade, planRoad, roadNet } from './roads.js';
 import { autoloadCommanderGems, isUnsearchedLand } from './gems.js';
 import { canEnterTile, floodGrid } from './grid.js';
 import { plannerStops } from './vision.js';
@@ -365,6 +366,13 @@ function manageLand(state, nation) {
       .sort((a, b) => (b.sackedAt || 0) - (a.sackedAt || 0) || (b.goldIncome + b.ironIncome) - (a.goldIncome + a.ironIncome) || a.id - b.id)[0];
     if (rich) buildWork(state, rich.id, 'palisade', nation.id);
   }
+  // A road to a place that will pay for it, one at a time and only from money to spare.
+  if (state.turn >= 6 && nation.gold >= 40 + spare * 1.4 && !state.roadWorks?.some((r) => r.nationId === nation.id)) {
+    const net = roadNet(state, nation.id);
+    const roads = state.map.provinces.filter((p) => p.ownerId === nation.id && !net.has(p.id) && paysTrade(state, p))
+      .map((tile) => ({ tile, road: planRoad(state, tile.id, nation.id) })).filter((r) => r.road && r.road.gold <= 90 && nation.gold >= r.road.gold + spare).sort((a, b) => a.road.gold - b.road.gold || a.tile.id - b.tile.id);
+    if (roads.length) buildRoad(state, roads[0].tile.id, nation.id);
+  }
   const { room, used } = workRoom(state, nation.id);
   if (used >= room) return;
   const best = bestWorks(state, nation.id, 1)[0];
@@ -396,7 +404,7 @@ export function runAiTurn(state, nationId, rng) {
       // Prefer weakest adjacent province first
       for (const nId of curProv.neighbors || []) {
         const np = state.map.provinces[nId];
-        if (!np || np.ownerId === nationId) continue;
+        if (!np || np.ownerId === nationId || np.frozen) continue;
         const defPow = getProvinceDefensePower(state, nId, nationId);
         const sc = Math.min(2.2, armyPower / Math.max(1, defPow)) * 100 - defPow * 0.15 + (np.ownerId ? 0 : 40);
         if (sc > bestScore) {
@@ -546,7 +554,7 @@ export function runAiTurn(state, nationId, rng) {
   }
 
   // 6. Mid/Late-Game Coordinated Multi-Army Convergence on Heavily Guarded Thrones & Rival Capitals (Turn 8+)!
-  const assignedTargets = new Set();
+  const assignedTargets = new Set(), prizes = new Set((state.wilds?.prizes || []).map((p) => p.tileId));
   const freeCombatArmies = myArmies.filter((a) =>
     !assignedArmyIds.has(a.id) && !garrisonArmyIds.has(a.id) && !isSoloMage(a) && getArmyPower(a, nation) >= 110);
 
@@ -740,7 +748,7 @@ export function runAiTurn(state, nationId, rng) {
 
     for (const nId of curProv.neighbors || []) {
       const target = state.map.provinces[nId];
-      if (!target || target.ownerId === nationId) continue;
+      if (!target || target.ownerId === nationId || target.frozen) continue;
 
       const defPower = getProvinceDefensePower(state, nId, nationId);
       const rawRatio = armyPower / Math.max(1, defPower);
@@ -773,6 +781,7 @@ export function runAiTurn(state, nationId, rng) {
       }
       if (target.spire === 'ancient_tower') score += 28;
       if (target.poi) score += 60 + newKnowledge(nation, target);
+      if (prizes.has(nId)) score += 45;
       if (isFortSpire(target.spire)) score += 75;
       if (assignedTargets.has(nId) && !isThroneSpire(target.spire)) score -= 45;
 
@@ -784,7 +793,7 @@ export function runAiTurn(state, nationId, rng) {
       }
     }
 
-    if (bestTargetId !== null && (state.map.provinces[bestTargetId].poi || bestScore >= 145)) {
+    if (bestTargetId !== null && (state.map.provinces[bestTargetId].poi || prizes.has(bestTargetId) || bestScore >= 145)) {
       setArmyStance(state, army.id, 'manual');
       setArmyMove(state, army.id, bestTargetId);
       assignedTargets.add(bestTargetId);
@@ -796,7 +805,7 @@ export function runAiTurn(state, nationId, rng) {
     let bestRemoteId = null;
     let bestRemoteScore = -Infinity;
     for (const p of state.map.provinces) {
-      if (!p.passable || p.ownerId === nationId || (!p.poi && cost[p.id] > 4)) continue;
+      if (!p.passable || p.ownerId === nationId || (!p.poi && cost[p.id] > (prizes.has(p.id) ? 7 : 4))) continue;
       const defPower = getProvinceDefensePower(state, p.id, nationId);
       const rawRatio = armyPower / Math.max(1, defPower);
       const minRemoteRatio = Math.max(0.85, (isThroneSpire(p.spire) ? 1.12 : p.ownerId ? 1.15 : GUARD_RATIO) + diffRatioOffset);
@@ -815,7 +824,7 @@ export function runAiTurn(state, nationId, rng) {
 
       const cappedRatio = Math.min(2.2, rawRatio);
       let sc = 140 + cappedRatio * 18 - hops * 21 + (p.poi ? 68 + newKnowledge(nation, p) : 0) +
-        Math.min(36, p.goldIncome * .25 + p.ironIncome);
+        Math.min(36, p.goldIncome * .25 + p.ironIncome) + (prizes.has(p.id) ? 70 : 0);
       if (isThroneSpire(p.spire)) {
         sc += state.turn < 5 ? 30 : 260;
         if (p.throneClaimedBy && p.throneClaimedBy !== nationId) sc += 120;

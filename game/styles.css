@@ -1925,7 +1925,7 @@ button.metric-pill:hover {
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  max-width: min(540px, calc(100vw - var(--panel-w) - 48px));
+  width: min(376px, calc(100vw - var(--panel-w) - 48px));
   pointer-events: none;
 }
 
@@ -1934,16 +1934,17 @@ button.metric-pill:hover {
 }
 
 .host-cards {
-  display: flex;
-  gap: 7px;
-  max-width: 100%;
-  overflow-x: auto;
-  padding: 2px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  max-height: min(226px, 34vh);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
 }
 
 .command-panel {
-  width: 376px;
-  max-width: 100%;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 7px;
@@ -1955,9 +1956,16 @@ button.metric-pill:hover {
 }
 
 .command-panel.is-group {
-  width: auto;
-  gap: 3px;
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
   font-size: 13px;
+}
+
+.group-acts {
+  display: flex;
+  gap: 5px;
 }
 
 .command-head {
@@ -2019,8 +2027,10 @@ button.metric-pill:hover {
 
 .comp-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
-  overflow-x: auto;
+  max-height: 110px;
+  overflow: hidden auto;
 }
 
 .comp-cell {
@@ -2283,6 +2293,9 @@ button.metric-pill:hover {
   color: var(--ink-secondary);
 }
 
+.tile-note.prize { display: flex; gap: 8px; margin-bottom: 12px; color: #e2c98d; }
+.tile-note.prize .icon { flex: none; margin-top: 2px; }
+.lair-war { color: #dba184; }
 .tile-note.wildwood { color: #a9c486; }
 .clan-card .clan-deed { color: var(--people); filter: brightness(1.35); font-weight: 600; }
 
@@ -3224,35 +3237,30 @@ button.metric-pill:hover {
 .host-card {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px 6px 7px;
-  min-width: 164px;
-  max-width: 210px;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 7px 3px 4px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--hairline);
-  background: var(--bg-glass);
-  backdrop-filter: blur(14px) saturate(0.8);
-  box-shadow: var(--shadow-sm);
+  background: #121619;
   text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+  transition: border-color 0.14s ease, background 0.14s ease;
 }
 
 .host-card:hover {
   border-color: var(--hairline-strong);
-  background: var(--bg-glass-strong);
-  transform: translateY(-1px);
+  background: #1a1f23;
 }
 
 .host-card.selected {
   border-color: var(--bronze);
-  background: linear-gradient(180deg, rgba(32, 29, 24, 0.94), rgba(15, 18, 21, 0.95));
-  box-shadow: 0 0 0 1px rgba(191, 165, 112, 0.35), var(--shadow-sm);
+  background: #2a251b;
 }
 
 .host-card-art {
   position: relative;
-  width: 38px;
-  height: 40px;
+  width: 30px;
+  height: 32px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3260,10 +3268,24 @@ button.metric-pill:hover {
 }
 
 .host-card-art img {
-  max-width: 38px;
-  max-height: 40px;
+  max-width: 30px;
+  max-height: 32px;
   object-fit: contain;
-  filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.78));
+}
+
+.host-card-group {
+  position: absolute;
+  left: -2px;
+  bottom: -1px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: var(--bronze);
+  color: #14110b;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
 }
 
 .host-card-top {
@@ -3283,7 +3305,18 @@ button.metric-pill:hover {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+}
+
+.host-card-name,
+.host-card .host-status {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.host-card .host-status {
+  display: block;
+  line-height: 1.3;
 }
 
 .host-card-name {
@@ -3885,7 +3918,8 @@ button.metric-pill:hover {
 
 .outcome-card {
   position: relative;
-  width: min(440px, calc(100vw - 32px));
+  width: min(1080px, calc(100% - 32px));
+  max-height: calc(100% - 32px);
   padding: 22px 24px;
   border-radius: var(--radius-md);
   border: 1px solid var(--bronze-dim);
@@ -3948,6 +3982,127 @@ button.metric-pill:hover {
   justify-content: center;
   gap: 8px;
   margin-top: 4px;
+}
+
+/* The account of a battle, unit by unit */
+.battle-ledger {
+  display: grid;
+  gap: 14px 20px;
+  padding: 6px 2px 10px;
+  text-align: left;
+}
+
+.outcome-card .battle-ledger {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  align-items: start;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ledger-side h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 2px;
+  color: var(--ink);
+  font-family: var(--font-serif);
+  font-size: 14px;
+}
+
+.ledger-side h4 i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.ledger-side h4 span {
+  margin-left: auto;
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.ledger-side table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.ledger-side th,
+.ledger-side td {
+  padding: 3px 5px;
+  border-top: 1px solid var(--hairline);
+  color: var(--ink);
+  font-weight: 400;
+  text-align: right;
+}
+
+.ledger-side td {
+  width: 54px;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.ledger-side thead th {
+  border-top: 0;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+}
+
+.ledger-side tr > th:first-child {
+  text-align: left;
+}
+
+.ledger-side img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+}
+
+.ledger-side th > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ledger-side small {
+  display: block;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.ledger-side em {
+  font-style: normal;
+}
+
+.ledger-side .is-leader th,
+.ledger-side tfoot th,
+.ledger-side tfoot td {
+  font-weight: 600;
+}
+
+.ledger-side .is-gone img {
+  filter: grayscale(1) brightness(0.6);
+}
+
+.ledger-side .nil {
+  color: var(--ink-muted);
+}
+
+.ledger-side .is-lost,
+.ledger-side .is-dead {
+  color: #e58a7f;
+}
+
+.ledger-side .is-fled,
+.ledger-side .is-hurt {
+  color: #dcb26a;
+}
+
+.ledger-side tfoot th,
+.ledger-side tfoot td {
+  border-top-color: var(--hairline-strong);
 }
 
 /* Leave room for the defending flank when the Battle Log is open. */
@@ -6531,9 +6686,26 @@ button.metric-pill:hover {
 .report-body li {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 0 10px;
   padding-left: 10px;
   border-left: 2px solid var(--hairline-strong);
+}
+
+.report-toll {
+  flex-basis: 100%;
+}
+
+.report-body .report-toll summary {
+  padding: 0 6px 5px;
+}
+
+.report-toll summary:hover {
+  color: var(--ink);
+}
+
+.ledger-card:has(.report-toll[open]) {
+  grid-column: 1 / -1;
 }
 
 .report-body li.bad {

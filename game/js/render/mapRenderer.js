@@ -22,10 +22,13 @@ import { describePeople, whoIs } from '../data/independents.js';
 import { drawEmblem } from './emblems.js';
 import { getArmyCapabilities, getLeadUnitId, isLeaderless, canRaiseCapital, getProvinceIndieInfo, getArmyTotalCount, getProvinceDefensePower } from '../engine/gameState.js';
 import { getTileThreats } from '../engine/wilds.js';
+import { openPrizes, prizeWorth } from '../engine/prizes.js';
+import { warFacts } from '../engine/feuds.js';
 import { clanMen, livingClan, shortName } from '../engine/warlords.js';
 import { getWork, heatName } from '../data/buildings.js';
 import { lootOf } from '../data/treasures.js';
 import { climateOf } from '../engine/land.js';
+import { iceBreaks } from '../engine/seasons.js';
 import { ARTIFACTS_BY_ID } from '../data/spells.js';
 import { canSeeArmy, countLabel, knownState, sightLevels, tileReport, tileSight, REMEMBERED, UNSEEN, VISIBLE } from '../engine/vision.js';
 import { getUnitSprite, getSpireSprite, SPRITE_BASELINE } from './sprites.js';
@@ -509,9 +512,15 @@ export class MapRenderer {
       this._minZoomCache = null;
     }
     this._pillaged = map.provinces.filter(p => p.pillagedUntil > state.turn && this._sight[p.id] === VISIBLE);
+    this._plaques = [
+      ...openPrizes(state).map(p => ({ tile: map.provinces[p.tileId], label: `${p.short} · ${p.turns}`, color: '#e6c36a' })),
+      ...(state.wilds?.feuds || []).flatMap(f => [f.a, f.b]).filter(id => warFacts(state, id)).map(id => ({ tile: map.provinces[id], swords: true, color: '#d98a6a' })),
+    ];
     this._inspectorCacheAt = 0;
     this.map3d?.syncMap(state, this._cohorts);
-    if (this.map3d?.syncFog(this._sight, map.cols, map.rows)) this._lastTerrainFrame = -Infinity;
+    // Snow on the banks carries the ice right up to them.
+    const frost = map.provinces.map(p => p.frozen ? 2 : p.snow ? 3 : 0);
+    if (this.map3d?.syncFog(this._sight, frost, map.cols, map.rows)) this._lastTerrainFrame = -Infinity;
     if ((!this._camInitialized || newMap) && map.width && map.height) {
       this._camInitialized = true;
       this._labelWidths.clear();
@@ -1063,7 +1072,7 @@ export class MapRenderer {
     this.hoveredLandmarkId = nextLandmarkId;
     this.hoveredProvinceId = nextId;
 
-    this.canvas.style.cursor = hoveredArmy || nextLandmarkId != null || prov?.passable ? 'pointer' : 'grab';
+    this.canvas.style.cursor = hoveredArmy || nextLandmarkId != null || prov?.passable || prov?.frozen ? 'pointer' : 'grab';
   }
 
   _handlePointerUp(e) {
@@ -1122,7 +1131,7 @@ export class MapRenderer {
       return;
     }
     const prov = this._pickProvinceAtScreen(x, y);
-    this.callbacks.onSelectProvince?.(prov?.passable || this._homes.has(prov?.id) ? prov.id : null);
+    this.callbacks.onSelectProvince?.(prov?.passable || prov?.frozen || this._homes.has(prov?.id) ? prov.id : null);
   }
 
   _handlePointerLeave() {
@@ -1705,6 +1714,49 @@ export class MapRenderer {
     ctx.restore();
   }
 
+  // Things worth racing for, with the turns left, and homes that are at war with each other.
+  _drawPlaques(ctx) {
+    for (const { tile, label, swords, color } of this._plaques || []) {
+      if (swords && this.cam.zoom < .45) continue;
+      const p = this._project(tile.x, tile.y, 3);
+      if (!p.visible) continue;
+      ctx.save();
+      ctx.font = '600 12px "Alegreya Sans", system-ui, sans-serif';
+      const w = swords ? 22 : Math.ceil(ctx.measureText(label).width) + 27, h = 20;
+      const top = this._anchors.get(tile.id)?.top ?? p.y - 10;
+      const spots = [[0, Math.min(-24, top - p.y - 14)], [w / 2 + 26 * p.scale, -14], [-w / 2 - 26 * p.scale, -14], [0, 22]]
+        .map(([dx, dy]) => ({ x: Math.round(p.x + dx - w / 2), y: Math.round(p.y + dy - h / 2), w, h }));
+      const box = spots.find(b => !this._blockedGrid.overlaps(b, 2)) || spots[0];
+      this._blockedGrid.add(box);
+      this.provinceHitboxes.push({ ...box, prov: tile });
+      if (!swords) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 3.2, 0, Math.PI * 2);
+        ctx.fillStyle = color; ctx.fill();
+        ctx.strokeStyle = 'rgba(15,10,7,.9)'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+      ctx.translate(box.x, box.y);
+      roundedRectPath(ctx, 0, 0, w, h, 3);
+      ctx.fillStyle = 'rgba(19,15,12,.92)'; ctx.fill();
+      ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.stroke();
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.beginPath();
+      if (swords) for (const s of [1, -1]) {
+        ctx.moveTo(11 - 5 * s, 15); ctx.lineTo(11 + 5 * s, 5);
+        ctx.moveTo(11 - 5 * s, 11); ctx.lineTo(11 - s, 15);
+      } else {
+        ctx.moveTo(8, 15.5); ctx.lineTo(8, 4.5); ctx.lineTo(15, 7.5); ctx.lineTo(8, 10.5);
+      }
+      ctx.lineWidth = 1.6; ctx.stroke();
+      if (label) {
+        ctx.fillStyle = '#eee3cd';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, 20, h / 2 + .5);
+      }
+      ctx.restore();
+    }
+  }
+
   // Four worn corner marks frame the destination tile. Words appear only when
   // there is something to decide: a fight, a pursuit or a march of several turns.
   _drawTurnMarkers(ctx) {
@@ -2011,6 +2063,7 @@ export class MapRenderer {
     if (this._inspectorBox) this._blockedGrid.add(this._inspectorBox);
     this._drawCrossings(ctx);
     this._drawTurnMarkers(ctx);
+    this._drawPlaques(ctx);
     this._mapLabels = [];
     labelItems.sort((a, b) => b.priority - a.priority || b.proj.scale - a.proj.scale);
     for (let i = 0; i < labelItems.length; i++) {
@@ -2696,6 +2749,9 @@ export class MapRenderer {
     if (report) lines.push({ text: `Last seen turn ${report.turn}`, color: '#a9b3bd', size: 11, bold: true });
     if (!known) {
       lines.push({ text: 'No one has reported from here yet', color: '#a9b3bd', size: 11 });
+    } else if (tile.frozen) {
+      const breaking = iceBreaks(tile);
+      lines.push({ text: breaking ? 'Thin ice · breaks when this turn ends' : 'Frozen · can be crossed on foot', color: breaking ? '#e8a186' : '#84d7d4', size: 12, bold: true });
     } else if (!tile.passable) {
       const barrier = tile.isRiver ? 'Requires Bridge, Amphibious or Flying' :
         tile.terrain === 'peak' ? 'Requires Flying or Mountaineer' : 'Open sea cannot be crossed';
@@ -2705,7 +2761,7 @@ export class MapRenderer {
     } else if (crossing?.reason === 'corner') {
       lines.push({text:'Direct crossing blocked · march around the barrier', color:'#e8a186', size:11});
     }
-    const cost = known && passable ? `  ·  ${tile.road ? 'Road  ·  ' : ''}${tileMoveCost(tile,caps)} MP` : '';
+    const cost = known && passable ? `  ·  ${tile.road ? 'Road  ·  ' : tile.snow ? 'Snow  ·  ' : ''}${tileMoveCost(tile,caps)} MP` : '';
     lines.push({ text:`Tile ${tile.col+1}, ${tile.row+1}${cost}`, color:'#cdc1aa', size:11 });
     if (known && spireDef && tile.zoneName) lines.push({text:tile.zoneName,color:'#c6b993',size:11});
     if (spireDef?.researchBonus) yields.push(`+${spireDef.researchBonus} Research`);
@@ -2741,6 +2797,8 @@ export class MapRenderer {
     }
     if (!clans.size && (indieInfo || threats?.bands.length)) lines.push({ text: 'Scattered. They answer to nobody', color: '#a9a396', size: 11, gapTop: 5 });
     if (known) for (const id of lootOf(prov)) lines.push({ text: `They keep ${ARTIFACTS_BY_ID[id]?.name}`, color: '#e2cd9f', size: 11, bold: true });
+    const prize = openPrizes(this.state).find(p => p.tileId === prov.id);
+    if (prize) lines.push({ text: `${prize.name}: ${prize.turns} ${prize.turns === 1 ? 'turn' : 'turns'} left`, color: '#e6c36a', size: 12, bold: true, gapTop: 5 }, { text: prizeWorth(prize), color: '#e8decc', size: 11 });
     const locals = known && prov.ownerId ? (prov.militia || []).reduce((n, g) => n + g.count, 0) : 0;
     if (locals) lines.push({ text: `Local guard (${countLabel(locals, prov.estimated)})`, color: '#b8b0a0', size: 11, gapTop: 5 });
     if (indieInfo && indieInfo.entries.length > 0) {
@@ -2760,6 +2818,7 @@ export class MapRenderer {
       const { active, name, numbers, threat } = threats.lair;
       lines.push({ text: `${name}${!active ? ', empty' : numbers ? ` · ${numbers}` : ''}`,
         color: !active ? '#a9b3bd' : threat ? '#e0705f' : '#b7c79c', size: 11, bold: true, gapTop: 5 });
+      if (threats.lair.war) lines.push({ text: `  At war with ${threats.lair.war.foe}`, color: '#d98a6a', size: 11 });
     }
     for (const b of threats?.bands || []) {
       lines.push({ text: `${b.name} (${countLabel(b.count, b.estimated)})`, color: b.threat ? '#e88a72' : '#b7c79c', size: 11, bold: true, gapTop: 5 });

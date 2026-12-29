@@ -350,22 +350,22 @@ export const MAP_PRESETS = {
   skirmish: {
     id: 'skirmish',
     name: 'Skirmish (Quick)',
-    cols: 52, rows: 36,
-    aiCount: 4,
+    cols: 48, rows: 34,
+    aiCount: 6,
     throneCount: 5,
   },
   standard: {
     id: 'standard',
     name: 'Standard Realm',
-    cols: 62, rows: 42,
-    aiCount: 6,
+    cols: 58, rows: 40,
+    aiCount: 9,
     throneCount: 7,
   },
   grand: {
     id: 'grand',
     name: 'Grand Pantheon',
-    cols: 72, rows: 48,
-    aiCount: 8,
+    cols: 68, rows: 46,
+    aiCount: 12,
     throneCount: 9,
   },
 };
@@ -408,3 +408,8 @@ export const SEASONS = [
   { name: 'Crimson Autumn', icon: '🍂', goldMod: 1.05, coldShift: 0 },
   { name: 'Ash Winter', icon: '❄', goldMod: 0.9, coldShift: -1 },
 ];
+
+export const SETTLEMENT_POIS = new Set([
+  'great_spire', 'citadel', 'city', 'town', 'village', 'hamlet', 'border_keep', 'watchtower',
+]);
+export const MINE_POIS = new Set(['iron_mine', 'gold_mine', 'deep_quarry']);

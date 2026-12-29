@@ -2,6 +2,7 @@
 // the capital's next level, and the warlord whose men hold it.
 import * as GameState from '../engine/gameState.js';
 import { climateOf, bestWorks, canHoldWork, nextCapital, soilOf, takesRoom, workRoom, worksFor, workYield } from '../engine/land.js';
+import { paysTrade, planRoad, ROAD_TRADE, ROADS_PER_TURN, roadWork } from '../engine/roads.js';
 import { capitalLevel, getWork, heatName, soilName } from '../data/buildings.js';
 import { ARTIFACTS_BY_ID, wearing } from '../data/spells.js';
 import { MAGIC_PATHS } from '../data/constants.js';
@@ -12,6 +13,19 @@ import { guardsFor } from '../engine/militia.js';
 import { itemsAttr, veteranAttr } from './unitCard.js';
 import { cost, escapeHtml, gearText, unitArt } from './format.js';
 import { icon, pathIcon } from './icons.js';
+
+/** A road here from the capital, or word of the one being laid. */
+export function roadHtml(state, tile, own) {
+  const me = state.playerNationId;
+  if (!own || state.orders.some((o) => o.tile === tile.id && o.kind === 'road')) return '';
+  const work = roadWork(state, tile.id, me);
+  if (work) return `<p class="tile-note">A road is being laid to ${escapeHtml(state.map.provinces[work.to].name)}. ${turns(Math.ceil(work.tiles.length / ROADS_PER_TURN))} to go.</p>`;
+  const road = planRoad(state, tile.id, me);
+  if (!road?.tiles.length) return '';
+  const trade = paysTrade(state, tile) ? `${cost('gold', `+${ROAD_TRADE}`)} each turn. ` : '';
+  return `<section class="tile-section works"><div class="construct-list">${optionHtml(state, { action: 'build-road', data: ` data-prov-id="${tile.id}"`, name: 'Road to the capital', mark: 'arrowRight',
+    desc: `${trade}Armies cross woods, hills and snow as fast as open land. Takes ${turns(road.turns)}.`, want: { gold: road.gold, iron: 0 } })}</div></section>`;
+}
 
 const turns = (n) => `${n} turn${n === 1 ? '' : 's'}`;
 const isLand = (tile) => tile.passable !== false || tile.terrain === 'peak';

@@ -7,6 +7,7 @@ import { getUnitDef } from '../data/units.js';
 import { MOOD_LABEL } from '../data/independents.js';
 import { peopleTroops, siteTroops, unlockedBy } from '../engine/discovery.js';
 import { canEnterTile } from '../engine/grid.js';
+import { DROWNED, iceBreaks } from '../engine/seasons.js';
 import { countLabel, tileReport, tileSight, REMEMBERED, UNSEEN } from '../engine/vision.js';
 import { getHomePortrait, getPoiPortrait } from '../render/poiPortraits.js';
 import { commandersOn } from './commandPanel.js';
@@ -15,10 +16,11 @@ import { lootOf } from '../data/treasures.js';
 import { capitalTitle } from '../data/buildings.js';
 import { emblemHtml } from '../render/emblems.js';
 import { icon, pathIcon } from './icons.js';
-import { bestWorksHtml, blightText, capitalHtml, clanHtml, lordGear, landFactsHtml, militiaHtml, treasureHtml, worksHtml } from './landPanel.js';
+import { openPrizes, prizeWorth } from '../engine/prizes.js';
+import { bestWorksHtml, blightText, capitalHtml, clanHtml, lordGear, landFactsHtml, militiaHtml, treasureHtml, roadHtml, worksHtml } from './landPanel.js';
 import { inspectInto, itemsAttr, unitKind, veteranAttr } from './unitCard.js';
 
-const TILE_ORDERS = ['claim', 'build', 'construct', 'work', 'capital'];
+const TILE_ORDERS = ['claim', 'build', 'construct', 'work', 'capital', 'road'];
 
 /** One named group on a tile that is not ours, with a row to inspect for each kind of unit in it. */
 function groupHtml({ who, color, name, kind = '', doing = '', desc = '', units, count, estimated = false, banner = '', threat = false, clan = null }) {
@@ -43,6 +45,10 @@ function groupHtml({ who, color, name, kind = '', doing = '', desc = '', units, 
       <ul>${units.map(row).join('')}</ul>
     </section>`;
 }
+
+const iceNote = (tile) => (iceBreaks(tile)
+  ? `Thin ice. It breaks when this turn ends, and any host still on it loses ${Math.round(DROWNED * 10)} men in 10.`
+  : 'Frozen over. Hosts can cross on foot until the thaw.');
 
 export class TilePanel {
   constructor(hud) {
@@ -181,7 +187,7 @@ export class TilePanel {
     const order = state.orders[at];
     const text = order.kind === 'claim'
       ? 'Claiming the throne'
-      : order.kind === 'work' || order.kind === 'capital' ? `Building ${order.label.split(',')[0]}`
+      : order.kind === 'road' ? `Laying a road to ${tile.name}` : order.kind === 'work' || order.kind === 'capital' ? `Building ${order.label.split(',')[0]}`
       : `Building ${GameState.getConstructionOptions(state.nations[order.nationId]).find((c) => c.id === (order.structureKind || 'citadel'))?.name}`;
     return `
       <div class="march-cue active search-cue">
@@ -224,7 +230,9 @@ export class TilePanel {
   _threatsHtml(state, tile) {
     const { clan, lair, bands, pillagedTurns, blight } = this.threats;
     const lords = new Map([clan, ...bands.map((b) => b.clan)].filter(Boolean).map((c) => [c.id, c]));
+    const prize = openPrizes(state).find((p) => p.tileId === tile.id);
     return [
+      prize ? `<div class="tile-note prize">${icon('flag', 13)} <span><b>${escapeHtml(prize.name)}.</b> The first host to end its turn here keeps ${escapeHtml(prize.keep)}: ${escapeHtml(prizeWorth(prize))}. Gone in ${prize.turns} ${prize.turns === 1 ? 'turn' : 'turns'}.</span></div>` : '',
       ...[...lords.values()].map((c) => clanHtml(state, { clan: c, here: this._lordIsHere(c, tile) }, tile)),
       lair ? this._lairHtml(lair) : '',
       ...bands.map((band) => groupHtml({
@@ -244,7 +252,11 @@ export class TilePanel {
   }
 
   _lairHtml(lair) {
-    if (!lair.active) return `<div class="tile-note">${escapeHtml(lair.name)}, empty now. Nothing sets out from here any more.</div>`;
+    if (!lair.active) {
+      const next = !lair.heir ? '' : lair.owned ? ` Nobody can settle here while the land is held. Lose it, and ${lair.heir} may move in.`
+        : lair.back ? ` If no realm takes this land, ${lair.heir} will move in ${lair.back > 1 ? `in about ${lair.back} turns` : 'soon'}.` : ` ${lair.heir} may move in if no realm takes this land.`;
+      return `<div class="tile-note">${escapeHtml(lair.name)}, empty now.${escapeHtml(next)}</div>`;
+    }
     const raid = lair.nextRaidIn == null ? ''
       : lair.nextRaidIn <= 1 ? 'The next band is about to set out.' : `The next band sets out in about ${lair.nextRaidIn} turns.`;
     return `
@@ -253,6 +265,7 @@ export class TilePanel {
           ${lair.numbers ? `<span class="lair-numbers" title="How many live here. A crowded home sends out more, and settles new ground.">${lair.numbers}</span>` : ''}</header>
         <p>${escapeHtml(lair.desc)}</p>
         <ul>${lair.habits.map((h) => `<li>${escapeHtml(h)}</li>`).join('')}</ul>
+        ${lair.war ? `<p class="lair-war">${icon('swords', 13)} At war with ${escapeHtml(lair.war.foe)}. Their bands are busy with each other for up to ${lair.war.turns} more ${lair.war.turns === 1 ? 'turn' : 'turns'}.</p>` : ''}
         ${raid ? `<p class="lair-raid">${raid}</p>` : ''}
       </section>`;
   }
@@ -306,7 +319,7 @@ export class TilePanel {
   _landHtml(state, tile, own) {
     if (!own && tileSight(state, tile.id) === UNSEEN) return '';
     const sites = (tile.sites || []).filter((s) => s.name && (s.discoveredBy?.includes(state.playerNationId) || (!own && s.landmark)));
-    const crossing = tile.passable === false && !canEnterTile(tile, {}) ? this._crossingNote(tile) : '';
+    const crossing = tile.frozen ? iceNote(tile) : tile.passable === false && !canEnterTile(tile, {}) ? this._crossingNote(tile) : '';
     const poi = POI_TYPES[tile.poi];
     const claim = own && poi?.isThrone && tile.throneClaimedBy !== state.playerNationId && !this.hosts.length
       ? '<div class="tile-note">Station a commander here to claim this throne.</div>'
@@ -314,6 +327,7 @@ export class TilePanel {
     return `
       ${claim}
       ${worksHtml(state, tile, own)}
+      ${roadHtml(state, tile, own)}
       ${this._discoveryHtml(state, tile, own)}
       <footer class="land-note">
         ${crossing ? `<div class="crossing-note">${icon('warning', 13)}<span>${crossing}</span></div>` : ''}

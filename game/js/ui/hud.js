@@ -121,21 +121,19 @@ export class CampaignHUD {
       if (!stage) return;
       const room = from.height ? from.top - stage.top - 28 : stage.height - 32;
       const beside = room < 300;
-      const panel = beside && dock.querySelector('.command-panel')?.getBoundingClientRect();
-      const row = beside && dock.querySelector('.host-cards')?.getBoundingClientRect();
       const court = left.classList.contains('is-guest') && this.elWanderers.getBoundingClientRect();
       if (court?.width) {
         left.style.left = `${court.right - stage.left + 12}px`;
         left.style.maxHeight = left.style.width = left.style.visibility = right.style.width = '';
         return;
       }
-      const x = beside ? (panel || from).right - stage.left + 12 : 0;
+      const x = beside ? from.right - stage.left + 12 : 0;
       const edge = stage.width - parseFloat(getComputedStyle(right).right || 0);
       const each = Math.floor((edge - x - 12) / 2);
       const width = beside && each >= NARROW_CARD && each < WIDE_CARD ? `${each}px` : '';
       left.style.left = beside ? `${x}px` : '';
       left.style.width = width;
-      left.style.maxHeight = beside ? (row ? `${row.top - stage.top - 28}px` : '') : `${room}px`;
+      left.style.maxHeight = beside ? '' : `${room}px`;
       right.style.width = left.classList.contains('hidden') ? '' : width;
       // With room for one card only, the one under the pointer goes first.
       left.style.visibility = beside && each < NARROW_CARD && !right.classList.contains('hidden') ? 'hidden' : '';
@@ -279,6 +277,9 @@ export class CampaignHUD {
         break;
       case 'build-work':
         this.callbacks.onBuildWork?.(provId, btn.dataset.work);
+        break;
+      case 'build-road':
+        this.callbacks.onBuildRoad?.(provId);
         break;
       case 'raise-capital':
         this.callbacks.onRaiseCapital?.();
